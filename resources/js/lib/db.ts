@@ -1,0 +1,148 @@
+import Dexie, { type Table } from 'dexie';
+
+export interface LocalProduct {
+  id: string;
+  sku: string;
+  name: string;
+  description: string | null;
+  barcode: string | null;
+  is_service: number;
+  base_price: number;
+  base_cost: number;
+  category_id: string | null;
+  tax_rate_id: string | null;
+  is_active: number;
+  quantity?: number;
+  updated_at: string;
+}
+
+export interface LocalClient {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  identification_number: string | null;
+  price_list_id: string | null;
+  updated_at: string;
+}
+
+export interface LocalCategory {
+  id: string;
+  name: string;
+  updated_at: string;
+}
+
+export interface LocalTaxRate {
+  id: string;
+  name: string;
+  tax_rate?: number;
+  rate?: number;
+  updated_at: string;
+}
+
+export interface LocalPriceList {
+  id: string;
+  name: string;
+  is_default: number;
+  is_active: number;
+  default_discount: number;
+  discount_type: 'percentage' | 'fixed';
+  updated_at: string;
+}
+
+export interface LocalPriceListProduct {
+  id: string;
+  price_list_id: string;
+  product_id: string;
+  store_id: string | null;
+  price: number;
+  updated_at: string;
+}
+
+export interface PendingInvoice {
+  id: string; // client UUID or random UUID
+  client_id: string;
+  store_id: string;
+  total: number;
+  tax_amount: number;
+  discount_amount: number;
+  payment_method: string;
+  items: Array<{
+    product_id: string;
+    quantity: number;
+    price: number;
+    tax_amount: number;
+  }>;
+  created_at: string;
+  is_synced: number; // 0 = False, 1 = True
+}
+
+export interface SyncState {
+  key: string; // e.g. "last_sync_timestamp", "config", "token", "apiUrl", "user", "store", "stores"
+  value: any;
+}
+
+export interface LocalQuote {
+  id: string; // e.g. q-random
+  client_id: string;
+  store_id: string;
+  total: number;
+  tax_amount: number;
+  discount_amount: number;
+  items: Array<{
+    product_id: string;
+    quantity: number;
+    price: number;
+    tax_amount: number;
+  }>;
+  created_at: string;
+  updated_at: string;
+  valid_until: string;
+  notes?: string;
+}
+
+class HondukashLocalDB extends Dexie {
+  products!: Table<LocalProduct>;
+  clients!: Table<LocalClient>;
+  'tax-rates'!: Table<LocalTaxRate>;
+  categories!: Table<LocalCategory>;
+  pendingInvoices!: Table<PendingInvoice>;
+  syncState!: Table<SyncState>;
+  quotes!: Table<LocalQuote>;
+  priceLists!: Table<LocalPriceList>;
+  priceListProducts!: Table<LocalPriceListProduct>;
+
+  constructor() {
+    super('HondukashLocalDB');
+    this.version(1).stores({
+      products: 'id, name, sku, barcode',
+      clients: 'id, name, phone',
+      'tax-rates': 'id, name',
+      categories: 'id, name',
+      pendingInvoices: 'id, client_id, is_synced',
+      syncState: 'key',
+    });
+    this.version(2).stores({
+      products: 'id, name, sku, barcode',
+      clients: 'id, name, phone',
+      'tax-rates': 'id, name',
+      categories: 'id, name',
+      pendingInvoices: 'id, client_id, is_synced',
+      syncState: 'key',
+      quotes: 'id, client_id',
+    });
+    this.version(3).stores({
+      products: 'id, name, sku, barcode',
+      clients: 'id, name, phone, price_list_id',
+      'tax-rates': 'id, name',
+      categories: 'id, name',
+      pendingInvoices: 'id, client_id, is_synced',
+      syncState: 'key',
+      quotes: 'id, client_id',
+      priceLists: 'id, is_default, is_active',
+      priceListProducts: 'id, price_list_id, product_id, store_id',
+    });
+  }
+}
+
+export const db = new HondukashLocalDB();

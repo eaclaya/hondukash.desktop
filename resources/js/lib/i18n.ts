@@ -1,0 +1,432 @@
+// Hondukash Desktop Translations Library
+// Default language is Spanish ('es')
+
+export type LangType = 'es' | 'en';
+
+let currentLang: LangType = (localStorage.getItem('pos_lang') as LangType) || 'es';
+
+export const getLanguage = (): LangType => currentLang;
+
+export const setLanguage = (lang: LangType) => {
+  currentLang = lang;
+  localStorage.setItem('pos_lang', lang);
+  window.location.reload();
+};
+
+const translations: Record<LangType, Record<string, string>> = {
+  es: {
+    // Top Bar & Sync
+    posDesktop: 'Hondukash POS Desktop',
+    demoRegister: 'Registro de Demostración',
+    online: 'En Línea',
+    offlineCache: 'Caché Fuera de Línea',
+    syncCloud: 'Sincronizar Nube',
+    syncingDb: 'Sincronizando base de datos... por favor espere.',
+    syncSuccess: '¡Sincronización completada con éxito!',
+    syncPushed: 'Se subieron {count} facturas.',
+    syncFailed: 'Sincronización fallida al jalar actualizaciones del catálogo: ',
+    autoSyncSuccess: 'Sincronización auto: Se subieron {count} facturas a la nube.',
+    autoSyncError: 'Error de sincronización auto',
+
+    // Sidebar
+    posRegister: 'Terminal POS',
+    productsCatalog: 'Catálogo',
+    clientsDirectory: 'Clientes',
+    completedInvoices: 'Facturas',
+    quotesCache: 'Cotizaciones',
+    terminalSettings: 'Configuración',
+    logoutCashier: 'Cerrar Sesión',
+
+    // Login screen
+    loginTitle: 'Terminal de Escritorio Hondukash',
+    enterTenantCodeDescription: 'Por favor, ingrese el código de su empresa para conectar la terminal.',
+    tenantCodeLabel: 'Código de Empresa',
+    tenantCodePlaceholder: 'demo, acme, etc.',
+    verifyConnect: 'Verificar y Conectar Empresa',
+    verifyingTenant: 'Verificando código de empresa...',
+    activeTenant: 'Empresa Activa:',
+    enterCredentialsDescription: 'Por favor, ingrese sus credenciales para iniciar sesión como cajero.',
+    emailLabel: 'Correo Electrónico',
+    passwordLabel: 'Contraseña',
+    rememberTerminal: 'Recordar esta sesión de terminal',
+    signInPOS: 'Iniciar Sesión',
+    authenticatingCashier: 'Autenticando cajero...',
+    tenantNotFound: 'Empresa no encontrada o servidor fuera de línea',
+    invalidCredentials: 'Credenciales de cajero inválidas',
+    connectTenantHeader: 'Conectar Empresa',
+    cashierSignInHeader: 'Inicio de Sesión del Cajero',
+    selectActiveStoreHeader: 'Seleccionar Tienda Activa',
+    assignStoreDescription: 'Asigne esta terminal de caja a una ubicación de tienda física.',
+    storeLocationLabel: 'Ubicación de la Tienda',
+    printerPortLabel: 'Puerto de Impresora Térmica',
+    printerPortPlaceholder: '/dev/usb/lp0, COM1, SIMULATE, etc.',
+    confirmLaunchRegister: 'Confirmar e Iniciar Terminal',
+    loadingCatalogCache: 'Cargando catálogo local en caché...',
+    backToConnect: 'Atrás para cambiar empresa',
+
+    // Checkout Tab
+    scanBarcodePlaceholder: 'Escanee código de barras o escriba nombre/SKU para filtrar...',
+    showingFirst100Products: 'Mostrando los primeros 100 productos coincidentes. Escriba para refinar la búsqueda.',
+    allProductsTab: 'Todos los Productos',
+    noProductsFound: 'No se encontraron productos',
+    expandSearchOrSync: 'Intente expandir sus términos de búsqueda o sincronizar nuevos cambios.',
+    priceLabel: 'Precio',
+    stockLabel: 'Stock',
+    billingClientLabel: 'Cliente de Facturación',
+    itemsListHeader: 'Lista de Artículos',
+    unitsCount: 'Unidades',
+    cartIsEmpty: 'El carrito está vacío',
+    selectProductsFromCatalog: 'Seleccione productos del catálogo para armar una factura.',
+    discountLabel: 'Descuento (%)',
+    clearCartButton: 'Limpiar Carrito',
+    subtotalLabel: 'Subtotal',
+    taxAmountLabel: 'ISV Impuesto',
+    totalInvoiceLabel: 'Total Factura',
+    paymentChannelLabel: 'Canal de Pago',
+    cashLabel: 'Efectivo',
+    cardLabel: 'Tarjeta',
+    mobileLabel: 'Pago Móvil',
+    payPrintButton: 'Cobrar e Imprimir Recibo',
+    toastAssignedBilling: 'Orden asignada a la facturación de "{name}".',
+    toastAddedToCart: 'Se agregó {name} al carrito.',
+
+    // Products Tab
+    productsCatalogHeader: 'Catálogo General de Productos',
+    productsCatalogDescription: 'Consulte la lista completa de inventarios locales y reglas de precios sincronizadas.',
+    skuHeader: 'SKU / Código',
+    productNameHeader: 'Nombre del Producto',
+    categoryHeader: 'Categoría',
+    costHeader: 'Costo',
+    salePriceHeader: 'Precio Venta',
+    stockHeader: 'Disponibilidad',
+    actionsHeader: 'Acciones',
+    viewDetailsTitle: 'Ver Detalles',
+    noProductsInCache: 'No hay productos en la caché local',
+    syncToPullCatalog: 'Siga el paso "Sincronizar Nube" para jalar el catálogo de su servidor.',
+    noMatchingProducts: 'No se encontraron productos coincidentes',
+    adjustSearchTerms: 'Pruebe ajustando los términos de búsqueda o la categoría.',
+    searchProductsPlaceholder: 'Buscar productos por SKU, título o código de barras...',
+    allCategoriesOption: 'Todas las Categorías',
+
+    // Product Detail Drawer
+    inventoryCategoryHeader: 'Inventario y Categoría',
+    availableStockLabel: 'Stock Disponible',
+    baseCostLabel: 'Costo Base',
+    basePriceLabel: 'Precio Venta',
+    serviceItemLabel: 'Artículo de Servicio',
+    barcodeLabel: 'Código de Barras',
+    descriptionLabel: 'Descripción',
+    addToOrderButton: 'Agregar a la Orden',
+
+    // Clients Tab
+    clientsDirectoryHeader: 'Directorio de Clientes Registrados',
+    clientsDirectoryDescription: 'Gestione las fichas de clientes locales almacenadas en el registro.',
+    registerNewCustomerButton: 'Registrar Nuevo Cliente',
+    searchClientsPlaceholder: 'Buscar cliente por nombre, teléfono o identificación/RTN...',
+    noClientsCached: 'No hay clientes en caché',
+    syncToPullClients: 'Sincronice con la nube para jalar su directorio de clientes.',
+    noMatchingClients: 'No se encontraron clientes coincidentes',
+    adjustClientSearch: 'Pruebe ajustando sus términos de búsqueda o registre un nuevo cliente.',
+    clientIdTaxCodeHeader: 'ID Cliente / RTN',
+    fullNameHeader: 'Nombre Completo',
+    phoneHeader: 'Teléfono',
+    emailHeader: 'Correo Electrónico',
+    checkoutSelectHeader: 'Asignar Venta',
+    selectBillingButton: 'Seleccionar Facturación',
+
+    // Create Client Modal
+    registerNewClientHeader: 'Registrar Ficha de Nuevo Cliente',
+    registerClientSub: 'Los datos del cliente se guardarán localmente y se sincronizarán con la nube.',
+    taxIdLabel: 'RTN / Identificación Fiscal',
+    registerButtonText: 'Registrar Cliente',
+    registeringText: 'Registrando cliente...',
+    cancelButtonText: 'Cancelar',
+
+    // Completed Invoices Tab
+    completedInvoicesHeader: 'Facturas',
+    completedInvoicesDescription: 'Revise el historial de transacciones y estados de sincronización de las ventas completadas.',
+    showing100RecentTransactions: 'Mostrando las 100 transacciones más recientes.',
+    invoiceReferenceHeader: 'Referencia Factura',
+    customerNameHeader: 'Nombre del Cliente',
+    paymentChannelHeader: 'Canal de Pago',
+    taxAmountHeader: 'Impuesto',
+    totalSaleHeader: 'Total Venta',
+    syncStatusHeader: 'Estado Sinc.',
+    checkoutDateHeader: 'Fecha Pago',
+    statusSynced: 'Sincronizado',
+    statusPending: 'Pendiente',
+    noCompletedSales: 'No se registran ventas realizadas',
+    runTransactionsToPopulate: 'Realice ventas desde la pantalla de cobro para poblar este historial.',
+
+    // Success Modal (Payment completed)
+    transactionCompletedHeader: '¡Transacción Completada!',
+    drawerTriggeredSub: 'Factura registrada localmente. Se ha activado la apertura de caja.',
+    thermalPreviewTitle: 'Vista Previa del Recibo Térmico',
+    '80mmLabel': 'Formato 80mm',
+    reprintReceiptButton: 'Re-Imprimir Recibo',
+    startNewOrderButton: 'Iniciar Nueva Orden',
+
+    // Settings Panel
+    terminalConfigurationHeader: 'Configuración de la Terminal POS',
+    connectedCashierLabel: 'Cajero Conectado',
+    activeStoreLabel: 'Tienda Asignada',
+    selectedPrinterPort: 'Puerto de Impresora',
+    reconfigureStoresButton: 'Reconfigurar Tiendas y Puertos',
+    purgeLocalCacheButton: 'Purgar Caché de Base de Datos',
+    saveConfigurationButton: 'Guardar Configuración',
+
+    // Reset Confirm Modal
+    purgeCacheHeader: '¿Purgar toda la caché local?',
+    purgeWarningDescription: 'ADVERTENCIA: Esto eliminará permanentemente todos los productos, clientes e historiales locales. Esta acción no se puede deshacer.',
+    purgeAllButton: 'Purgar Toda la Caché',
+
+    // Logout Confirm Modal
+    confirmLogoutHeader: 'Confirmar Cierre de Sesión',
+    logoutWarningDescription: '¿Está seguro de que desea cerrar la sesión del cajero en esta terminal? Las facturas no sincronizadas se mantendrán guardadas localmente.',
+    logoutButtonText: 'Cerrar Sesión',
+
+    // Toast messages
+    toastPrintSuccess: 'Impresión de recibo exitosa.',
+    toastPrintFail: 'Error de impresión: {error}',
+    toastRePrintTrigger: 'Re-impresión iniciada (consola de desarrollo).',
+    toastCreateClientSuccess: 'Cliente local registrado con éxito: "{name}".',
+    toastCreateClientFail: 'Error al registrar cliente local: ',
+    toastSyncWarningOnline: 'No se puede sincronizar: El terminal está fuera de línea.',
+    deviceNameLabel: 'Nombre del Dispositivo',
+    qrTitle: 'Escanee código QR para iniciar sesión',
+    qrSub: 'Escanee el código de barras generado por el sistema desde su aplicación móvil de supervisor.',
+    qrTokenKey: 'Clave de Token Única',
+    qrPlaceholder: 'Ingrese código de token QR',
+    qrSubmitBtn: 'Enviar Token de Escáner',
+    toggleStandardLogin: 'O use Correo y Contraseña en su lugar',
+    offlineSeedingHelp: '¿No tiene un servidor API de Laravel activo? Inicie instantáneamente usando el conjunto de datos de demostración fuera de línea.',
+    toastQuoteCreatedSuccess: 'Cotización guardada exitosamente.',
+    toastQuoteConverted: 'Artículos de la cotización cargados al carrito exitosamente.',
+    toastClientUpdated: 'Datos de cliente actualizados con éxito.',
+    toastQuoteUpdated: 'Cotización actualizada exitosamente.',
+    saveQuoteButton: 'Crear Cotización',
+    quoteNotesLabel: 'Notas de la Cotización',
+    validityDaysLabel: 'Días de Validez',
+    validUntilLabel: 'Vence el',
+    convertQuoteToOrder: 'Convertir a Orden (Carrito)',
+    editClientHeader: 'Editar Datos del Cliente',
+    viewInvoiceHeader: 'Detalle de Factura',
+    viewQuoteHeader: 'Detalle de Cotización',
+    registerCheckoutHeader: 'Registrar Venta',
+    priceListLabel: 'Lista de Precios',
+    defaultPriceListOption: 'Precio General',
+  },
+  en: {
+    // Top Bar & Sync
+    posDesktop: 'Hondukash POS Desktop',
+    demoRegister: 'Demonstration Register',
+    online: 'Online',
+    offlineCache: 'Offline Cache',
+    syncCloud: 'Sync Cloud',
+    syncingDb: 'Syncing database... please wait.',
+    syncSuccess: 'Sync completed successfully!',
+    syncPushed: 'Pushed {count} invoices.',
+    syncFailed: 'Sync failed pulling catalog updates: ',
+    autoSyncSuccess: 'Auto-sync: Successfully pushed {count} invoices to cloud.',
+    autoSyncError: 'Auto-sync error',
+
+    // Sidebar
+    posRegister: 'POS Register',
+    productsCatalog: 'Products Catalog',
+    clientsDirectory: 'Clients Directory',
+    completedInvoices: 'Completed Invoices',
+    quotesCache: 'Quotes Cache',
+    terminalSettings: 'Settings',
+    logoutCashier: 'Logout',
+
+    // Login screen
+    loginTitle: 'Hondukash Desktop Terminal',
+    enterTenantCodeDescription: 'Please enter your tenant code to connect your terminal.',
+    tenantCodeLabel: 'Tenant Code',
+    tenantCodePlaceholder: 'demo, acme, etc.',
+    verifyConnect: 'Verify & Connect Store',
+    verifyingTenant: 'Verifying tenant code...',
+    activeTenant: 'Active Tenant:',
+    enterCredentialsDescription: 'Please enter your credentials to login as cashier.',
+    emailLabel: 'Email Address',
+    passwordLabel: 'Password',
+    rememberTerminal: 'Remember this terminal session',
+    signInPOS: 'Sign In to POS Register',
+    authenticatingCashier: 'Authenticating cashier...',
+    tenantNotFound: 'Tenant not found or server offline',
+    invalidCredentials: 'Invalid cashier credentials',
+    connectTenantHeader: 'Connect Tenant',
+    cashierSignInHeader: 'Cashier Sign In',
+    selectActiveStoreHeader: 'Select Active Store',
+    assignStoreDescription: 'Assign this terminal register to a physical store location.',
+    storeLocationLabel: 'Store Location',
+    printerPortLabel: 'Printer Port Path',
+    printerPortPlaceholder: '/dev/usb/lp0, COM1, SIMULATE, etc.',
+    confirmLaunchRegister: 'Confirm & Launch Register',
+    loadingCatalogCache: 'Loading catalog database cache...',
+    backToConnect: 'Back to change tenant',
+
+    // Checkout Tab
+    scanBarcodePlaceholder: 'Scan barcode or type name/SKU to filter items...',
+    showingFirst100Products: 'Showing first 100 matching products. Type to narrow search results.',
+    allProductsTab: 'All Products',
+    noProductsFound: 'No products found',
+    expandSearchOrSync: 'Try expanding your search query or sync new catalog changes.',
+    priceLabel: 'Price',
+    stockLabel: 'Stock',
+    billingClientLabel: 'Billing Client',
+    itemsListHeader: 'Items List',
+    unitsCount: 'Units',
+    cartIsEmpty: 'Receipt Cart is Empty',
+    selectProductsFromCatalog: 'Select products from the catalog to build an invoice.',
+    discountLabel: 'Discount (%)',
+    clearCartButton: 'Clear Cart',
+    subtotalLabel: 'Subtotal',
+    taxAmountLabel: 'VAT Tax Amount',
+    totalInvoiceLabel: 'Total Invoice',
+    paymentChannelLabel: 'Payment Channel',
+    cashLabel: 'Cash',
+    cardLabel: 'Card',
+    mobileLabel: 'Mobile',
+    payPrintButton: 'Pay & Print Receipt',
+    toastAssignedBilling: 'Assigned order billing to "{name}".',
+    toastAddedToCart: 'Added {name} to cart.',
+
+    // Products Tab
+    productsCatalogHeader: 'Products General Catalog',
+    productsCatalogDescription: 'Browse the entire directory of local inventory and synchronized price rules.',
+    skuHeader: 'SKU / Code',
+    productNameHeader: 'Product Name',
+    categoryHeader: 'Category',
+    costHeader: 'Cost',
+    salePriceHeader: 'Sale Price',
+    stockHeader: 'Stock',
+    actionsHeader: 'Actions',
+    viewDetailsTitle: 'View Details',
+    noProductsInCache: 'No products in local catalog cache',
+    syncToPullCatalog: 'Run a database synchronization using "Sync Cloud" to pull your catalog.',
+    noMatchingProducts: 'No matching products found',
+    adjustSearchTerms: 'Try adjusting your search terms or category filter.',
+    searchProductsPlaceholder: 'Search products by SKU, title, or barcode scan...',
+    allCategoriesOption: 'All Categories',
+
+    // Product Detail Drawer
+    inventoryCategoryHeader: 'Inventory & Category',
+    availableStockLabel: 'Available Stock',
+    baseCostLabel: 'Base Cost',
+    basePriceLabel: 'Base Price',
+    serviceItemLabel: 'Service Item',
+    barcodeLabel: 'Barcode',
+    descriptionLabel: 'Description',
+    addToOrderButton: 'Add to Order',
+
+    // Clients Tab
+    clientsDirectoryHeader: 'Clients Database Directory',
+    clientsDirectoryDescription: 'Manage customer registry cards stored locally in the register.',
+    registerNewCustomerButton: 'Register New Customer',
+    searchClientsPlaceholder: 'Search client index by name, phone, or identification number...',
+    noClientsCached: 'No clients cached',
+    syncToPullClients: 'Run a database synchronization using "Sync Cloud" to pull your clients directory.',
+    noMatchingClients: 'No matching clients found',
+    adjustClientSearch: 'Try adjusting your search terms or register a new client.',
+    clientIdTaxCodeHeader: 'Client ID / Tax Code',
+    fullNameHeader: 'Full Name',
+    phoneHeader: 'Phone Number',
+    emailHeader: 'Email Address',
+    checkoutSelectHeader: 'Checkout Select',
+    selectBillingButton: 'Select Billing',
+
+    // Create Client Modal
+    registerNewClientHeader: 'Register New Customer Card',
+    registerClientSub: 'Customer information will be saved locally and pushed to the cloud.',
+    taxIdLabel: 'Tax ID / Identification RTN',
+    registerButtonText: 'Register Customer',
+    registeringText: 'Registering customer...',
+    cancelButtonText: 'Cancel',
+
+    // Completed Invoices Tab
+    completedInvoicesHeader: 'Invoices',
+    completedInvoicesDescription: 'Review transaction history and sync statuses of completed sales.',
+    showing100RecentTransactions: 'Showing the 100 most recent sales transactions.',
+    invoiceReferenceHeader: 'Invoice Reference',
+    customerNameHeader: 'Customer Name',
+    paymentChannelHeader: 'Payment Channel',
+    taxAmountHeader: 'Tax Amount',
+    totalSaleHeader: 'Total Sale',
+    syncStatusHeader: 'Sync Status',
+    checkoutDateHeader: 'Checkout Date',
+    statusSynced: 'Synced',
+    statusPending: 'Pending',
+    noCompletedSales: 'No completed sales recorded',
+    runTransactionsToPopulate: 'Run checkout transactions in the POS checkout screen to populate this log.',
+
+    // Success Modal (Payment completed)
+    transactionCompletedHeader: 'Transaction Completed!',
+    drawerTriggeredSub: 'Invoice registered. The cash drawer has been triggered.',
+    thermalPreviewTitle: 'Thermal Receipt Output Preview',
+    '80mmLabel': '80mm Format',
+    reprintReceiptButton: 'Re-Print Receipt',
+    startNewOrderButton: 'Start New Order',
+
+    // Settings Panel
+    terminalConfigurationHeader: 'POS Terminal Settings Configuration',
+    connectedCashierLabel: 'Connected Cashier',
+    activeStoreLabel: 'Assigned Store Location',
+    selectedPrinterPort: 'Printer Port Path',
+    reconfigureStoresButton: 'Reconfigure Stores & Ports',
+    purgeLocalCacheButton: 'Purge Local Database Cache',
+    saveConfigurationButton: 'Save Configuration',
+
+    // Reset Confirm Modal
+    purgeCacheHeader: 'Purge all local cache?',
+    purgeWarningDescription: 'WARNING: This will permanently delete all cached products, clients, and transaction histories. This action cannot be undone.',
+    purgeAllButton: 'Purge All Cache',
+
+    // Logout Confirm Modal
+    confirmLogoutHeader: 'Confirm Cashier Logout',
+    logoutWarningDescription: 'Are you sure you want to log out of the terminal? Unsynced invoices will remain saved locally.',
+    logoutButtonText: 'Logout',
+
+    // Toast messages
+    toastPrintSuccess: 'Printed receipt successfully.',
+    toastPrintFail: 'Tauri print error: {error}',
+    toastRePrintTrigger: 'Re-printing triggered (Web console mock).',
+    toastCreateClientSuccess: 'Successfully registered local client "{name}".',
+    toastCreateClientFail: 'Failed to create local client: ',
+    toastSyncWarningOnline: 'Unable to sync: Internet connection is offline.',
+    deviceNameLabel: 'Device Name',
+    qrTitle: 'Scan QR Code To Login',
+    qrSub: 'Scan the system-generated barcode from your mobile supervisor app.',
+    qrTokenKey: 'One-Time Token Key',
+    qrPlaceholder: 'Enter QR token code',
+    qrSubmitBtn: 'Submit Scanner Token',
+    toggleStandardLogin: 'Or use Email & Password instead',
+    offlineSeedingHelp: "Don't have a running Laravel API server? Launch instantly using the pre-built offline demo dataset.",
+    toastQuoteCreatedSuccess: 'Quote saved successfully.',
+    toastQuoteConverted: 'Quote items successfully loaded to cart.',
+    toastClientUpdated: 'Client details updated successfully.',
+    toastQuoteUpdated: 'Quote updated successfully.',
+    saveQuoteButton: 'Save Quote',
+    quoteNotesLabel: 'Quote Notes',
+    validityDaysLabel: 'Validity (Days)',
+    validUntilLabel: 'Valid Until',
+    convertQuoteToOrder: 'Load items into Cart',
+    editClientHeader: 'Edit Client Details',
+    viewInvoiceHeader: 'Invoice Details',
+    viewQuoteHeader: 'Quote Details',
+    registerCheckoutHeader: 'Register Sale / Checkout',
+    priceListLabel: 'Price List',
+    defaultPriceListOption: 'General Price',
+  }
+};
+
+export const t = (key: string, replacements?: Record<string, string | number>): string => {
+  const text = translations[currentLang][key] || translations['es'][key] || key;
+  if (!replacements) return text;
+  
+  let formatted = text;
+  Object.entries(replacements).forEach(([k, v]) => {
+    formatted = formatted.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
+  });
+  return formatted;
+};

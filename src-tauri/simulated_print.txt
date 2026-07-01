@@ -1,0 +1,23 @@
+==========================================
+            HONDUKASH POS RETAIL          
+Store: demo
+Date:  6/28/2026, 8:28:33 PM
+Cashier: Walter White
+Client:  Anabel Klocko
+------------------------------------------
+ITEM                     QTY  RATE   TOTAL
+------------------------------------------
+KIT DE CERRADURA DE LUC
+                            2 x304.35  $ 608.70
+------------------------------------------
+SUBTOTAL:                       $    608.70
+VAT TAX AMOUNT:                  $     91.31
+------------------------------------------
+TOTAL AMOUNT:                   $    700.01
+==========================================
+       Payment Method: CARD
+        THANK YOU FOR YOUR PURCHASE!      
+           Powered by Hondukash           
+==========================================
+
+

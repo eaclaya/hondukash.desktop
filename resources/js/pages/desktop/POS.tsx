@@ -1,0 +1,2865 @@
+import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { 
+  Search, Plus, Minus, Trash2, Settings, RefreshCw, UserPlus, 
+  Receipt, CreditCard, Wallet, DollarSign, Check, X, 
+  Store, BookOpen, Database, LogOut, Wifi, WifiOff, Sparkles, CheckCircle2, Globe,
+  ShoppingBag, Package, Users, History, FileText, ArrowRight, Eye, ShieldCheck, Percent,
+  User, ShoppingCart, Edit, Sun, Moon
+} from 'lucide-react';
+import { db, type LocalProduct, type LocalClient, type PendingInvoice, type LocalQuote } from '../../lib/db';
+import { useSync } from '../../hooks/useSync';
+import { t, getLanguage, setLanguage } from '../../lib/i18n';
+import { getTheme, setTheme, type Theme } from '../../lib/theme';
+
+const InvoiceItemRow = ({ item, t }: { item: any, t: any }) => {
+  const [name, setName] = useState(item.product_id);
+  useEffect(() => {
+    db.products.get(item.product_id).then(p => {
+      if (p) setName(p.name);
+    });
+  }, [item.product_id]);
+
+  return (
+    <div className="p-3.5 flex justify-between items-center text-xs">
+      <div className="flex flex-col gap-0.5 text-left">
+        <span className="font-bold text-zinc-800 dark:text-zinc-200">{name}</span>
+        <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-sans">
+          {item.quantity} x {item.price.toFixed(2)}
+        </span>
+      </div>
+      <span className="font-mono font-bold text-zinc-700 dark:text-zinc-300">
+        {(item.price * item.quantity).toFixed(2)}
+      </span>
+    </div>
+  );
+};
+
+const isTauri = () => {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+};
+
+let invoke: any = null;
+if (isTauri()) {
+  import('@tauri-apps/api/core').then((mod) => {
+    invoke = mod.invoke;
+  });
+}
+
+export default function DesktopPOS() {
+  const navigate = useNavigate();
+  
+  // Theme state
+  const [theme, setThemeState] = useState<Theme>(getTheme());
+
+  const toggleTheme = () => {
+    const next = theme === 'light' ? 'dark' : 'light';
+    setTheme(next);
+    setThemeState(next);
+  };
+
+  const { pullAllData, pushLocalInvoices, syncing: hookSyncing } = useSync();
+
+  // Route protection & auth load
+  const [currentUser, setCurrentUser] = useState<any>(null);
+  const [activeStore, setActiveStore] = useState<any>(null);
+  const [assignedStores, setAssignedStores] = useState<any[]>([]);
+  const [apiUrl, setApiUrl] = useState('http://localhost:8000');
+  const [printerPort, setPrinterPort] = useState('');
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
+
+  // Navigation tab: 'checkout' | 'products' | 'clients' | 'invoices' | 'quotes'
+  const [activeTab, setActiveTab] = useState<'checkout' | 'products' | 'clients' | 'invoices' | 'quotes'>('checkout');
+
+  // Checkout View States
+  const [checkoutSearchInput, setCheckoutSearchInput] = useState('');
+  const [checkoutSearch, setCheckoutSearch] = useState('');
+  const [checkoutCategory, setCheckoutCategory] = useState('');
+  const [cart, setCart] = useState<Array<{ product: LocalProduct, quantity: number }>>([]);
+  const [selectedClientId, setSelectedClientId] = useState('c-1');
+  const [discountPercentage, setDiscountPercentage] = useState(0);
+  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'MOBILE'>('CASH');
+
+  // App Configurations & Price Lists
+  const [appConfig, setAppConfig] = useState<any>(null);
+  const [selectedPriceListId, setSelectedPriceListId] = useState<string>('');
+  const priceLists = useLiveQuery(() => db.priceLists.toArray()) || [];
+  const priceListProducts = useLiveQuery(() => db.priceListProducts.toArray()) || [];
+
+  // Products View States
+  const [prodSearchInput, setProdSearchInput] = useState('');
+  const [prodSearchQuery, setProdSearchQuery] = useState('');
+  const [prodSelectedCategory, setProdSelectedCategory] = useState('');
+  const [selectedProductDetails, setSelectedProductDetails] = useState<LocalProduct | null>(null);
+
+  // Clients View States
+  const [clientSearchInput, setClientSearchInput] = useState('');
+  const [clientSearchQuery, setClientSearchQuery] = useState('');
+
+  // Debounce search inputs to optimize queries on 8k+ catalog items
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      setCheckoutSearch(checkoutSearchInput);
+    }, 220);
+    return () => clearTimeout(handler);
+  }, [checkoutSearchInput]);
+
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      setProdSearchQuery(prodSearchInput);
+    }, 220);
+    return () => clearTimeout(handler);
+  }, [prodSearchInput]);
+
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      setClientSearchQuery(clientSearchInput);
+    }, 220);
+    return () => clearTimeout(handler);
+  }, [clientSearchInput]);  
+  // Modals & Panels
+  const [showNewClientModal, setShowNewClientModal] = useState(false);
+  const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
+  const [showReceiptModal, setShowReceiptModal] = useState(false);
+  const [showSuccessModal, setShowSuccessModal] = useState(false);
+  const [lastPrintedReceipt, setLastPrintedReceipt] = useState('');
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  
+  // Client Form State
+  const [clientName, setClientName] = useState('');
+  const [clientPhone, setClientPhone] = useState('');
+  const [clientEmail, setClientEmail] = useState('');
+  const [clientIdent, setClientIdent] = useState('');
+
+  // UI Toast State
+  const [toast, setToast] = useState<{ message: string, type: 'success' | 'error' } | null>(null);
+
+  // Show / Edit Drawer States
+  const [selectedClientDetails, setSelectedClientDetails] = useState<LocalClient | null>(null);
+  const [editingClient, setEditingClient] = useState<LocalClient | null>(null);
+  const [selectedInvoiceDetails, setSelectedInvoiceDetails] = useState<PendingInvoice | null>(null);
+  const [selectedQuoteDetails, setSelectedQuoteDetails] = useState<LocalQuote | null>(null);
+  const [editingQuote, setEditingQuote] = useState<LocalQuote | null>(null);
+
+  // Quote States
+  const [quoteNotes, setQuoteNotes] = useState('');
+  const [quoteValidityDays, setQuoteValidityDays] = useState(15);
+
+  // Edit Client States
+  const [editClientName, setEditClientName] = useState('');
+  const [editClientPhone, setEditClientPhone] = useState('');
+  const [editClientEmail, setEditClientEmail] = useState('');
+  const [editClientIdent, setEditClientIdent] = useState('');
+  const [editClientPriceListId, setEditClientPriceListId] = useState<string | undefined>(undefined);
+
+  // Edit Quote States
+  const [editQuoteNotes, setEditQuoteNotes] = useState('');
+  const [editQuoteValidityDays, setEditQuoteValidityDays] = useState(15);
+
+  // Live Queries from Dexie Local Database
+  const categories = useLiveQuery(() => db.categories.toArray()) || [];
+  const taxRates = useLiveQuery(() => db['tax-rates'].toArray()) || [];
+  const clients = useLiveQuery(() => db.clients.toArray()) || [];
+  const quotesList = useLiveQuery(async () => {
+    const qs = await db.quotes.toArray();
+    return qs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  }) || [];
+
+  useEffect(() => {
+    if (clients.length > 0) {
+      const exists = clients.some(c => c.id === selectedClientId);
+      if (!exists) {
+        setSelectedClientId(clients[0].id);
+      }
+    }
+  }, [clients, selectedClientId]);
+
+  // Background Automatic Sync (runs every 3 minutes if online)
+  useEffect(() => {
+    if (!isOnline) return;
+
+    // Run initial sync after a short delay on mount
+    const initialTimeout = setTimeout(() => {
+      pushLocalInvoices().then(pushRes => {
+        if (pushRes.success && pushRes.count > 0) {
+          setToast({ message: `Auto-sync: Successfully pushed ${pushRes.count} invoices to cloud.`, type: 'success' });
+        }
+        if (activeStore?.id) {
+          pullAllData(activeStore.id);
+        }
+      }).catch(err => console.error('Auto-sync error:', err));
+    }, 15000); // 15 seconds after mount
+
+    const interval = setInterval(() => {
+      if (!isOnline) return;
+      
+      pushLocalInvoices().then(pushRes => {
+        if (pushRes.success && pushRes.count > 0) {
+          setToast({ message: `Auto-sync: Successfully pushed ${pushRes.count} invoices to cloud.`, type: 'success' });
+        }
+        if (activeStore?.id) {
+          pullAllData(activeStore.id);
+        }
+      }).catch(err => console.error('Auto-sync error:', err));
+    }, 3 * 60 * 1000); // Every 3 minutes
+
+    return () => {
+      clearTimeout(initialTimeout);
+      clearInterval(interval);
+    };
+  }, [isOnline, activeStore?.id]);
+
+  // Live Query for Completed Invoices (Optimized to return top 100 recent invoices)
+  const completedInvoices = useLiveQuery(async () => {
+    const invs = await db.pendingInvoices.toArray();
+    const sorted = invs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    return sorted.slice(0, 100);
+  }) || [];
+
+  // Reactive clients query (Optimized for 10k+ registry cards)
+  const clientsList = useLiveQuery(async () => {
+    if (!clientSearchQuery) {
+      return await db.clients.limit(100).toArray();
+    }
+
+    const allClients = await db.clients.toArray();
+    const filtered: LocalClient[] = [];
+    const searchLower = clientSearchQuery.toLowerCase();
+
+    for (const c of allClients) {
+      const match = c.name.toLowerCase().includes(searchLower) ||
+        (c.phone && c.phone.includes(clientSearchQuery)) ||
+        (c.identification_number && c.identification_number.includes(clientSearchQuery));
+
+      if (match) {
+        filtered.push(c);
+        if (filtered.length >= 100) break; // Early stop
+      }
+    }
+    return filtered;
+  }, [clientSearchQuery]) || [];
+
+  // Reactive product search for Checkout view (Optimized for 8k+ items)
+  const checkoutProducts = useLiveQuery(async () => {
+    if (!checkoutSearch && !checkoutCategory) {
+      return await db.products.filter(p => !!p.is_active).limit(100).toArray();
+    }
+
+    const allProducts = await db.products.toArray();
+    const filtered: LocalProduct[] = [];
+    const searchLower = checkoutSearch.toLowerCase();
+    
+    for (const p of allProducts) {
+      if (!p.is_active) continue;
+      
+      const matchSearch = checkoutSearch ? (
+        p.name.toLowerCase().includes(searchLower) ||
+        p.sku.toLowerCase().includes(searchLower) ||
+        (p.barcode && p.barcode.includes(checkoutSearch))
+      ) : true;
+      
+      const matchCategory = checkoutCategory ? p.category_id === checkoutCategory : true;
+      
+      if (matchSearch && matchCategory) {
+        filtered.push(p);
+        if (filtered.length >= 100) break; // Stop early to keep main UI thread active
+      }
+    }
+    return filtered;
+  }, [checkoutSearch, checkoutCategory]) || [];
+
+  // Reactive product search for Products view (Optimized for 8k+ items)
+  const productsList = useLiveQuery(async () => {
+    if (!prodSearchQuery && !prodSelectedCategory) {
+      return await db.products.limit(100).toArray();
+    }
+
+    const allProducts = await db.products.toArray();
+    const filtered: LocalProduct[] = [];
+    const searchLower = prodSearchQuery.toLowerCase();
+    
+    for (const p of allProducts) {
+      const matchSearch = prodSearchQuery ? (
+        p.name.toLowerCase().includes(searchLower) ||
+        p.sku.toLowerCase().includes(searchLower) ||
+        (p.barcode && p.barcode.includes(prodSearchQuery))
+      ) : true;
+      
+      const matchCategory = prodSelectedCategory ? p.category_id === prodSelectedCategory : true;
+      
+      if (matchSearch && matchCategory) {
+        filtered.push(p);
+        if (filtered.length >= 100) break; // Stop early to prevent render locking
+      }
+    }
+    return filtered;
+  }, [prodSearchQuery, prodSelectedCategory]) || [];
+
+  // DB counts and sync info for stats
+  const dbCounts = useLiveQuery(async () => {
+    const productsCount = await db.products.count();
+    const clientsCount = await db.clients.count();
+    const pendingCount = await db.pendingInvoices.where('is_synced').equals(0).count();
+    const priceListsCount = await db.priceLists.count();
+    const priceListProductsCount = await db.priceListProducts.count();
+    
+    const lastSyncTimestampRecord = await db.syncState.get('last_sync_timestamp');
+    const lastSyncStatusRecord = await db.syncState.get('last_sync_status');
+    const lastSyncErrorRecord = await db.syncState.get('last_sync_error');
+
+    return { 
+      productsCount, 
+      clientsCount, 
+      pendingCount,
+      priceListsCount,
+      priceListProductsCount,
+      lastSyncTimestamp: lastSyncTimestampRecord?.value,
+      lastSyncStatus: lastSyncStatusRecord?.value,
+      lastSyncError: lastSyncErrorRecord?.value
+    };
+  }) || { 
+    productsCount: 0, 
+    clientsCount: 0, 
+    pendingCount: 0,
+    priceListsCount: 0,
+    priceListProductsCount: 0,
+    lastSyncTimestamp: undefined,
+    lastSyncStatus: undefined,
+    lastSyncError: undefined
+  };
+
+  // Toast auto-clear
+  useEffect(() => {
+    if (toast) {
+      const timer = setTimeout(() => setToast(null), 4000);
+      return () => clearTimeout(timer);
+    }
+  }, [toast]);
+
+  // Load configuration and user details
+  useEffect(() => {
+    const loadAuth = async () => {
+      const tokenRecord = await db.syncState.get('token');
+      if (!tokenRecord?.value) {
+        navigate('/');
+        return;
+      }
+
+      const userRecord = await db.syncState.get('user');
+      const storeRecord = await db.syncState.get('store');
+      const storesRecord = await db.syncState.get('stores');
+      const apiUrlRecord = await db.syncState.get('apiUrl');
+      const printerPortRecord = await db.syncState.get('printerPort');
+      const configRecord = await db.syncState.get('config');
+
+      if (userRecord?.value) setCurrentUser(userRecord.value);
+      if (storeRecord?.value) setActiveStore(storeRecord.value);
+      if (storesRecord?.value) setAssignedStores(storesRecord.value);
+      if (apiUrlRecord?.value) setApiUrl(apiUrlRecord.value);
+      if (printerPortRecord?.value) setPrinterPort(printerPortRecord.value);
+      if (configRecord?.value) setAppConfig(configRecord.value);
+    };
+
+    loadAuth();
+
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [navigate]);
+
+  // Auto-resolve Client Price List
+  useEffect(() => {
+    if (selectedClientId) {
+      db.clients.get(selectedClientId).then(client => {
+        if (client && client.price_list_id) {
+          setSelectedPriceListId(client.price_list_id);
+        } else {
+          setSelectedPriceListId('');
+        }
+      });
+    }
+  }, [selectedClientId]);
+
+  // Pricing Helpers
+  const getProductDisplayPrice = (product: LocalProduct) => {
+    let price = product.base_price;
+    if (selectedPriceListId) {
+      const override = priceListProducts.find(
+        plp => plp.price_list_id === selectedPriceListId && plp.product_id === product.id
+      );
+      if (override) {
+        price = override.price;
+      } else {
+        const pl = priceLists.find(p => p.id === selectedPriceListId);
+        if (pl && pl.default_discount > 0) {
+          if (pl.discount_type === 'percentage') {
+            price = price * (1 - pl.default_discount / 100);
+          } else {
+            price = Math.max(price - pl.default_discount, 0);
+          }
+        }
+      }
+    }
+
+    const isTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
+    if (isTaxInclusive) {
+      const rate = getTaxRate(product.tax_rate_id);
+      price = price * (1 + rate / 100);
+    }
+    return price;
+  };
+
+  const getProductGeneralDisplayPrice = (product: LocalProduct) => {
+    let price = product.base_price;
+    const isTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
+    if (isTaxInclusive) {
+      const rate = getTaxRate(product.tax_rate_id);
+      price = price * (1 + rate / 100);
+    }
+    return price;
+  };
+
+  const getProductPriceListPrices = (product: LocalProduct) => {
+    const listPrices: Array<{ id: string; name: string; price: number; basePrice: number }> = [];
+
+    const defaultRate = getTaxRate(product.tax_rate_id);
+    const defaultTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
+    const defaultPrice = product.base_price * (defaultTaxInclusive ? (1 + defaultRate / 100) : 1);
+    listPrices.push({ id: 'base', name: t('basePriceLabel') || 'Precio Venta', price: defaultPrice, basePrice: product.base_price });
+
+    priceLists.forEach(pl => {
+      let price = product.base_price;
+      const override = priceListProducts.find(
+        plp => plp.price_list_id === pl.id && plp.product_id === product.id
+      );
+      if (override) {
+        price = override.price;
+      } else if (pl.default_discount > 0) {
+        if (pl.discount_type === 'percentage') {
+          price = price * (1 - pl.default_discount / 100);
+        } else {
+          price = Math.max(price - pl.default_discount, 0);
+        }
+      }
+
+      const displayPrice = price * (defaultTaxInclusive ? (1 + defaultRate / 100) : 1);
+      listPrices.push({ id: pl.id, name: pl.name, price: displayPrice, basePrice: price });
+    });
+
+    return listPrices;
+  };
+
+  // Helpers to resolve descriptors
+  const getTaxRate = (taxRateId: string | null) => {
+    if (!taxRateId) return 0;
+    const rate = taxRates.find(r => r.id === taxRateId);
+    return rate ? (rate.tax_rate ?? rate.rate ?? 0) : 0;
+  };
+
+  const getTaxRateName = (taxRateId: string | null) => {
+    if (!taxRateId) return 'Tax Exempt (0%)';
+    const rate = taxRates.find(r => r.id === taxRateId);
+    return rate ? `${rate.name} (${rate.tax_rate ?? rate.rate ?? 0}%)` : 'Unknown';
+  };
+
+  const getCategoryName = (categoryId: string | null) => {
+    if (!categoryId) return 'Uncategorized';
+    const cat = categories.find(c => c.id === categoryId);
+    return cat ? cat.name : 'Unknown';
+  };
+
+  const getClientName = (clientId: string) => {
+    const client = clients.find(c => c.id === clientId);
+    return client ? client.name : 'Walk-in Customer';
+  };
+
+  const calculateTotals = () => {
+    let subtotal = 0;
+    let taxAmount = 0;
+
+    cart.forEach(item => {
+      let price = item.product.base_price;
+      if (selectedPriceListId) {
+        const override = priceListProducts.find(
+          plp => plp.price_list_id === selectedPriceListId && plp.product_id === item.product.id
+        );
+        if (override) {
+          price = override.price;
+        } else {
+          const pl = priceLists.find(p => p.id === selectedPriceListId);
+          if (pl && pl.default_discount > 0) {
+            if (pl.discount_type === 'percentage') {
+              price = price * (1 - pl.default_discount / 100);
+            } else {
+              price = Math.max(price - pl.default_discount, 0);
+            }
+          }
+        }
+      }
+
+      const itemSubtotal = price * item.quantity;
+      subtotal += itemSubtotal;
+      
+      const rate = getTaxRate(item.product.tax_rate_id);
+      taxAmount += itemSubtotal * (rate / 100);
+    });
+
+    const discountAmount = subtotal * (discountPercentage / 100);
+    const finalSubtotal = subtotal - discountAmount;
+    const total = finalSubtotal + taxAmount;
+
+    return {
+      subtotal,
+      discountAmount,
+      taxAmount,
+      total
+    };
+  };
+
+  const totals = calculateTotals();
+
+  // Cart operations
+  const addToCart = (product: LocalProduct) => {
+    setCart(prev => {
+      const existing = prev.find(item => item.product.id === product.id);
+      if (existing) {
+        return prev.map(item => 
+          item.product.id === product.id 
+            ? { ...item, quantity: item.quantity + 1 } 
+            : item
+        );
+      }
+      return [...prev, { product, quantity: 1 }];
+    });
+  };
+
+  const updateQuantity = (productId: string, delta: number) => {
+    setCart(prev => 
+      prev.map(item => {
+        if (item.product.id === productId) {
+          const newQty = item.quantity + delta;
+          return newQty > 0 ? { ...item, quantity: newQty } : null;
+        }
+        return item;
+      }).filter(Boolean) as any
+    );
+  };
+
+  const removeFromCart = (productId: string) => {
+    setCart(prev => prev.filter(item => item.product.id !== productId));
+  };
+
+  const clearCart = () => {
+    setCart([]);
+    setDiscountPercentage(0);
+    setSelectedClientId('c-1');
+  };
+
+  // Client registration submit
+  const handleCreateClientSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!clientName.trim()) return;
+
+    try {
+      const newId = 'c-local-' + Math.random().toString(36).substring(2, 9);
+      const newClient: LocalClient = {
+        id: newId,
+        name: clientName,
+        phone: clientPhone || null,
+        email: clientEmail || null,
+        identification_number: clientIdent || null,
+        updated_at: new Date().toISOString()
+      };
+
+      await db.clients.put(newClient);
+      setSelectedClientId(newId);
+      
+      setClientName('');
+      setClientPhone('');
+      setClientEmail('');
+      setClientIdent('');
+      setShowNewClientModal(false);
+
+      setToast({ message: `Client "${newClient.name}" registered successfully.`, type: 'success' });
+    } catch (err: any) {
+      console.error(err);
+      setToast({ message: 'Failed to create local client: ' + err.message, type: 'error' });
+    }
+  };
+
+  // Sync click
+  const handleSyncNow = async () => {
+    if (!isOnline) {
+      setToast({ message: 'Unable to sync: Internet connection is offline.', type: 'error' });
+      return;
+    }
+    
+    setToast({ message: 'Syncing database... please wait.', type: 'success' });
+    
+    const pushRes = await pushLocalInvoices();
+    if (!pushRes.success) {
+      setToast({ message: 'Sync partial failure: ' + pushRes.error, type: 'error' });
+      return;
+    }
+
+    if (activeStore?.id) {
+      const pullRes = await pullAllData(activeStore.id);
+      if (pullRes.success) {
+        setToast({ 
+          message: `Sync completed successfully! Pushed ${pushRes.count} invoices.`, 
+          type: 'success' 
+        });
+      } else {
+        setToast({ message: 'Sync failed pulling catalog updates: ' + pullRes.error, type: 'error' });
+      }
+    }
+  };
+
+  // Settings Save
+  const handleSaveSettings = async () => {
+    await db.syncState.put({ key: 'printerPort', value: printerPort });
+    await db.syncState.put({ key: 'apiUrl', value: apiUrl });
+    await db.syncState.put({ key: 'store', value: activeStore });
+    setToast({ message: 'Configuration saved successfully.', type: 'success' });
+    setShowSettingsDrawer(false);
+  };
+
+  // Logout
+  const handleLogout = async () => {
+    await db.syncState.delete('token');
+    navigate('/');
+  };
+
+  // Database Reset
+  const handleResetDb = async () => {
+    await db.products.clear();
+    await db.clients.clear();
+    await db['tax-rates'].clear();
+    await db.categories.clear();
+    await db.pendingInvoices.clear();
+    await db.syncState.clear();
+    navigate('/');
+  };
+
+  // Receipt builder
+  const getSelectedClient = () => {
+    return clients.find(c => c.id === selectedClientId) || { name: 'Walk-in Customer', identification_number: null };
+  };
+
+  const generateReceiptText = () => {
+    const client = getSelectedClient();
+    const dateStr = new Date().toLocaleString();
+    const pad = (text: string, len: number, char = ' ') => {
+      if (text.length >= len) return text.substring(0, len);
+      return text + char.repeat(len - text.length);
+    };
+    const padRight = (text: string, len: number, char = ' ') => {
+      if (text.length >= len) return text.substring(0, len);
+      return char.repeat(len - text.length) + text;
+    };
+
+    let r = '';
+    r += '==========================================\n';
+    r += '            HONDUKASH POS RETAIL          \n';
+    r += `Store: ${activeStore?.name || 'Main Registry'}\n`;
+    r += `Date:  ${dateStr}\n`;
+    r += `Cashier: ${currentUser?.name || 'Active Register'}\n`;
+    r += `Client:  ${client.name}\n`;
+    if (client.identification_number) {
+      r += `Tax ID:  ${client.identification_number}\n`;
+    }
+    r += '------------------------------------------\n';
+    r += 'ITEM                     QTY  RATE   TOTAL\n';
+    r += '------------------------------------------\n';
+
+    cart.forEach(item => {
+      const itemTotal = (item.product.base_price * item.quantity).toFixed(2);
+      const namePart = pad(item.product.name, 23);
+      const qtyPart = padRight(item.quantity.toString(), 4);
+      const pricePart = padRight(item.product.base_price.toFixed(2), 6);
+      const totalPart = padRight(itemTotal, 7);
+      r += `${namePart}\n`;
+      r += `                         ${qtyPart} x${pricePart}  ${totalPart}\n`;
+    });
+
+    r += '------------------------------------------\n';
+    r += `SUBTOTAL:                       ${padRight(totals.subtotal.toFixed(2), 10)}\n`;
+    if (totals.discountAmount > 0) {
+      r += `DISCOUNT (${discountPercentage}%):              -${padRight(totals.discountAmount.toFixed(2), 10)}\n`;
+    }
+    r += `VAT TAX AMOUNT:                  ${padRight(totals.taxAmount.toFixed(2), 10)}\n`;
+    r += '------------------------------------------\n';
+    r += `TOTAL AMOUNT:                   ${padRight(totals.total.toFixed(2), 10)}\n`;
+    r += '==========================================\n';
+    r += '       Payment Method: ' + paymentMethod + '\n';
+    r += '        THANK YOU FOR YOUR PURCHASE!      \n';
+    r += '           Powered by Hondukash           \n';
+    r += '==========================================\n\n\n';
+
+    return r;
+  };
+
+  const handleCheckoutSubmit = async () => {
+    if (cart.length === 0) return;
+
+    try {
+      const invoiceId = 'inv-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
+      
+      const invoiceData: PendingInvoice = {
+        id: invoiceId,
+        client_id: selectedClientId,
+        store_id: activeStore?.id || 'store-demo',
+        total: totals.total,
+        tax_amount: totals.taxAmount,
+        discount_amount: totals.discountAmount,
+        payment_method: paymentMethod,
+        items: cart.map(item => {
+          let price = item.product.base_price;
+          if (selectedPriceListId) {
+            const override = priceListProducts.find(
+              plp => plp.price_list_id === selectedPriceListId && plp.product_id === item.product.id
+            );
+            if (override) {
+              price = override.price;
+            } else {
+              const pl = priceLists.find(p => p.id === selectedPriceListId);
+              if (pl && pl.default_discount > 0) {
+                if (pl.discount_type === 'percentage') {
+                  price = price * (1 - pl.default_discount / 100);
+                } else {
+                  price = Math.max(price - pl.default_discount, 0);
+                }
+              }
+            }
+          }
+          return {
+            product_id: item.product.id,
+            quantity: item.quantity,
+            price: price,
+            tax_amount: price * item.quantity * (getTaxRate(item.product.tax_rate_id) / 100)
+          };
+        }),
+        created_at: new Date().toISOString(),
+        is_synced: 0
+      };
+
+      await db.pendingInvoices.put(invoiceData);
+      const text = generateReceiptText();
+      setLastPrintedReceipt(text);
+
+      if (isTauri() && invoke) {
+        const encoder = new TextEncoder();
+        const payload = Array.from(encoder.encode(text));
+        
+        try {
+          await invoke('print_raw_escpos', { portPath: printerPort, payload });
+          setToast({ message: 'Printed receipt to printer successfully.', type: 'success' });
+        } catch (printErr: any) {
+          console.error(printErr);
+          setToast({ 
+            message: 'Tauri Print Error: ' + (printErr.message || printErr) + '. Saved invoice offline.', 
+            type: 'error' 
+          });
+        }
+      }
+
+      setShowSuccessModal(true);
+      clearCart();
+    } catch (err: any) {
+      console.error(err);
+      setToast({ message: 'Checkout transaction failed: ' + err.message, type: 'error' });
+    }
+  };
+
+  // Save active cart as a local offline customer Quote
+  const handleCreateQuote = async () => {
+    if (cart.length === 0) return;
+
+    try {
+      const quoteId = 'q-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
+      const validUntilDate = new Date();
+      validUntilDate.setDate(validUntilDate.getDate() + quoteValidityDays);
+
+      const quoteData: LocalQuote = {
+        id: quoteId,
+        client_id: selectedClientId,
+        store_id: activeStore?.id || 'store-demo',
+        total: totals.total,
+        tax_amount: totals.taxAmount,
+        discount_amount: totals.discountAmount,
+        items: cart.map(item => {
+          let price = item.product.base_price;
+          if (selectedPriceListId) {
+            const override = priceListProducts.find(
+              plp => plp.price_list_id === selectedPriceListId && plp.product_id === item.product.id
+            );
+            if (override) {
+              price = override.price;
+            } else {
+              const pl = priceLists.find(p => p.id === selectedPriceListId);
+              if (pl && pl.default_discount > 0) {
+                if (pl.discount_type === 'percentage') {
+                  price = price * (1 - pl.default_discount / 100);
+                } else {
+                  price = Math.max(price - pl.default_discount, 0);
+                }
+              }
+            }
+          }
+          return {
+            product_id: item.product.id,
+            quantity: item.quantity,
+            price: price,
+            tax_amount: price * item.quantity * (getTaxRate(item.product.tax_rate_id) / 100)
+          };
+        }),
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        valid_until: validUntilDate.toISOString(),
+        notes: quoteNotes || undefined
+      };
+
+      await db.quotes.put(quoteData);
+      setToast({ message: t('toastQuoteCreatedSuccess'), type: 'success' });
+      clearCart();
+      setQuoteNotes('');
+    } catch (err: any) {
+      console.error(err);
+      setToast({ message: 'Quote creation failed: ' + err.message, type: 'error' });
+    }
+  };
+
+  // Convert an existing Quote into an active Cart order
+  const handleConvertQuoteToOrder = (quote: LocalQuote) => {
+    try {
+      // Clear current cart first
+      setCart([]);
+      
+      // Load products from quote items
+      quote.items.forEach(item => {
+        db.products.get(item.product_id).then(prod => {
+          if (prod) {
+            setCart(prev => [...prev, { product: prod, quantity: item.quantity }]);
+          }
+        });
+      });
+
+      setSelectedClientId(quote.client_id);
+      setActiveTab('checkout');
+      setToast({ message: t('toastQuoteConverted'), type: 'success' });
+    } catch (err: any) {
+      console.error(err);
+      setToast({ message: 'Failed to convert quote: ' + err.message, type: 'error' });
+    }
+  };
+
+  // Edit and update client record in IndexedDB
+  const handleEditClientSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingClient) return;
+
+    try {
+      const updatedClient: LocalClient = {
+        ...editingClient,
+        name: editClientName,
+        phone: editClientPhone || null,
+        email: editClientEmail || null,
+        identification_number: editClientIdent || null,
+        price_list_id: editClientPriceListId || null,
+        updated_at: new Date().toISOString()
+      };
+
+      await db.clients.put(updatedClient);
+      setToast({ message: t('toastClientUpdated'), type: 'success' });
+      setEditingClient(null);
+      if (selectedClientDetails?.id === updatedClient.id) {
+        setSelectedClientDetails(updatedClient);
+      }
+    } catch (err: any) {
+      console.error(err);
+      setToast({ message: 'Failed to update client: ' + err.message, type: 'error' });
+    }
+  };
+
+  // Edit and update quote metadata in IndexedDB
+  const handleEditQuoteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingQuote) return;
+
+    try {
+      const validUntilDate = new Date(editingQuote.created_at);
+      validUntilDate.setDate(validUntilDate.getDate() + editQuoteValidityDays);
+
+      const updatedQuote: LocalQuote = {
+        ...editingQuote,
+        valid_until: validUntilDate.toISOString(),
+        notes: editQuoteNotes || undefined,
+        updated_at: new Date().toISOString()
+      };
+
+      await db.quotes.put(updatedQuote);
+      setToast({ message: t('toastQuoteUpdated'), type: 'success' });
+      setEditingQuote(null);
+      if (selectedQuoteDetails?.id === updatedQuote.id) {
+        setSelectedQuoteDetails(updatedQuote);
+      }
+    } catch (err: any) {
+      console.error(err);
+      setToast({ message: 'Failed to update quote: ' + err.message, type: 'error' });
+    }
+  };
+
+  return (
+    <div className="relative h-screen bg-zinc-50 dark:bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-50 font-sans flex flex-col overflow-hidden select-none transition-colors duration-200">
+      {/* Background Glowing Effects */}
+      <div className="absolute top-0 right-0 w-[40%] h-[35%] rounded-full bg-zinc-200/40 dark:bg-zinc-900/10 blur-[150px] pointer-events-none" />
+      <div className="absolute bottom-0 left-0 w-[40%] h-[35%] rounded-full bg-zinc-200/40 dark:bg-zinc-900/10 blur-[150px] pointer-events-none" />
+
+      {/* Top Header Bar */}
+      <header className="z-10 flex items-center justify-between px-6 py-4 glass-panel border-b border-zinc-200 dark:border-zinc-900">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-white dark:bg-zinc-950 dark:bg-white flex items-center justify-center border border-zinc-200 dark:border-zinc-800 text-white dark:text-zinc-950 shadow-sm">
+            <Sparkles className="w-5.5 h-5.5" />
+          </div>
+          <div>
+            <h1 className="text-md font-bold tracking-tight text-zinc-900 dark:text-white flex items-center gap-1.5 leading-none font-sans">
+              Hondukash <span className="text-emerald-500 dark:text-emerald-400 font-medium">POS</span> <span className="text-[10px] uppercase font-bold text-zinc-600 dark:text-zinc-500 dark:text-zinc-400 bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 rounded border border-zinc-200 dark:border-zinc-700">Desktop</span>
+            </h1>
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1 font-medium flex items-center gap-1">
+              <Store className="w-3 h-3 text-zinc-500 dark:text-zinc-400 dark:text-zinc-400" />
+              {activeStore?.name || 'Demonstration Register'} ({activeStore?.code || 'STA'})
+            </p>
+          </div>
+        </div>
+
+        {/* Action Controls Header */}
+        <div className="flex items-center gap-4">
+          {/* Theme Toggle Button */}
+          <button
+            onClick={toggleTheme}
+            className="flex items-center justify-center w-8 h-8 rounded-lg bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-750 dark:text-zinc-300 transition cursor-pointer"
+            title={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+          >
+            {theme === 'light' ? <Moon className="w-4.5 h-4.5" /> : <Sun className="w-4.5 h-4.5" />}
+          </button>
+
+          {/* Language Selector */}
+          <button
+            onClick={() => setLanguage(getLanguage() === 'es' ? 'en' : 'es')}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-xs font-semibold text-zinc-750 dark:text-zinc-300 transition cursor-pointer"
+          >
+            <Globe className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+            <span>{getLanguage().toUpperCase()}</span>
+          </button>
+
+          {/* Connection status indicator */}
+          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-semibold text-zinc-750 dark:text-zinc-300">
+            {isOnline ? (
+              <>
+                <Wifi className="w-3.5 h-3.5 text-emerald-500" />
+                <span className="text-emerald-600 dark:text-emerald-400">{t('online')}</span>
+              </>
+            ) : (
+              <>
+                <WifiOff className="w-3.5 h-3.5 text-red-500" />
+                <span className="text-red-500 dark:text-red-400">{t('offlineCache')}</span>
+              </>
+            )}
+          </div>
+
+          {/* Sync Button */}
+          <button
+            onClick={handleSyncNow}
+            disabled={hookSyncing || !isOnline}
+            className="px-3.5 py-1.5 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-bold text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5 cursor-pointer active:scale-95 transition"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 ${hookSyncing ? 'animate-spin' : ''}`} />
+            {hookSyncing ? '...' : t('syncCloud')}
+            {dbCounts.pendingCount > 0 && (
+              <span className="bg-red-500 text-white rounded-full text-[9px] w-4.5 h-4.5 flex items-center justify-center font-bold">
+                {dbCounts.pendingCount}
+              </span>
+            )}
+          </button>
+
+          {/* Settings Trigger */}
+          <button
+            onClick={() => setShowSettingsDrawer(true)}
+            className="p-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:text-zinc-500 dark:text-zinc-400 dark:hover:text-white"
+            title="Terminal Settings"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+
+          {/* Logout */}
+          <div className="flex items-center gap-2 border-l border-zinc-200 dark:border-zinc-800 pl-4">
+            <div className="text-right">
+              <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">{currentUser?.name || 'Cashier User'}</p>
+              <p className="text-[10px] text-zinc-500 dark:text-zinc-400">{currentUser?.role || 'Operator'}</p>
+            </div>
+            <button
+              onClick={() => setShowLogoutConfirm(true)}
+              className="p-2 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/30 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-950/50 transition cursor-pointer"
+              title="Logout Cashier"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Split Window Area: Sidebar + Active Tab Content */}
+      <div className="flex-1 flex overflow-hidden">
+        
+        {/* Navigation Sidebar */}
+        <aside className="w-16 bg-white dark:bg-zinc-950 border-r border-zinc-200 dark:border-zinc-900 flex flex-col items-center justify-between py-6">
+          <div className="flex flex-col gap-5 w-full items-center">
+            {/* Checkout / POS tab */}
+            <button
+              onClick={() => setActiveTab('checkout')}
+              className={`p-3 rounded-xl transition relative group cursor-pointer ${
+                activeTab === 'checkout'
+                  ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
+                  : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
+              }`}
+              title={t('posRegister')}
+            >
+              <ShoppingBag className="w-5.5 h-5.5" />
+              <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
+                {t('posRegister')}
+              </span>
+            </button>
+
+            {/* Products tab */}
+            <button
+              onClick={() => setActiveTab('products')}
+              className={`p-3 rounded-xl transition relative group cursor-pointer ${
+                activeTab === 'products'
+                  ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
+                  : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
+              }`}
+              title={t('productsCatalog')}
+            >
+              <Package className="w-5.5 h-5.5" />
+              <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
+                {t('productsCatalog')}
+              </span>
+            </button>
+
+            {/* Clients tab */}
+            <button
+              onClick={() => setActiveTab('clients')}
+              className={`p-3 rounded-xl transition relative group cursor-pointer ${
+                activeTab === 'clients'
+                  ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
+                  : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
+              }`}
+              title={t('clientsDirectory')}
+            >
+              <Users className="w-5.5 h-5.5" />
+              <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
+                {t('clientsDirectory')}
+              </span>
+            </button>
+
+            {/* Invoices tab */}
+            <button
+              onClick={() => setActiveTab('invoices')}
+              className={`p-3 rounded-xl transition relative group cursor-pointer ${
+                activeTab === 'invoices'
+                  ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
+                  : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
+              }`}
+              title={t('completedInvoices')}
+            >
+              <Receipt className="w-5.5 h-5.5" />
+              <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
+                {t('completedInvoices')}
+              </span>
+            </button>
+
+            {/* Quotes tab */}
+            <button
+              onClick={() => setActiveTab('quotes')}
+              className={`p-3 rounded-xl transition relative group cursor-pointer ${
+                activeTab === 'quotes'
+                  ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
+                  : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
+              }`}
+              title={t('quotesCache')}
+            >
+              <FileText className="w-5.5 h-5.5" />
+              <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
+                {t('quotesCache')}
+              </span>
+            </button>
+          </div>
+
+          {/* Database indicator in sidebar footer */}
+          <div className="flex flex-col items-center gap-1.5">
+            <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" title="Database Connected" />
+            <Database className="w-4 h-4 text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 dark:text-zinc-600" />
+          </div>
+        </aside>
+
+        {/* Tab Content Panels */}
+        <div className="flex-1 flex overflow-hidden">
+          
+          {/* TAB 1: CHECKOUT / REGISTER */}
+          {activeTab === 'checkout' && (
+            <div className="flex-1 grid grid-cols-12 overflow-hidden w-full h-full">
+              {/* Left Column: Catalog Search, category pills, and products grid */}
+              <section className="col-span-8 flex flex-col border-r border-zinc-200 dark:border-zinc-900 bg-zinc-100/10 dark:bg-zinc-950/20 overflow-hidden">
+                {/* Search bar & Filter */}
+                <div className="p-4 border-b border-zinc-200 dark:border-zinc-900 flex gap-4 items-center">
+                  <div className="relative flex-1">
+                    <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 text-zinc-500 dark:text-zinc-400">
+                      <Search className="w-4 h-4" />
+                    </span>
+                    <input
+                      type="text"
+                      value={checkoutSearchInput}
+                      onChange={(e) => setCheckoutSearchInput(e.target.value)}
+                      className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl text-zinc-800 dark:text-zinc-200 text-sm placeholder-zinc-400 dark:placeholder-zinc-500 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
+                      placeholder={t('scanBarcodePlaceholder')}
+                    />
+                    {checkoutSearchInput && (
+                      <button
+                        onClick={() => {
+                          setCheckoutSearchInput('');
+                          setCheckoutSearch('');
+                        }}
+                        className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-850 dark:hover:text-white"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {checkoutProducts.length >= 100 && (
+                  <div className="px-4 pt-2 -mb-2">
+                    <p className="text-[10px] text-zinc-500 dark:text-zinc-400 italic">
+                      {t('showingFirst100Products')}
+                    </p>
+                  </div>
+                )}
+
+                {/* Category Tabs Scroll */}
+                <div className="px-4 py-2 border-b border-zinc-200 dark:border-zinc-200 dark:border-zinc-800/60 bg-zinc-100/30 dark:bg-zinc-50/50 dark:bg-zinc-950/40 flex items-center gap-2 overflow-x-auto select-none no-scrollbar">
+                  <button
+                    onClick={() => setCheckoutCategory('')}
+                    className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                      checkoutCategory === '' 
+                        ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-sm' 
+                        : 'bg-zinc-50 text-zinc-550 border border-zinc-200 dark:bg-zinc-900 dark:text-zinc-400 dark:border-zinc-800 hover:text-zinc-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {t('allProductsTab')}
+                  </button>
+                  {categories.map((cat) => (
+                    <button
+                      key={cat.id}
+                      onClick={() => setCheckoutCategory(cat.id)}
+                      className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                        checkoutCategory === cat.id 
+                          ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-sm' 
+                          : 'bg-zinc-50 text-zinc-550 border border-zinc-200 dark:bg-zinc-900 dark:text-zinc-400 dark:border-zinc-800 hover:text-zinc-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {cat.name}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Product Grid Panel */}
+                <div className="flex-1 overflow-y-auto p-4 scrollbar">
+                  {checkoutProducts.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center gap-3 py-16">
+                      <div className="p-4 rounded-full bg-zinc-100 dark:bg-zinc-100 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800">
+                        <BookOpen className="w-8 h-8 text-zinc-450 dark:text-zinc-500" />
+                      </div>
+                      <div>
+                        <h3 className="text-zinc-750 dark:text-zinc-300 font-bold text-sm">{t('noProductsFound')}</h3>
+                        <p className="text-zinc-500 dark:text-zinc-400 text-xs mt-1">{t('expandSearchOrSync')}</p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-3 xl:grid-cols-4 gap-4">
+                      {checkoutProducts.map((product) => {
+                        const rate = getTaxRate(product.tax_rate_id);
+                        return (
+                          <button
+                            key={product.id}
+                            onClick={() => addToCart(product)}
+                            className="group text-left glass-card rounded-2xl p-4 hover:border-zinc-200 dark:border-zinc-900 dark:hover:border-zinc-100 hover:shadow-md dark:hover:shadow-none active:scale-[0.98] transition duration-200 cursor-pointer flex flex-col justify-between h-[160px]"
+                          >
+                            <div className="flex flex-col gap-1 w-full">
+                              <div className="flex justify-between items-start gap-2">
+                                <span className="text-[10px] font-bold text-zinc-750 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded tracking-wide uppercase truncate border border-zinc-200 dark:border-zinc-700/50">
+                                  {product.sku}
+                                </span>
+                                <span className="text-[9px] font-semibold text-zinc-500 dark:text-zinc-400">
+                                  {t('stockLabel')}: {product.quantity ?? 0}
+                                </span>
+                              </div>
+                              <h3 className="font-bold text-zinc-800 dark:text-zinc-200 text-sm mt-1.5 leading-snug line-clamp-2 group-hover:text-zinc-900 dark:group-hover:text-white transition">
+                                {product.name}
+                              </h3>
+                              {product.description && (
+                                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-1 mt-0.5">
+                                  {product.description}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex justify-between items-end border-t border-zinc-150 dark:border-zinc-800/80 pt-2 mt-2 w-full">
+                              <span className="text-xs text-zinc-500 dark:text-zinc-400 font-medium">{t('priceLabel')}</span>
+                              <span className="text-base font-extrabold text-zinc-900 dark:text-white font-sans">
+                                {getProductDisplayPrice(product).toFixed(2)}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* Right Column: Checkout Invoice Cart Builder */}
+              <section className="col-span-4 flex flex-col border-l border-zinc-200 dark:border-zinc-900 bg-white dark:bg-zinc-50/50 dark:bg-zinc-950/40 overflow-hidden relative">
+                {/* Header */}
+                <div className="p-4 border-b border-zinc-200 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-950/25 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Receipt className="w-5 h-5 text-zinc-750 dark:text-zinc-300" />
+                    <h2 className="font-black text-sm text-zinc-800 dark:text-white tracking-tight uppercase">{t('registerCheckoutHeader')}</h2>
+                  </div>
+                  <span className="text-[10px] uppercase font-bold text-zinc-750 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 font-sans">
+                    {cart.reduce((sum, item) => sum + item.quantity, 0)} items
+                  </span>
+                </div>
+
+                {/* Billing selection / Customer select panel */}
+                <div className="p-4 bg-zinc-50/30 dark:bg-zinc-950/20 border-b border-zinc-200 dark:border-zinc-900 flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex-1 flex flex-col gap-1">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('billingClientLabel') || 'Cliente de Facturación'}</label>
+                      <select
+                        value={selectedClientId}
+                        onChange={(e) => setSelectedClientId(e.target.value)}
+                        className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg py-2 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
+                      >
+                        {clients.map(c => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} {c.identification_number ? `(${c.identification_number})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      onClick={() => setShowNewClientModal(true)}
+                      className="mt-5 p-2 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-750 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
+                      title={t('registerNewCustomerButton')}
+                    >
+                      <UserPlus className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || pl.is_active === '1' || pl.is_active === undefined).length > 0 && (
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('priceListLabel') || 'Lista de Precios'}</label>
+                      <select
+                        value={selectedPriceListId}
+                        onChange={(e) => setSelectedPriceListId(e.target.value)}
+                        className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg py-2 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
+                      >
+                        <option value="">{t('defaultPriceListOption') || 'Precio General'}</option>
+                        {priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || pl.is_active === '1' || pl.is_active === undefined).map(pl => (
+                          <option key={pl.id} value={pl.id}>
+                            {pl.name} {pl.is_default ? ' (Predeterminada)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {/* Cart list panel */}
+                <div className="flex-1 overflow-y-auto p-4 space-y-3.5 scrollbar">
+                  {cart.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center py-20 text-center">
+                      <div className="w-12 h-12 rounded-full bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 flex items-center justify-center mb-3">
+                        <ShoppingBag className="w-5 h-5 text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 dark:text-zinc-650" />
+                      </div>
+                      <div className="text-center">
+                        <h4 className="text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 font-bold text-xs">{t('cartIsEmpty')}</h4>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">{t('selectProductsFromCatalog')}</p>
+                      </div>
+                    </div>
+                  ) : (
+                    cart.map((item) => (
+                      <div 
+                        key={item.product.id}
+                        className="flex items-center justify-between p-3.5 rounded-xl bg-white dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-350 dark:hover:border-zinc-700 transition shadow-sm dark:shadow-none"
+                      >
+                        <div className="flex-1 min-w-0 pr-3 flex flex-col gap-0.5">
+                          <span className="font-bold text-zinc-800 dark:text-zinc-200 text-xs line-clamp-1">{item.product.name}</span>
+                          <span className="text-[10px] text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 font-semibold font-sans">
+                            {getProductDisplayPrice(item.product).toFixed(2)} / unit
+                          </span>
+                        </div>
+
+                        {/* Quantity controls */}
+                        <div className="flex items-center gap-3">
+                          <div className="flex items-center bg-zinc-50 dark:bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg p-1">
+                            <button
+                              onClick={() => updateQuantity(item.product.id, -1)}
+                              className="p-1 hover:bg-zinc-205 dark:hover:bg-zinc-900 rounded text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition cursor-pointer"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <span className="px-2.5 text-xs font-extrabold font-sans text-zinc-800 dark:text-zinc-200">{item.quantity}</span>
+                            <button
+                              onClick={() => addToCart(item.product)}
+                              className="p-1 hover:bg-zinc-205 dark:hover:bg-zinc-900 rounded text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+
+                          <div className="text-right w-16">
+                            <span className="font-extrabold text-xs text-zinc-900 dark:text-white font-sans">
+                              {(getProductDisplayPrice(item.product) * item.quantity).toFixed(2)}
+                            </span>
+                          </div>
+
+                          <button
+                            onClick={() => removeFromCart(item.product.id)}
+                            className="p-1 bg-red-50 dark:bg-red-950/15 border border-red-200 dark:border-red-900/35 text-red-550 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-950/30 rounded transition cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {/* Calculations Block */}
+                <div className="p-4 border-t border-zinc-200 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-950/80 flex flex-col gap-4">
+                  <div className="flex justify-between items-center gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">{t('discountLabel')}</span>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={discountPercentage || ''}
+                        onChange={(e) => setDiscountPercentage(Math.min(100, Math.max(0, parseInt(e.target.value) || 0)))}
+                        className="w-16 px-2 py-1 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-xs font-bold text-center text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
+                      />
+                    </div>
+                    <button
+                      onClick={clearCart}
+                      disabled={cart.length === 0}
+                      className="text-xs font-bold text-zinc-500 dark:text-zinc-400 hover:text-red-500 dark:text-zinc-450 dark:hover:text-red-400 disabled:opacity-40 transition cursor-pointer"
+                    >
+                      {t('clearCartButton')}
+                    </button>
+                  </div>
+
+                  {/* Calculations breakdown */}
+                  <div className="flex flex-col gap-1.5 border-t border-b border-zinc-200 dark:border-zinc-800/60 py-3 font-sans text-xs">
+                    <div className="flex justify-between text-zinc-500 dark:text-zinc-400 font-medium">
+                      <span>{t('subtotalLabel')}</span>
+                      <span>{totals.subtotal.toFixed(2)}</span>
+                    </div>
+                    {totals.discountAmount > 0 && (
+                      <div className="flex justify-between text-red-500 dark:text-red-400 font-medium">
+                        <span>{t('discountLabel')} ({discountPercentage}%)</span>
+                        <span>-{totals.discountAmount.toFixed(2)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-zinc-500 dark:text-zinc-400 font-medium">
+                      <span>{t('taxAmountLabel')}</span>
+                      <span>{totals.taxAmount.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between text-zinc-800 dark:text-zinc-100 text-sm font-extrabold pt-1 mt-1 border-t border-dashed border-zinc-200 dark:border-zinc-800">
+                      <span>{t('totalInvoiceLabel')}</span>
+                      <span className="text-lg font-black text-zinc-950 dark:text-white">{totals.total.toFixed(2)}</span>
+                    </div>
+                  </div>
+
+                  {/* Payment Mode Selector */}
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('paymentChannelLabel')}</label>
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        onClick={() => setPaymentMethod('CASH')}
+                        className={`py-2 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 border transition cursor-pointer ${
+                          paymentMethod === 'CASH'
+                            ? 'bg-white dark:bg-zinc-950 border-transparent text-white dark:bg-white dark:text-zinc-950'
+                            : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-850 text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-800 dark:text-zinc-200'
+                        }`}
+                      >
+                        <DollarSign className="w-3.5 h-3.5" />
+                        {t('cashLabel')}
+                      </button>
+                      <button
+                        onClick={() => setPaymentMethod('CARD')}
+                        className={`py-2 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 border transition cursor-pointer ${
+                          paymentMethod === 'CARD'
+                            ? 'bg-white dark:bg-zinc-950 border-transparent text-white dark:bg-white dark:text-zinc-950'
+                            : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-850 text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-800 dark:text-zinc-200'
+                        }`}
+                      >
+                        <CreditCard className="w-3.5 h-3.5" />
+                        {t('cardLabel')}
+                      </button>
+                      <button
+                        onClick={() => setPaymentMethod('MOBILE')}
+                        className={`py-2 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 border transition cursor-pointer ${
+                          paymentMethod === 'MOBILE'
+                            ? 'bg-white dark:bg-zinc-950 border-transparent text-white dark:bg-white dark:text-zinc-950'
+                            : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-850 text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-800 dark:text-zinc-200'
+                        }`}
+                      >
+                        <Wallet className="w-3.5 h-3.5" />
+                        {t('mobileLabel')}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-2 w-full">
+                    <button
+                      onClick={handleCheckoutSubmit}
+                      disabled={cart.length === 0}
+                      className="w-full bg-white dark:bg-zinc-950 hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 text-white font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
+                    >
+                      <Receipt className="w-4 h-4" />
+                      {t('payPrintButton')} ({totals.total.toFixed(2)})
+                    </button>
+                    
+                    {cart.length > 0 && (
+                      <div className="mt-1 pt-2 border-t border-zinc-200 dark:border-zinc-800/60 flex flex-col gap-2">
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            placeholder={t('quoteNotesLabel')}
+                            value={quoteNotes}
+                            onChange={(e) => setQuoteNotes(e.target.value)}
+                            className="flex-1 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg px-3 py-1.5 text-xs text-zinc-800 dark:text-zinc-300 placeholder-zinc-400 dark:placeholder-zinc-600 outline-none focus:border-zinc-950 dark:focus:border-zinc-100 transition"
+                          />
+                          <select
+                            value={quoteValidityDays}
+                            onChange={(e) => setQuoteValidityDays(parseInt(e.target.value))}
+                            className="bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg px-2 py-1.5 text-xs text-zinc-700 dark:text-zinc-500 dark:text-zinc-400 outline-none cursor-pointer"
+                          >
+                            <option value={7}>7 {t('days') || 'days'}</option>
+                            <option value={15}>15 {t('days') || 'days'}</option>
+                            <option value={30}>30 {t('days') || 'days'}</option>
+                          </select>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleCreateQuote}
+                          className="w-full py-2 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          {t('saveQuoteButton')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* TAB 2: PRODUCTS VIEW */}
+          {activeTab === 'products' && (
+            <div className="flex-1 flex bg-zinc-50/20 dark:bg-white dark:bg-zinc-950/20 overflow-hidden w-full h-full p-6 text-left">
+              <div className="flex-1 flex flex-col gap-6 overflow-hidden">
+                {/* View Title */}
+                <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-900 pb-4">
+                  <div>
+                    <h2 className="text-xl font-black text-white tracking-tight flex items-center gap-2">
+                      <Package className="w-5.5 h-5.5 text-zinc-700 dark:text-zinc-400" />
+                      {t('productsCatalogHeader')}
+                    </h2>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 mt-1">
+                      {t('productsCatalogDescription')}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="px-3.5 py-1.5 bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl text-xs font-bold text-zinc-700 dark:text-zinc-300">
+                      Total: {productsList.length}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Filters */}
+                <div className="flex gap-4 items-center">
+                  <div className="relative flex-1">
+                    <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 text-zinc-500 dark:text-zinc-400">
+                      <Search className="w-4 h-4" />
+                    </span>
+                    <input
+                      type="text"
+                      value={prodSearchInput}
+                      onChange={(e) => setProdSearchInput(e.target.value)}
+                      className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl text-zinc-800 dark:text-zinc-200 text-xs placeholder-zinc-500 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
+                      placeholder={t('searchProductsPlaceholder')}
+                    />
+                    {prodSearchInput && (
+                      <button
+                        onClick={() => {
+                          setProdSearchInput('');
+                          setProdSearchQuery('');
+                        }}
+                        className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-zinc-500 dark:text-zinc-400 hover:text-white"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  <select
+                    value={prodSelectedCategory}
+                    onChange={(e) => setProdSelectedCategory(e.target.value)}
+                    className="bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-4 text-zinc-700 dark:text-zinc-300 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer w-48"
+                  >
+                    <option value="">{t('allCategoriesOption')}</option>
+                    {categories.map(cat => (
+                      <option key={cat.id} value={cat.id}>{cat.name}</option>
+                    ))}
+                  </select>
+                </div>
+                {productsList.length >= 100 && (
+                  <div className="px-6 pt-2">
+                    <p className="text-[10px] text-zinc-500 dark:text-zinc-400 italic">
+                      {t('showingFirst100Products')}
+                    </p>
+                  </div>
+                )}
+
+                {/* Products Table */}
+                <div className="flex-1 overflow-y-auto border border-zinc-200 dark:border-zinc-900 rounded-2xl bg-zinc-50/50 dark:bg-zinc-950/40 scrollbar">
+                  {productsList.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center py-20 text-center gap-3">
+                      <BookOpen className="w-8 h-8 text-zinc-600" />
+                      <h4 className="text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 font-bold text-xs">{t('noProductsInCache')}</h4>
+                      <p className="text-zinc-600 text-[11px] max-w-[280px]">{t('syncToPullCatalog')}</p>
+                    </div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-white dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-900 text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase tracking-wider">
+                          <th className="py-3 px-4">{t('skuHeader')}</th>
+                          <th className="py-3 px-4">{t('productNameHeader')}</th>
+                          <th className="py-3 px-4 text-right">{t('costHeader')}</th>
+                          <th className="py-3 px-4 text-right">{t('salePriceHeader')}</th>
+                          <th className="py-3 px-4 text-right">{t('stockHeader')}</th>
+                          <th className="py-3 px-4 text-center">{t('actionsHeader')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {productsList.map((product) => {
+                          const margin = product.base_price - product.base_cost;
+                          const marginPercentage = product.base_cost > 0 ? (margin / product.base_cost) * 100 : 0;
+                          return (
+                            <tr key={product.id} className="border-b border-zinc-200 dark:border-zinc-900 hover:bg-zinc-900/20 transition">                              <td className="py-3.5 px-4 font-mono font-bold text-zinc-650 dark:text-zinc-500 dark:text-zinc-400">
+                                <span className="text-[10px] bg-zinc-150 dark:bg-zinc-800 text-zinc-750 dark:text-zinc-300 px-2 py-0.5 rounded mr-2 border border-zinc-200 dark:border-zinc-700/50">
+                                  {product.sku}
+                                </span>
+                                <span className="text-[10px] text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 dark:text-zinc-600">{product.barcode || 'N/A'}</span>
+                              </td>
+                              <td className="py-3.5 px-4 font-bold text-zinc-850 dark:text-zinc-200">{product.name}</td>
+                              <td className="py-3.5 px-4 text-right text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 font-mono">
+                                {product.base_cost.toFixed(2)}
+                              </td>
+                              <td className="py-3.5 px-4 text-right font-extrabold text-zinc-900 dark:text-white font-mono">
+                                {getProductGeneralDisplayPrice(product).toFixed(2)}
+                              </td>
+                              <td className="py-3.5 px-4 text-right font-bold text-zinc-700 dark:text-zinc-300 font-mono">
+                                {product.quantity ?? 0}
+                              </td>
+                              <td className="py-3.5 px-4 text-center">
+                                <button
+                                  onClick={() => setSelectedProductDetails(product)}
+                                  className="p-1.5 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded-lg transition cursor-pointer"
+                                  title="View Details"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
+
+              {/* Product Detail Drawer Side Panel */}
+              {selectedProductDetails && (
+                <div className="w-80 ml-6 bg-white dark:bg-zinc-900 border border-zinc-250 dark:border-zinc-200 dark:border-zinc-800 rounded-3xl p-5 flex flex-col justify-between shadow-xl dark:shadow-none animate-in slide-in-from-right duration-150">
+                  <div className="flex flex-col gap-5 text-left">
+                    <div className="flex justify-between items-start border-b border-zinc-200 dark:border-zinc-800 pb-3">
+                      <div>
+                        <span className="text-[9px] font-bold text-zinc-750 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded tracking-wide uppercase border border-zinc-200 dark:border-zinc-750">
+                          {selectedProductDetails.sku}
+                        </span>
+                        <h3 className="font-bold text-zinc-800 dark:text-white text-sm mt-1.5">{selectedProductDetails.name}</h3>
+                      </div>
+                      <button 
+                        onClick={() => setSelectedProductDetails(null)}
+                        className="p-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-white transition cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-col gap-4 text-xs">
+                      {selectedProductDetails.description && (
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Description</span>
+                          <p className="text-zinc-750 dark:text-zinc-300 bg-zinc-50 dark:bg-white dark:bg-zinc-950 p-3 rounded-xl border border-zinc-200 dark:border-zinc-900 leading-relaxed">
+                            {selectedProductDetails.description}
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-3 bg-zinc-50 dark:bg-zinc-50/50 dark:bg-zinc-950/40 p-3 rounded-xl border border-zinc-200 dark:border-zinc-800/60">
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Barcode</span>
+                          <span className="font-mono text-zinc-750 dark:text-zinc-300 font-bold">{selectedProductDetails.barcode || 'N/A'}</span>
+                        </div>
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Service Item</span>
+                          <span className="text-zinc-750 dark:text-zinc-300 font-semibold">{selectedProductDetails.is_service === 1 ? 'Yes' : 'No'}</span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 bg-zinc-50 dark:bg-zinc-50/50 dark:bg-zinc-950/40 p-3 rounded-xl border border-zinc-200 dark:border-zinc-800/60">
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Base Cost</span>
+                          <span className="font-mono text-zinc-750 dark:text-zinc-300 font-bold">{selectedProductDetails.base_cost.toFixed(2)}</span>
+                        </div>
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Base Price</span>
+                          <span className="font-mono text-zinc-900 dark:text-white font-black">{getProductGeneralDisplayPrice(selectedProductDetails).toFixed(2)}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Inventory & Category</span>
+                        <div className="flex flex-col gap-1 bg-zinc-50 dark:bg-zinc-50/50 dark:bg-zinc-950/40 p-3 rounded-xl border border-zinc-200 dark:border-zinc-800/60 font-semibold">
+                          <div className="flex justify-between text-zinc-600 dark:text-zinc-500 dark:text-zinc-400">
+                            <span>Category:</span>
+                            <span className="text-zinc-800 dark:text-zinc-200">{getCategoryName(selectedProductDetails.category_id)}</span>
+                          </div>
+                          <div className="flex justify-between text-zinc-600 dark:text-zinc-500 dark:text-zinc-400 mt-1">
+                            <span>Available Stock:</span>
+                            <span className="text-zinc-900 dark:text-zinc-150 font-bold font-mono">{selectedProductDetails.quantity ?? 0} units</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* PRECIOS POR LISTA */}
+                      <div className="flex flex-col gap-1.5 mt-1">
+                        <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Precios por Lista</span>
+                        <div className="flex flex-col gap-2 bg-zinc-50 dark:bg-zinc-50/50 dark:bg-zinc-950/40 p-3 rounded-xl border border-zinc-200 dark:border-zinc-800/60 text-[11px]">
+                          {getProductPriceListPrices(selectedProductDetails).map(lp => (
+                            <div key={lp.id} className="flex justify-between items-center text-zinc-500 dark:text-zinc-400">
+                              <span className="font-semibold text-zinc-750 dark:text-zinc-300">{lp.name}:</span>
+                              <div className="flex flex-col items-end">
+                                <span className="font-bold text-zinc-900 dark:text-white font-mono">{lp.price.toFixed(2)}</span>
+                                <span className="text-[9px] text-zinc-500 dark:text-zinc-400 font-mono">({lp.basePrice.toFixed(2)})</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => {
+                      addToCart(selectedProductDetails);
+                      setToast({ message: `Added ${selectedProductDetails.name} to cart.`, type: 'success' });
+                    }}                    className="w-full bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition shadow-sm"
+                  >
+                    <Plus className="w-4 h-4" /> Add to Order
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: CLIENTS VIEW */}
+          {activeTab === 'clients' && (
+            <div className="flex-1 bg-zinc-100/10 dark:bg-zinc-950/20 overflow-hidden w-full h-full p-6 text-left flex flex-col gap-6">
+              <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-900 pb-4">
+                <div>
+                  <h2 className="text-xl font-black text-zinc-800 dark:text-white tracking-tight flex items-center gap-2 font-sans">
+                    <Users className="w-5.5 h-5.5 text-zinc-700 dark:text-zinc-300" />
+                    {t('clientsDirectoryHeader')}
+                  </h2>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">{t('clientsDirectoryDescription')}</p>
+                </div>
+                <button
+                  onClick={() => setShowNewClientModal(true)}
+                  className="px-4 py-2 bg-white dark:bg-zinc-950 hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer transition active:scale-95 shadow-sm"
+                >
+                  <UserPlus className="w-4 h-4" /> {t('registerNewCustomerButton')}
+                </button>
+              </div>
+
+              {/* Search */}
+              <div className="relative">
+                <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 text-zinc-500 dark:text-zinc-400">
+                  <Search className="w-4 h-4" />
+                </span>
+                <input
+                  type="text"
+                  value={clientSearchInput}
+                  onChange={(e) => setClientSearchInput(e.target.value)}
+                  className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl text-zinc-850 dark:text-zinc-200 text-xs placeholder-zinc-450 dark:placeholder-zinc-500 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
+                  placeholder={t('searchClientsPlaceholder')}
+                />
+                {clientSearchInput && (
+                  <button
+                    onClick={() => {
+                      setClientSearchInput('');
+                      setClientSearchQuery('');
+                    }}
+                    className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-white"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {/* Table */}
+              <div className="flex-1 overflow-y-auto border border-zinc-200 dark:border-zinc-900 rounded-2xl bg-white dark:bg-zinc-50/50 dark:bg-zinc-950/40 scrollbar shadow-sm dark:shadow-none">
+                {dbCounts.clientsCount === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center py-20 text-center gap-3">
+                    <Users className="w-8 h-8 text-zinc-450 dark:text-zinc-650" />
+                    <h4 className="text-zinc-700 dark:text-zinc-500 dark:text-zinc-400 font-bold text-xs">{t('noClientsCached')}</h4>
+                    <p className="text-zinc-500 dark:text-zinc-400 text-[11px] max-w-[280px]">{t('syncToPullClients')}</p>
+                  </div>
+                ) : clientsList.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center py-20 text-center gap-2">
+                    <Search className="w-8 h-8 text-zinc-455 dark:text-zinc-655" />
+                    <h4 className="text-zinc-700 dark:text-zinc-500 dark:text-zinc-400 font-bold text-xs">{t('noMatchingClients')}</h4>
+                    <p className="text-zinc-500 dark:text-zinc-400 text-[11px]">{t('adjustClientSearch')}</p>
+                  </div>
+                ) : (
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-zinc-50/50 dark:bg-zinc-950 border-b border-zinc-250 dark:border-zinc-200 dark:border-zinc-900 text-[10px] text-zinc-550 dark:text-zinc-500 font-bold uppercase tracking-wider">
+                        <th className="py-3 px-4">{t('clientIdTaxCodeHeader')}</th>
+                        <th className="py-3 px-4">{t('fullNameHeader')}</th>
+                        <th className="py-3 px-4">{t('phoneHeader')}</th>
+                        <th className="py-3 px-4">{t('emailHeader')}</th>
+                        <th className="py-3 px-4 text-center">{t('actionsHeader')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {clientsList.map((client) => (
+                        <tr key={client.id} className="border-b border-zinc-150 dark:border-zinc-850 hover:bg-zinc-50 dark:hover:bg-zinc-900/20 transition">
+                          <td className="py-3.5 px-4 font-mono font-bold text-zinc-650 dark:text-zinc-500 dark:text-zinc-400">
+                            <span className="text-[10px] bg-zinc-150 dark:bg-zinc-850 text-zinc-750 dark:text-zinc-300 px-2 py-0.5 rounded mr-2 border border-zinc-200 dark:border-zinc-850/50">
+                              {client.identification_number || 'Walk-In'}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 font-bold text-zinc-850 dark:text-zinc-200">{client.name}</td>
+                          <td className="py-3.5 px-4 text-zinc-700 dark:text-zinc-300 font-mono">{client.phone || '—'}</td>
+                          <td className="py-3.5 px-4 text-zinc-500 dark:text-zinc-400 dark:text-zinc-450">{client.email || '—'}</td>
+                          <td className="py-3.5 px-4 text-center">
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                onClick={() => setSelectedClientDetails(client)}
+                                className="p-1.5 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 hover:text-zinc-850 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
+                                title="Show Details"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setEditingClient(client);
+                                  setEditClientName(client.name);
+                                  setEditClientPhone(client.phone || '');
+                                  setEditClientEmail(client.email || '');
+                                  setEditClientIdent(client.identification_number || '');
+                                }}
+                                className="p-1.5 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-750 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
+                                title="Edit Client"
+                              >
+                                <Edit className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setSelectedClientId(client.id);
+                                  setActiveTab('checkout');
+                                  setToast({ message: t('toastAssignedBilling', { name: client.name }), type: 'success' });
+                                }}
+                                className="px-2.5 py-1 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold rounded-lg transition cursor-pointer text-[10px] flex items-center gap-1 shadow-sm"
+                              >
+                                <Check className="w-3 h-3" /> {t('selectBillingButton')}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+              {clientsList.length >= 100 && (
+                <div className="px-6 pt-2">
+                  <p className="text-[10px] text-zinc-500 dark:text-zinc-400 italic">
+                    {t('showingFirst100Products')}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 4: COMPLETED INVOICES VIEW */}
+          {activeTab === 'invoices' && (
+            <div className="flex-1 bg-zinc-100/10 dark:bg-zinc-950/20 overflow-hidden w-full h-full p-6 text-left flex flex-col gap-6 font-sans">
+              <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-900 pb-4">
+                <div>
+                  <h2 className="text-xl font-black text-zinc-800 dark:text-white tracking-tight flex items-center gap-2">
+                    <Receipt className="w-5.5 h-5.5 text-zinc-700 dark:text-zinc-300" />
+                    {t('completedInvoicesHeader')}
+                  </h2>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">{t('completedInvoicesDescription')}</p>
+                </div>
+              </div>
+              {completedInvoices.length >= 100 && (
+                <p className="text-[10px] text-zinc-500 dark:text-zinc-400 italic -mt-4">
+                  {t('showing100RecentTransactions')}
+                </p>
+              )}
+
+              {/* Invoices list */}
+              <div className="flex-1 overflow-y-auto border border-zinc-200 dark:border-zinc-900 rounded-2xl bg-white dark:bg-zinc-950/40 scrollbar shadow-sm dark:shadow-none">
+                {completedInvoices.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center py-20 text-center gap-3">
+                    <Receipt className="w-8 h-8 text-zinc-450 dark:text-zinc-650" />
+                    <h4 className="text-zinc-700 dark:text-zinc-500 dark:text-zinc-400 font-bold text-xs">{t('noCompletedSales')}</h4>
+                    <p className="text-zinc-500 dark:text-zinc-400 text-[11px] max-w-[280px]">{t('runTransactionsToPopulate')}</p>
+                  </div>
+                ) : (
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-zinc-50/50 dark:bg-zinc-950 border-b border-zinc-250 dark:border-zinc-200 dark:border-zinc-900 text-[10px] text-zinc-550 dark:text-zinc-500 font-bold uppercase tracking-wider">
+                        <th className="py-3 px-4">{t('invoiceReferenceHeader')}</th>
+                        <th className="py-3 px-4">{t('customerNameHeader')}</th>
+                        <th className="py-3 px-4 text-center">{t('paymentChannelHeader')}</th>
+                        <th className="py-3 px-4 text-right">{t('taxAmountHeader')}</th>
+                        <th className="py-3 px-4 text-right">{t('totalSaleHeader')}</th>
+                        <th className="py-3 px-4 text-center">{t('syncStatusHeader')}</th>
+                        <th className="py-3 px-4">{t('checkoutDateHeader')}</th>
+                        <th className="py-3 px-4 text-center">{t('actionsHeader')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {completedInvoices.map((inv) => (
+                        <tr key={inv.id} className="border-b border-zinc-150 dark:border-zinc-850 hover:bg-zinc-50 dark:hover:bg-zinc-900/20 transition">
+                          <td className="py-3.5 px-4 font-mono font-bold text-zinc-750 dark:text-zinc-300 truncate max-w-[140px]" title={inv.id}>
+                            {(inv as any).invoice_number || inv.id}
+                          </td>
+                          <td className="py-3.5 px-4 font-bold text-zinc-850 dark:text-zinc-200">
+                            {getClientName(inv.client_id)}
+                          </td>
+                          <td className="py-3.5 px-4 text-center font-bold">
+                            <span className="text-[10px] uppercase font-bold text-zinc-750 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded border border-zinc-205 dark:border-zinc-750">
+                              {inv.payment_method || (inv as any).payment_type || 'CASH'}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono text-zinc-500 dark:text-zinc-400 dark:text-zinc-450">
+                            {inv.tax_amount.toFixed(2)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-extrabold text-zinc-900 dark:text-white font-mono">
+                            {inv.total.toFixed(2)}
+                          </td>
+                          <td className="py-3.5 px-4 text-center font-bold">
+                            {inv.is_synced === 1 ? (
+                              <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-500/10">
+                                <ShieldCheck className="w-3 h-3" /> {t('statusSynced')}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-500/10 px-2 py-0.5 rounded border border-orange-200 dark:border-orange-500/10">
+                                <RefreshCw className="w-3 h-3 text-orange-500 dark:text-orange-400 animate-spin" /> {t('statusPending')}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 text-zinc-500 dark:text-zinc-400 dark:text-zinc-450 font-medium">
+                            {new Date(inv.created_at).toLocaleString()}
+                          </td>
+                          <td className="py-3.5 px-4 text-center">
+                            <button
+                              onClick={() => setSelectedInvoiceDetails(inv)}
+                              className="p-1.5 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 hover:text-zinc-850 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
+                              title="Show Details"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: QUOTES VIEW */}
+          {activeTab === 'quotes' && (
+            <div className="flex-1 bg-zinc-100/10 dark:bg-zinc-950/20 overflow-hidden w-full h-full p-6 text-left flex flex-col gap-6 font-sans">
+              <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-900 pb-4">
+                <div>
+                  <h2 className="text-xl font-black text-zinc-850 dark:text-white tracking-tight flex items-center gap-2">
+                    <FileText className="w-5.5 h-5.5 text-zinc-750 dark:text-zinc-300" />
+                    {t('quotesCache')}
+                  </h2>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">Review customer quotes compiled offline on this terminal.</p>
+                </div>
+              </div>
+
+              {/* Quotes table list */}
+              <div className="flex-1 overflow-y-auto border border-zinc-200 dark:border-zinc-900 rounded-2xl bg-white dark:bg-zinc-50/50 dark:bg-zinc-950/40 scrollbar shadow-sm dark:shadow-none">
+                {quotesList.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center py-20 text-center gap-3">
+                    <FileText className="w-8 h-8 text-zinc-450 dark:text-zinc-650 animate-pulse" />
+                    <h4 className="text-zinc-700 dark:text-zinc-500 dark:text-zinc-400 font-bold text-xs">No local quotes compiled</h4>
+                    <p className="text-zinc-500 dark:text-zinc-400 text-[11px] max-w-[280px]">Compile quotes offline or pull quote context from the backend using the main sync loop.</p>
+                  </div>
+                ) : (
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-zinc-50/50 dark:bg-zinc-950 border-b border-zinc-250 dark:border-zinc-200 dark:border-zinc-900 text-[10px] text-zinc-550 dark:text-zinc-500 font-bold uppercase tracking-wider">
+                        <th className="py-3 px-4">{t('invoiceReferenceHeader') || 'Referencia'}</th>
+                        <th className="py-3 px-4">{t('customerNameHeader') || 'Cliente'}</th>
+                        <th className="py-3 px-4">{t('checkoutDateHeader') || 'Fecha'}</th>
+                        <th className="py-3 px-4">{t('validUntilLabel') || 'Vence el'}</th>
+                        <th className="py-3 px-4 text-right">{t('totalSaleHeader') || 'Total'}</th>
+                        <th className="py-3 px-4 text-center">Estado</th>
+                        <th className="py-3 px-4 text-center">{t('actionsHeader')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {quotesList.map((quote) => {
+                        const isExpired = new Date() > new Date(quote.valid_until);
+                        return (
+                          <tr key={quote.id} className="border-b border-zinc-150 dark:border-zinc-850 hover:bg-zinc-50 dark:hover:bg-zinc-900/20 transition">
+                            <td className="py-3.5 px-4 font-mono font-bold text-zinc-750 dark:text-zinc-300 truncate max-w-[140px]" title={quote.id}>
+                              {quote.id}
+                            </td>
+                            <td className="py-3.5 px-4 font-bold text-zinc-850 dark:text-zinc-200">
+                              {getClientName(quote.client_id)}
+                            </td>
+                            <td className="py-3.5 px-4 text-zinc-550 dark:text-zinc-450 font-medium">
+                              {new Date(quote.created_at).toLocaleString()}
+                            </td>
+                            <td className="py-3.5 px-4 text-zinc-550 dark:text-zinc-450 font-medium">
+                              {new Date(quote.valid_until).toLocaleDateString()}
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-extrabold text-zinc-900 dark:text-white font-mono">
+                              {quote.total.toFixed(2)}
+                            </td>
+                            <td className="py-3.5 px-4 text-center font-bold">
+                              {isExpired ? (
+                                <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/20 px-2 py-0.5 rounded border border-red-200 dark:border-red-900/30">
+                                  Vencida
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-250 dark:border-emerald-900/30">
+                                  Vigente
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4 text-center">
+                              <div className="flex items-center justify-center gap-1.5">
+                                <button
+                                  onClick={() => setSelectedQuoteDetails(quote)}
+                                  className="p-1.5 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-555 dark:text-zinc-500 dark:text-zinc-400 hover:text-zinc-850 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
+                                  title="Show Details"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setEditingQuote(quote);
+                                    setEditQuoteNotes(quote.notes || '');
+                                    const days = Math.round((new Date(quote.valid_until).getTime() - new Date(quote.created_at).getTime()) / (1000 * 60 * 60 * 24));
+                                    setEditQuoteValidityDays(days > 0 ? days : 15);
+                                  }}
+                                  className="p-1.5 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-750 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
+                                  title="Edit Notes & Validity"
+                                >
+                                  <Edit className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  onClick={() => handleConvertQuoteToOrder(quote)}
+                                  className="px-2.5 py-1 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold rounded-lg transition cursor-pointer text-[10px] flex items-center gap-1 shadow-sm"
+                                >
+                                  <ShoppingCart className="w-3 h-3" /> {t('convertQuoteToOrder')}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          )}
+
+        </div>
+      </div>
+
+      {/* MODAL 1: Create Client Modal */}
+      {showNewClientModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/60 backdrop-blur-sm">
+          <div className="w-full max-w-md glass-panel rounded-3xl p-6 shadow-2xl border border-zinc-200 dark:border-zinc-800 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex justify-between items-center pb-4 border-b border-zinc-200 dark:border-zinc-900">
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <UserPlus className="w-5 h-5 text-zinc-700 dark:text-zinc-400" />
+                {t('registerNewClientHeader')}
+              </h2>
+              <button 
+                onClick={() => setShowNewClientModal(false)}
+                className="p-1.5 hover:bg-zinc-900 rounded-lg text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 hover:text-white transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateClientSubmit} className="flex flex-col gap-4 mt-4 text-left">
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('fullNameHeader')} *</label>
+                <input
+                  type="text"
+                  required
+                  value={clientName}
+                  onChange={(e) => setClientName(e.target.value)}
+                  className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                  placeholder="e.g. John Doe"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('taxIdLabel')}</label>
+                <input
+                  type="text"
+                  value={clientIdent}
+                  onChange={(e) => setClientIdent(e.target.value)}
+                  className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                  placeholder="e.g. RTN-10293029"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('phoneHeader')}</label>
+                  <input
+                     type="text"
+                     value={clientPhone}
+                     onChange={(e) => setClientPhone(e.target.value)}
+                     className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                     placeholder="+504 9999-9999"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('emailHeader')}</label>
+                  <input
+                    type="email"
+                    value={clientEmail}
+                    onChange={(e) => setClientEmail(e.target.value)}
+                    className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                    placeholder="john@doe.com"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full mt-2 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer"
+              >
+                <Check className="w-4 h-4" /> {t('registerButtonText')}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: Settings Drawer */}
+      {showSettingsDrawer && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs animate-fade-in">
+          <div className="w-full max-w-md h-full bg-white dark:bg-zinc-950 border-l border-zinc-200 dark:border-zinc-900 shadow-2xl p-6 flex flex-col justify-between animate-in slide-in-from-right duration-200">
+            <div className="flex flex-col gap-6">
+              <div className="flex justify-between items-center pb-4 border-b border-zinc-200 dark:border-zinc-900">
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <Settings className="w-5 h-5 text-zinc-500 dark:text-zinc-400 dark:text-zinc-400" />
+                  {t('terminalConfigurationHeader')}
+                </h2>
+                <button 
+                  onClick={() => setShowSettingsDrawer(false)}
+                  className="p-1.5 hover:bg-zinc-900 rounded-lg text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 hover:text-white transition cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-5 text-left">
+                {/* Active Store */}
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('activeStoreLabel')}</label>
+                  <select
+                    value={activeStore ? JSON.stringify(activeStore) : ''}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        setActiveStore(JSON.parse(e.target.value));
+                      }
+                    }}
+                    className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                  >
+                    {assignedStores.map(st => (
+                      <option key={st.id} value={JSON.stringify(st)}>
+                        {st.name} ({st.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* API URL Config */}
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">Laravel REST Endpoint</label>
+                  <input
+                    type="url"
+                    value={apiUrl}
+                    onChange={(e) => setApiUrl(e.target.value)}
+                    className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                    placeholder="http://localhost:8000"
+                  />
+                </div>
+
+                {/* Printer Port Configuration */}
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('selectedPrinterPort')}</label>
+                  <input
+                    type="text"
+                    value={printerPort}
+                    onChange={(e) => setPrinterPort(e.target.value)}
+                    className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                    placeholder={isTauri() ? (navigator.platform.includes('Win') ? 'LPT1' : '/dev/usb/lp0') : 'Standard Console Port'}
+                  />
+                  <span className="text-[10px] text-zinc-500 dark:text-zinc-400 leading-normal">
+                    Enter the path to your USB or Serial COM device (e.g. `/dev/ttyUSB0` or `COM3`). Leave empty for system defaults.
+                  </span>
+                </div>
+
+                {/* Local Stats */}
+                <div className="bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 p-4 rounded-2xl flex flex-col gap-3">
+                  <h3 className="text-xs font-bold text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 uppercase tracking-widest flex items-center gap-1.5 border-b border-zinc-200 dark:border-zinc-800/60 pb-2">
+                    <Database className="w-3.5 h-3.5" /> Cache Stats
+                  </h3>
+                  <div className="grid grid-cols-3 gap-2 text-center text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 text-[10px]">
+                    <div className="bg-zinc-100 dark:bg-zinc-900/60 p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-900">
+                      <p className="text-sm font-black text-white">{dbCounts.productsCount}</p>
+                      <p className="mt-0.5 text-zinc-500 dark:text-zinc-400 font-medium">{t('productsCatalog')}</p>
+                    </div>
+                    <div className="bg-zinc-100 dark:bg-zinc-900/60 p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-900">
+                      <p className="text-sm font-black text-white">{dbCounts.clientsCount}</p>
+                      <p className="mt-0.5 text-zinc-500 dark:text-zinc-400 font-medium">{t('clientsDirectory')}</p>
+                    </div>
+                    <div className="bg-zinc-100 dark:bg-zinc-900/60 p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-900">
+                      <p className="text-sm font-black text-orange-400">{dbCounts.pendingCount}</p>
+                      <p className="mt-0.5 text-zinc-500 dark:text-zinc-400 font-medium">{t('statusPending')}</p>
+                    </div>
+                    <div className="bg-zinc-100 dark:bg-zinc-900/60 p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-900">
+                      <p className="text-sm font-black text-white">{dbCounts.priceListsCount}</p>
+                      <p className="mt-0.5 text-zinc-500 dark:text-zinc-400 font-medium">Listas</p>
+                    </div>
+                    <div className="bg-zinc-100 dark:bg-zinc-900/60 p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-900 col-span-2">
+                      <p className="text-sm font-black text-white">{dbCounts.priceListProductsCount}</p>
+                      <p className="mt-0.5 text-zinc-500 dark:text-zinc-400 font-medium">Precios por Lista</p>
+                    </div>
+                  </div>
+
+                  {/* Sync Diagnostics */}
+                  <div className="mt-1 pt-3 border-t border-zinc-200 dark:border-zinc-800/60 text-[10px] text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 flex flex-col gap-2">
+                    <div className="flex justify-between items-center">
+                      <span className="font-semibold">Sync Status:</span>
+                      {dbCounts.lastSyncStatus === 'syncing' && (
+                        <span className="text-zinc-700 dark:text-zinc-400 font-bold flex items-center gap-1 animate-pulse">Syncing...</span>
+                      )}
+                      {dbCounts.lastSyncStatus === 'success' && (
+                        <span className="text-emerald-400 font-bold flex items-center gap-1">Success</span>
+                      )}
+                      {dbCounts.lastSyncStatus === 'failed' && (
+                        <span className="text-red-400 font-bold flex items-center gap-1">Failed</span>
+                      )}
+                      {!dbCounts.lastSyncStatus && (
+                        <span className="text-zinc-500 dark:text-zinc-400 font-bold flex items-center gap-1 flex-row">Never Synced</span>
+                      )}
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span className="font-semibold">Last Synced:</span>
+                      <span>
+                        {dbCounts.lastSyncTimestamp 
+                          ? new Date(dbCounts.lastSyncTimestamp * 1000).toLocaleString() 
+                          : 'Never'}
+                      </span>
+                    </div>
+                    {dbCounts.lastSyncError && (
+                      <div className="mt-1 p-2 bg-red-950/20 border border-red-900/40 rounded-lg text-red-400 leading-normal break-all">
+                        <p className="font-bold uppercase text-[8px] tracking-wider mb-0.5">Error Detail:</p>
+                        {dbCounts.lastSyncError}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-3 pt-6 border-t border-zinc-200 dark:border-zinc-900">
+              <button
+                onClick={handleSaveSettings}
+                className="w-full bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer"
+              >
+                <Check className="w-4 h-4" /> {t('saveConfigurationButton')}
+              </button>
+              <button
+                onClick={() => setShowResetConfirm(true)}
+                className="w-full bg-red-950/20 border border-red-900/40 text-red-400 hover:bg-red-950/50 hover:text-red-300 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" /> {t('purgeLocalCacheButton')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: Print Receipt Preview and Success Modal */}
+      {showSuccessModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/60 backdrop-blur-sm animate-fade-in">
+          <div className="w-full max-w-lg glass-panel rounded-3xl p-6 shadow-2xl border border-zinc-200 dark:border-zinc-800 text-center flex flex-col items-center gap-5 animate-in fade-in zoom-in-95 duration-150">
+            <div className="w-14 h-14 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center animate-bounce mt-2 shadow-inner glow-emerald">
+              <CheckCircle2 className="w-8 h-8" />
+            </div>
+
+            <div>
+              <h2 className="text-lg font-black text-white flex items-center justify-center gap-1.5">
+                {t('transactionCompletedHeader')}
+              </h2>
+              <p className="text-zinc-500 dark:text-zinc-400 text-xs mt-1">{t('drawerTriggeredSub')}</p>
+            </div>
+
+            {/* Virtual Thermal Receipt Preview */}
+            <div className="w-full flex flex-col gap-1.5 text-left">
+              <div className="flex justify-between items-center">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1">
+                  <Receipt className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 dark:text-zinc-400" />
+                  {t('thermalPreviewTitle')}
+                </span>
+                <span className="text-[9px] uppercase font-extrabold text-zinc-500 dark:text-zinc-400 bg-zinc-900 px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-800">
+                  {t('80mmLabel')}
+                </span>
+              </div>
+              <pre className="w-full h-64 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-2xl p-4 text-[10px] text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 font-mono overflow-y-auto leading-relaxed select-text select-all">
+                {lastPrintedReceipt}
+              </pre>
+            </div>
+
+            <div className="flex gap-3 w-full">
+              <button
+                onClick={() => {
+                  if (isTauri() && invoke && lastPrintedReceipt) {
+                    const encoder = new TextEncoder();
+                    const payload = Array.from(encoder.encode(lastPrintedReceipt));
+                    invoke('print_raw_escpos', { portPath: printerPort, payload })
+                      .then(() => setToast({ message: t('toastPrintSuccess'), type: 'success' }))
+                      .catch((e: any) => setToast({ message: t('toastPrintFail', { error: e.message || e }), type: 'error' }));
+                  } else {
+                    setToast({ message: t('toastRePrintTrigger'), type: 'success' });
+                  }
+                }}
+                className="flex-1 py-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-700 text-zinc-700 dark:text-zinc-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
+              >
+                <Receipt className="w-3.5 h-3.5" /> {t('reprintReceiptButton')}
+              </button>
+              <button
+                onClick={() => setShowSuccessModal(false)}
+                className="flex-1 py-3 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer glow-neutral"
+              >
+                <Check className="w-3.5 h-3.5" /> {t('startNewOrderButton')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating UI Toast Message */}
+      {toast && (
+        <div className="fixed bottom-6 right-6 z-50 max-w-sm p-4 rounded-2xl shadow-xl flex items-center gap-3 border animate-in slide-in-from-bottom-4 duration-200 select-all glass-panel border-indigo-500/20">
+          <div className={`w-2.5 h-2.5 rounded-full ${toast.type === 'success' ? 'bg-emerald-400 animate-pulse' : 'bg-red-400 animate-pulse'}`} />
+          <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">{toast.message}</span>
+        </div>
+      )}
+
+      {/* Logout Confirmation Modal */}
+      {showLogoutConfirm && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-6 bg-black/75 backdrop-blur-sm">
+          <div className="w-full max-w-sm glass-panel rounded-3xl p-6 shadow-2xl border border-zinc-200 dark:border-zinc-800 text-center flex flex-col items-center gap-4 animate-in fade-in zoom-in-95 duration-150 animate-fade-in">
+            <div className="w-12 h-12 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-zinc-700 dark:text-zinc-400 flex items-center justify-center">
+              <LogOut className="w-6 h-6 animate-pulse" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-white">{t('confirmLogoutHeader')}</h3>
+              <p className="text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 text-xs mt-1 leading-relaxed">
+                {t('logoutWarningDescription')}
+              </p>
+            </div>
+            <div className="flex gap-3 w-full mt-2">
+              <button
+                onClick={() => setShowLogoutConfirm(false)}
+                className="flex-1 py-2.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 font-bold rounded-xl text-xs transition active:scale-95 cursor-pointer"
+              >
+                {t('cancelButtonText')}
+              </button>
+              <button
+                onClick={handleLogout}
+                className="flex-1 py-2.5 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold rounded-xl text-xs transition active:scale-95 cursor-pointer glow-neutral"
+              >
+                {t('logoutButtonText')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Database Reset Confirmation Modal */}
+      {showResetConfirm && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-6 bg-black/80 backdrop-blur-sm">
+          <div className="w-full max-w-sm glass-panel rounded-3xl p-6 shadow-2xl border border-red-500/30 text-center flex flex-col items-center gap-4 animate-in fade-in zoom-in-95 duration-150 animate-fade-in">
+            <div className="w-12 h-12 rounded-full bg-red-500/10 border border-red-500/20 text-red-400 flex items-center justify-center">
+              <Trash2 className="w-6 h-6 animate-pulse" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-red-400">{t('purgeCacheHeader')}</h3>
+              <p className="text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 text-xs mt-1 leading-relaxed">
+                {t('purgeWarningDescription')}
+              </p>
+            </div>
+            <div className="flex gap-3 w-full mt-2">
+              <button
+                onClick={() => setShowResetConfirm(false)}
+                className="flex-1 py-2.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 font-bold rounded-xl text-xs transition active:scale-95 cursor-pointer"
+              >
+                {t('cancelButtonText')}
+              </button>
+              <button
+                onClick={handleResetDb}
+                className="flex-1 py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-xs transition active:scale-95 cursor-pointer shadow-lg shadow-red-600/20"
+              >
+                {t('purgeAllButton')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DRAWER: Client Details */}
+      {selectedClientDetails && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md h-full bg-white dark:bg-zinc-950 border-l border-zinc-200 dark:border-zinc-900 shadow-2xl p-6 flex flex-col justify-between animate-in slide-in-from-right duration-200">
+            <div className="flex flex-col gap-6">
+              <div className="flex justify-between items-center pb-4 border-b border-zinc-200 dark:border-zinc-900">
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <User className="w-5 h-5 text-zinc-700 dark:text-zinc-400" />
+                  {t('clientsDirectory')}
+                </h2>
+                <button 
+                  onClick={() => setSelectedClientDetails(null)}
+                  className="p-1.5 hover:bg-zinc-900 rounded-lg text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 hover:text-white transition cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-5 text-left">
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('fullNameHeader')}</span>
+                  <span className="text-sm font-bold text-white">{selectedClientDetails.name}</span>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('taxIdLabel')}</span>
+                  <span className="text-xs font-mono font-semibold text-zinc-700 dark:text-zinc-300">
+                    {selectedClientDetails.identification_number || 'Walk-In'}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('phoneHeader')}</span>
+                  <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">{selectedClientDetails.phone || '—'}</span>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('emailHeader')}</span>
+                  <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">{selectedClientDetails.email || '—'}</span>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('priceListLabel') || 'Lista de Precios'}</span>
+                  <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                    {priceLists.find(pl => pl.id === selectedClientDetails.price_list_id)?.name || 'General (Estándar)'}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Last Updated</span>
+                  <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">
+                    {new Date(selectedClientDetails.updated_at).toLocaleString()}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-3 pt-6 border-t border-zinc-200 dark:border-zinc-900">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingClient(selectedClientDetails);
+                  setEditClientName(selectedClientDetails.name);
+                  setEditClientPhone(selectedClientDetails.phone || '');
+                  setEditClientEmail(selectedClientDetails.email || '');
+                  setEditClientIdent(selectedClientDetails.identification_number || '');
+                  setEditClientPriceListId(selectedClientDetails.price_list_id);
+                }}
+                className="w-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-400 hover:text-indigo-300 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer"
+              >
+                <Edit className="w-4 h-4" /> {t('editClientHeader')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedClientId(selectedClientDetails.id);
+                  setSelectedClientDetails(null);
+                  setActiveTab('checkout');
+                  setToast({ message: t('toastAssignedBilling', { name: selectedClientDetails.name }), type: 'success' });
+                }}
+                className="w-full bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer glow-neutral"
+              >
+                <Check className="w-4 h-4" /> {t('selectBillingButton')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Edit Client */}
+      {editingClient && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-6 bg-black/60 backdrop-blur-sm animate-fade-in">
+          <div className="w-full max-w-md glass-panel rounded-3xl p-6 shadow-2xl border border-zinc-200 dark:border-zinc-800 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex justify-between items-center pb-4 border-b border-zinc-200 dark:border-zinc-900">
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <Edit className="w-5 h-5 text-zinc-700 dark:text-zinc-400" />
+                {t('editClientHeader')}
+              </h2>
+              <button 
+                onClick={() => setEditingClient(null)}
+                className="p-1.5 hover:bg-zinc-900 rounded-lg text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 hover:text-white transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleEditClientSubmit} className="flex flex-col gap-4 mt-4 text-left">
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('fullNameHeader')} *</label>
+                <input
+                  type="text"
+                  required
+                  value={editClientName}
+                  onChange={(e) => setEditClientName(e.target.value)}
+                  className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('taxIdLabel')}</label>
+                <input
+                  type="text"
+                  value={editClientIdent}
+                  onChange={(e) => setEditClientIdent(e.target.value)}
+                  className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('phoneHeader')}</label>
+                  <input
+                    type="text"
+                    value={editClientPhone}
+                    onChange={(e) => setEditClientPhone(e.target.value)}
+                    className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('emailHeader')}</label>
+                  <input
+                    type="email"
+                    value={editClientEmail}
+                    onChange={(e) => setEditClientEmail(e.target.value)}
+                    className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                  />
+                </div>
+              </div>
+              
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('priceListLabel') || 'Lista de Precios'}</label>
+                <select
+                  value={editClientPriceListId || ''}
+                  onChange={(e) => setEditClientPriceListId(e.target.value || undefined)}
+                  className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                >
+                  <option value="">{t('defaultPriceListOption') || 'Precio General'}</option>
+                  {priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || pl.is_active === '1' || pl.is_active === undefined).map(pl => (
+                    <option key={pl.id} value={pl.id}>
+                      {pl.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full mt-2 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer"
+              >
+                <Check className="w-4 h-4" /> {t('saveConfigurationButton') || 'Save Changes'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* DRAWER: Invoice Details */}
+      {selectedInvoiceDetails && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-lg h-full bg-white dark:bg-zinc-950 border-l border-zinc-200 dark:border-zinc-900 shadow-2xl p-6 flex flex-col justify-between animate-in slide-in-from-right duration-200 text-left">
+            <div className="flex flex-col gap-6 overflow-hidden h-full">
+              <div className="flex justify-between items-center pb-4 border-b border-zinc-200 dark:border-zinc-900">
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <Receipt className="w-5 h-5 text-zinc-700 dark:text-zinc-400" />
+                  {t('viewInvoiceHeader')}
+                </h2>
+                <button 
+                  onClick={() => setSelectedInvoiceDetails(null)}
+                  className="p-1.5 hover:bg-zinc-900 rounded-lg text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 hover:text-white transition cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-4 overflow-y-auto pr-1 scrollbar flex-1">
+                {/* Meta details */}
+                <div className="grid grid-cols-2 gap-4 bg-zinc-50/50 dark:bg-zinc-950/40 p-4 rounded-2xl border border-zinc-200 dark:border-zinc-800/60 text-xs">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">Reference</span>
+                    <span className="font-mono font-bold text-zinc-800 dark:text-zinc-200 break-all">{selectedInvoiceDetails.id}</span>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">Date & Time</span>
+                    <span className="text-zinc-700 dark:text-zinc-300 font-semibold">{new Date(selectedInvoiceDetails.created_at).toLocaleString()}</span>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('paymentChannelHeader')}</span>
+                    <span className="font-bold text-zinc-700 dark:text-zinc-400 uppercase">{selectedInvoiceDetails.payment_method}</span>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('syncStatusHeader')}</span>
+                    <span>
+                      {selectedInvoiceDetails.is_synced === 1 ? (
+                        <span className="text-emerald-400 font-bold">{t('statusSynced')}</span>
+                      ) : (
+                        <span className="text-orange-400 font-bold">{t('statusPending')}</span>
+                      )}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Billing Address Card */}
+                <div className="bg-zinc-50/50 dark:bg-zinc-950/40 p-4 rounded-2xl border border-zinc-200 dark:border-zinc-800/60 text-xs">
+                  <h3 className="font-bold text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 uppercase text-[9px] mb-2 tracking-wider">Billed To</h3>
+                  <div className="flex flex-col gap-1">
+                    <p className="font-bold text-zinc-800 dark:text-zinc-200">{getClientName(selectedInvoiceDetails.client_id)}</p>
+                    <p className="text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">ID: {selectedInvoiceDetails.client_id}</p>
+                  </div>
+                </div>
+
+                {/* Invoice Items Table */}
+                <div className="border border-zinc-200 dark:border-zinc-900 rounded-2xl bg-zinc-50/50 dark:bg-zinc-950/40 overflow-hidden">
+                  <div className="p-3 bg-white dark:bg-zinc-950 font-bold text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 uppercase text-[9px] tracking-wider border-b border-zinc-200 dark:border-zinc-900 flex justify-between">
+                    <span>{t('itemsHeader')}</span>
+                    <span>Subtotal</span>
+                  </div>
+                  <div className="flex flex-col divide-y divide-zinc-900/60">
+                    {selectedInvoiceDetails.items.map((item, index) => (
+                      <InvoiceItemRow key={index} item={item} t={t} />
+                    ))}
+                  </div>
+                </div>
+
+                {/* Calculations Summary */}
+                <div className="flex flex-col gap-2 p-4 bg-zinc-50/50 dark:bg-zinc-950/40 border border-zinc-200 dark:border-zinc-800/60 rounded-2xl text-xs font-sans">
+                  <div className="flex justify-between text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 font-medium">
+                    <span>{t('subtotalLabel')}</span>
+                    <span>{(selectedInvoiceDetails.total - selectedInvoiceDetails.tax_amount + selectedInvoiceDetails.discount_amount).toFixed(2)}</span>
+                  </div>
+                  {selectedInvoiceDetails.discount_amount > 0 && (
+                    <div className="flex justify-between text-red-400 font-medium">
+                      <span>{t('discountLabel')}</span>
+                      <span>-{selectedInvoiceDetails.discount_amount.toFixed(2)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 font-medium">
+                    <span>{t('taxLabel')}</span>
+                    <span>{selectedInvoiceDetails.tax_amount.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between text-white font-extrabold text-sm border-t border-dashed border-zinc-200 dark:border-zinc-900 pt-2 mt-2">
+                    <span>{t('totalLabel')}</span>
+                    <span className="text-zinc-700 dark:text-zinc-400 font-black">{selectedInvoiceDetails.total.toFixed(2)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex gap-3 pt-6 border-t border-zinc-200 dark:border-zinc-900">
+              <button
+                type="button"
+                onClick={() => {
+                  let r = '==========================================\n';
+                  r += '          RE-PRINT RECEIPT COPY           \n';
+                  r += '==========================================\n';
+                  r += 'Invoice: ' + selectedInvoiceDetails.id + '\n';
+                  r += 'Date: ' + new Date(selectedInvoiceDetails.created_at).toLocaleString() + '\n';
+                  r += 'Customer ID: ' + selectedInvoiceDetails.client_id + '\n';
+                  r += '------------------------------------------\n';
+                  selectedInvoiceDetails.items.forEach(it => {
+                    r += `${it.product_id} x ${it.quantity} @ ${it.price.toFixed(2)}\n`;
+                  });
+                  r += '------------------------------------------\n';
+                  r += `Subtotal: ${(selectedInvoiceDetails.total - selectedInvoiceDetails.tax_amount + selectedInvoiceDetails.discount_amount).toFixed(2)}\n`;
+                  if (selectedInvoiceDetails.discount_amount > 0) {
+                    r += `Discount: -${selectedInvoiceDetails.discount_amount.toFixed(2)}\n`;
+                  }
+                  r += `Tax Amount: ${selectedInvoiceDetails.tax_amount.toFixed(2)}\n`;
+                  r += `Total: ${selectedInvoiceDetails.total.toFixed(2)}\n`;
+                  r += '==========================================\n';
+
+                  if (isTauri() && invoke) {
+                    const encoder = new TextEncoder();
+                    const payload = Array.from(encoder.encode(r));
+                    invoke('print_raw_escpos', { portPath: printerPort, payload })
+                      .then(() => setToast({ message: t('toastPrintSuccess'), type: 'success' }))
+                      .catch((e: any) => setToast({ message: t('toastPrintFail', { error: e.message || e }), type: 'error' }));
+                  } else {
+                    setToast({ message: t('toastRePrintTrigger'), type: 'success' });
+                  }
+                }}
+                className="w-full bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition active:scale-95 glow-neutral"
+              >
+                <Receipt className="w-4 h-4" /> {t('reprintReceiptButton')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DRAWER: Quote Details */}
+      {selectedQuoteDetails && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-lg h-full bg-white dark:bg-zinc-950 border-l border-zinc-200 dark:border-zinc-900 shadow-2xl p-6 flex flex-col justify-between animate-in slide-in-from-right duration-200 text-left">
+            <div className="flex flex-col gap-6 overflow-hidden h-full">
+              <div className="flex justify-between items-center pb-4 border-b border-zinc-200 dark:border-zinc-900">
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-zinc-700 dark:text-zinc-400" />
+                  {t('viewQuoteHeader')}
+                </h2>
+                <button 
+                  onClick={() => setSelectedQuoteDetails(null)}
+                  className="p-1.5 hover:bg-zinc-900 rounded-lg text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 hover:text-white transition cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-4 overflow-y-auto pr-1 scrollbar flex-1 text-xs">
+                {/* Meta details */}
+                <div className="grid grid-cols-2 gap-4 bg-zinc-50/50 dark:bg-zinc-950/40 p-4 rounded-2xl border border-zinc-200 dark:border-zinc-800/60">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">Quote Reference</span>
+                    <span className="font-mono font-bold text-zinc-800 dark:text-zinc-200 break-all">{selectedQuoteDetails.id}</span>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">Date Compiled</span>
+                    <span className="text-zinc-700 dark:text-zinc-300 font-semibold">{new Date(selectedQuoteDetails.created_at).toLocaleString()}</span>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('validUntilLabel')}</span>
+                    <span className="font-bold text-orange-400">{new Date(selectedQuoteDetails.valid_until).toLocaleDateString()}</span>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">Last Updated</span>
+                    <span className="text-zinc-700 dark:text-zinc-300 font-semibold">{new Date(selectedQuoteDetails.updated_at).toLocaleString()}</span>
+                  </div>
+                </div>
+
+                {/* Billed Client Card */}
+                <div className="bg-zinc-50/50 dark:bg-zinc-950/40 p-4 rounded-2xl border border-zinc-200 dark:border-zinc-800/60">
+                  <h3 className="font-bold text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 uppercase text-[9px] mb-2 tracking-wider">Client</h3>
+                  <p className="font-bold text-zinc-800 dark:text-zinc-200">{getClientName(selectedQuoteDetails.client_id)}</p>
+                </div>
+
+                {/* Optional notes */}
+                {selectedQuoteDetails.notes && (
+                  <div className="bg-zinc-50/50 dark:bg-zinc-950/40 p-4 rounded-2xl border border-zinc-200 dark:border-zinc-800/60 flex flex-col gap-1">
+                    <span className="text-[9px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('quoteNotesLabel')}</span>
+                    <p className="text-zinc-700 dark:text-zinc-300 italic">"{selectedQuoteDetails.notes}"</p>
+                  </div>
+                )}
+
+                {/* Quote Items list */}
+                <div className="border border-zinc-200 dark:border-zinc-900 rounded-2xl bg-zinc-50/50 dark:bg-zinc-950/40 overflow-hidden">
+                  <div className="p-3 bg-white dark:bg-zinc-950 font-bold text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 uppercase text-[9px] tracking-wider border-b border-zinc-200 dark:border-zinc-900 flex justify-between">
+                    <span>{t('itemsHeader')}</span>
+                    <span>Subtotal</span>
+                  </div>
+                  <div className="flex flex-col divide-y divide-zinc-900/60">
+                    {selectedQuoteDetails.items.map((item, index) => (
+                      <InvoiceItemRow key={index} item={item} t={t} />
+                    ))}
+                  </div>
+                </div>
+
+                {/* Breakdown Summary */}
+                <div className="flex flex-col gap-2 p-4 bg-zinc-50/50 dark:bg-zinc-950/40 border border-zinc-200 dark:border-zinc-800/60 rounded-2xl font-sans">
+                  <div className="flex justify-between text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 font-medium">
+                    <span>{t('subtotalLabel')}</span>
+                    <span>{(selectedQuoteDetails.total - selectedQuoteDetails.tax_amount + selectedQuoteDetails.discount_amount).toFixed(2)}</span>
+                  </div>
+                  {selectedQuoteDetails.discount_amount > 0 && (
+                    <div className="flex justify-between text-red-400 font-medium">
+                      <span>{t('discountLabel')}</span>
+                      <span>-{selectedQuoteDetails.discount_amount.toFixed(2)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 font-medium">
+                    <span>{t('taxLabel')}</span>
+                    <span>{selectedQuoteDetails.tax_amount.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between text-white font-extrabold text-sm border-t border-dashed border-zinc-200 dark:border-zinc-900 pt-2 mt-2">
+                    <span>{t('totalLabel')}</span>
+                    <span className="text-zinc-700 dark:text-zinc-400 font-black">{selectedQuoteDetails.total.toFixed(2)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex gap-3 pt-6 border-t border-zinc-200 dark:border-zinc-900">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingQuote(selectedQuoteDetails);
+                  setEditQuoteNotes(selectedQuoteDetails.notes || '');
+                  const days = Math.round((new Date(selectedQuoteDetails.valid_until).getTime() - new Date(selectedQuoteDetails.created_at).getTime()) / (1000 * 60 * 60 * 24));
+                  setEditQuoteValidityDays(days > 0 ? days : 15);
+                }}
+                className="flex-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-400 hover:text-indigo-300 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer"
+              >
+                <Edit className="w-4 h-4" /> {t('quoteNotesLabel')} / Validez
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleConvertQuoteToOrder(selectedQuoteDetails);
+                  setSelectedQuoteDetails(null);
+                }}
+                className="flex-1 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition active:scale-95 glow-neutral"
+              >
+                <ShoppingCart className="w-4 h-4" /> {t('convertQuoteToOrder')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Edit Quote Notes & Validity */}
+      {editingQuote && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-6 bg-black/60 backdrop-blur-sm animate-fade-in">
+          <div className="w-full max-w-md glass-panel rounded-3xl p-6 shadow-2xl border border-zinc-200 dark:border-zinc-800 animate-in fade-in zoom-in-95 duration-150 text-left">
+            <div className="flex justify-between items-center pb-4 border-b border-zinc-200 dark:border-zinc-900">
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <Edit className="w-5 h-5 text-zinc-700 dark:text-zinc-400" />
+                Editar Cotización
+              </h2>
+              <button 
+                onClick={() => setEditingQuote(null)}
+                className="p-1.5 hover:bg-zinc-900 rounded-lg text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 hover:text-white transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleEditQuoteSubmit} className="flex flex-col gap-4 mt-4">
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('quoteNotesLabel')}</label>
+                <textarea
+                  value={editQuoteNotes}
+                  onChange={(e) => setEditQuoteNotes(e.target.value)}
+                  className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none h-20 resize-none"
+                  placeholder="Escriba notas adicionales..."
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('validityDaysLabel')}</label>
+                <select
+                  value={editQuoteValidityDays}
+                  onChange={(e) => setEditQuoteValidityDays(parseInt(e.target.value))}
+                  className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-700 dark:text-zinc-300 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer"
+                >
+                  <option value={7}>7 {t('days') || 'días'}</option>
+                  <option value={15}>15 {t('days') || 'días'}</option>
+                  <option value={30}>30 {t('days') || 'días'}</option>
+                </select>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full mt-2 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer"
+              >
+                <Check className="w-4 h-4" /> {t('saveConfigurationButton') || 'Guardar'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
