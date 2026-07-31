@@ -293,7 +293,7 @@ export default function DesktopLogin() {
         {/* Brand Header */}
         <div className="text-center flex flex-col items-center gap-2">
           <div className="w-16 h-16 rounded-2xl bg-zinc-950 dark:bg-white flex items-center justify-center shadow-sm border border-zinc-200 dark:border-zinc-800 text-white dark:text-zinc-950">
-            <Sparkles className="w-9 h-9" />
+            <img src="/logo.svg" className="w-10 h-10 object-contain" alt="Logo" />
           </div>
           <h1 className="text-3xl font-extrabold tracking-tight text-zinc-900 dark:text-white mt-4 font-sans">
             Hondukash <span className="text-emerald-500 dark:text-emerald-400 font-medium">POS</span>

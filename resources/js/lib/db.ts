@@ -14,6 +14,12 @@ export interface LocalProduct {
   is_active: number;
   quantity?: number;
   updated_at: string;
+  attributes?: {
+    tags?: string | string[];
+    [key: string]: any;
+  } | null;
+  category?: { id: string; name: string } | null;
+  stores?: Array<{ id: string; price: number | null }>;
 }
 
 export interface LocalClient {
@@ -24,6 +30,8 @@ export interface LocalClient {
   identification_number: string | null;
   price_list_id: string | null;
   updated_at: string;
+  type?: string | null;
+  tags?: string[];
 }
 
 export interface LocalCategory {
@@ -37,6 +45,28 @@ export interface LocalTaxRate {
   name: string;
   tax_rate?: number;
   rate?: number;
+  updated_at: string;
+  calculation_type?: 'percentage' | 'fixed_amount';
+  compound?: number | boolean;
+  rules?: {
+    exemptions?: Array<{
+      type: 'customer_type' | 'product_category' | 'amount_threshold' | 'location';
+      value: string;
+    }>;
+  } | null;
+}
+
+export interface LocalPricingRule {
+  id: string;
+  name: string;
+  rule_type: 'discount_percent' | 'discount_fixed' | 'special_price';
+  value: number;
+  conditions: any;
+  priority: number;
+  is_stackable: number | boolean;
+  valid_from: string | null;
+  valid_to: string | null;
+  is_active: number | boolean;
   updated_at: string;
 }
 
@@ -111,6 +141,7 @@ class HondukashLocalDB extends Dexie {
   quotes!: Table<LocalQuote>;
   priceLists!: Table<LocalPriceList>;
   priceListProducts!: Table<LocalPriceListProduct>;
+  pricingRules!: Table<LocalPricingRule>;
 
   constructor() {
     super('HondukashLocalDB');
@@ -141,6 +172,18 @@ class HondukashLocalDB extends Dexie {
       quotes: 'id, client_id',
       priceLists: 'id, is_default, is_active',
       priceListProducts: 'id, price_list_id, product_id, store_id',
+    });
+    this.version(4).stores({
+      products: 'id, name, sku, barcode',
+      clients: 'id, name, phone, price_list_id',
+      'tax-rates': 'id, name',
+      categories: 'id, name',
+      pendingInvoices: 'id, client_id, is_synced',
+      syncState: 'key',
+      quotes: 'id, client_id',
+      priceLists: 'id, is_default, is_active',
+      priceListProducts: 'id, price_list_id, product_id, store_id',
+      pricingRules: 'id, name, rule_type, is_active',
     });
   }
 }
