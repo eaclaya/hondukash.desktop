@@ -27,4 +27,42 @@ api.interceptors.request.use(
   }
 );
 
+// Large-catalog tenants can page through hundreds of sync requests in one
+// pull (see useSync.ts) — the backend's api rate limiter (60/min in
+// production, unlimited in local/testing) will start rejecting requests with
+// 429 well before a sync like that finishes. Without a retry here, one 429
+// used to abort the entire pullAllData() run, silently leaving whichever
+// entity hadn't synced yet (tax rates, price lists, ...) stale or empty.
+const MAX_RETRIES = 5;
+
+function delay(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+api.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const { config, response } = error;
+    if (!config || response?.status !== 429) {
+      return Promise.reject(error);
+    }
+
+    const retryCount = (config.__retryCount ?? 0) + 1;
+    if (retryCount > MAX_RETRIES) {
+      return Promise.reject(error);
+    }
+    config.__retryCount = retryCount;
+
+    const retryAfterHeader = response.headers?.['retry-after'];
+    const retryAfterSeconds = retryAfterHeader ? parseInt(retryAfterHeader, 10) : NaN;
+    const waitMs = Number.isFinite(retryAfterSeconds)
+      ? retryAfterSeconds * 1000
+      : Math.min(1000 * 2 ** (retryCount - 1), 15000);
+
+    await delay(waitMs);
+
+    return api(config);
+  }
+);
+
 export default api;

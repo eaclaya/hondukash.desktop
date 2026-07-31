@@ -2,11 +2,20 @@ import { useState } from 'react';
 import api from '../lib/axios';
 import { db } from '../lib/db';
 
+// Module-level, not component state: POS.tsx's auto-sync interval never
+// checked the hook's `syncing` state before firing again, and a full sync
+// for a large catalog can easily take longer than that interval — two
+// overlapping pullAllData() runs would both restart from page 1 and race to
+// write the same Dexie tables, non-deterministically starving whichever
+// entity lost the race. This guard is shared across every useSync() caller
+// in the app, so no caller can accidentally start a second run.
+let syncInFlight = false;
+
 export function useSync() {
   const [syncing, setSyncing] = useState(false);
 
   const syncEntity = async (
-    entityName: 'products' | 'clients' | 'tax-rates' | 'categories' | 'invoices' | 'product-stores' | 'price-lists' | 'price-list-products',
+    entityName: 'products' | 'clients' | 'tax-rates' | 'categories' | 'invoices' | 'product-stores' | 'price-lists' | 'price-list-products' | 'pricing-rules',
     storeId: string,
     sinceTimestamp?: number
   ) => {
@@ -17,7 +26,10 @@ export function useSync() {
     while (hasMore) {
       const params: Record<string, any> = {
         store_id: storeId,
-        limit: 500,
+        // The backend controller reads `page_size`, not `limit` — this was
+        // previously silently ignored (backend fell back to its own default,
+        // which happens to also be 500, which is why this went unnoticed).
+        page_size: 500,
       };
 
       if (sinceTimestamp) params.last_pulled_at = sinceTimestamp;
@@ -31,6 +43,7 @@ export function useSync() {
                      entityName === 'product-stores' ? 'product_stores' : 
                      entityName === 'price-lists' ? 'price_lists' : 
                      entityName === 'price-list-products' ? 'price_list_products' : 
+                     entityName === 'pricing-rules' ? 'pricing_rules' :
                      entityName;
       const entityChanges = changes[apiKey] || { created: [], updated: [], deleted: [] };
       console.log(`[Sync Debug] Pulled entity: ${entityName}. API key: ${apiKey}. Created count: ${entityChanges.created?.length || 0}. Updated: ${entityChanges.updated?.length || 0}`);
@@ -40,6 +53,7 @@ export function useSync() {
                     entityName === 'product-stores' ? db.products : 
                     entityName === 'price-lists' ? db.priceLists : 
                     entityName === 'price-list-products' ? db.priceListProducts : 
+                    entityName === 'pricing-rules' ? db.pricingRules :
                     entityName === 'tax-rates' ? (db as any)['tax-rates'] : 
                     (db as any)[entityName];
 
@@ -49,7 +63,22 @@ export function useSync() {
           for (const ps of upserts) {
             const exists = await db.products.get(ps.product_id);
             if (exists) {
-              await db.products.update(ps.product_id, { quantity: ps.quantity });
+              const currentStores = exists.stores || [];
+              const targetStoreId = ps.store_id;
+              if (targetStoreId) {
+                const index = currentStores.findIndex(s => s.id === targetStoreId);
+                const storePrice = (ps.price !== undefined && ps.price !== null) ? Number(ps.price) : null;
+                
+                if (index > -1) {
+                  currentStores[index] = { id: targetStoreId, price: storePrice };
+                } else {
+                  currentStores.push({ id: targetStoreId, price: storePrice });
+                }
+              }
+              await db.products.update(ps.product_id, { 
+                quantity: ps.quantity,
+                stores: currentStores
+              });
             }
           }
         } else {
@@ -90,6 +119,11 @@ export function useSync() {
   };
 
   const pullAllData = async (storeId: string) => {
+    if (syncInFlight) {
+      console.warn('[Sync] pullAllData already running, skipping overlapping call.');
+      return { success: false, error: 'Sync already in progress' };
+    }
+    syncInFlight = true;
     setSyncing(true);
     await db.syncState.put({ key: 'last_sync_status', value: 'syncing' });
     await db.syncState.delete('last_sync_error');
@@ -110,7 +144,7 @@ export function useSync() {
       const lastSyncRecord = await db.syncState.get('last_sync_timestamp');
       const lastSyncTimestamp = lastSyncRecord?.value;
 
-      const entities: Array<'products' | 'clients' | 'tax-rates' | 'categories' | 'invoices' | 'product-stores' | 'price-lists' | 'price-list-products'> = [
+      const entities: Array<'products' | 'clients' | 'tax-rates' | 'categories' | 'invoices' | 'product-stores' | 'price-lists' | 'price-list-products' | 'pricing-rules'> = [
         'products',
         'clients',
         'tax-rates',
@@ -119,9 +153,11 @@ export function useSync() {
         'product-stores',
         'price-lists',
         'price-list-products',
+        'pricing-rules',
       ];
 
       let newestTimestamp = lastSyncTimestamp || 0;
+      const failedEntities: string[] = [];
       for (const entity of entities) {
         let entitySince = lastSyncTimestamp;
         if (entity === 'product-stores') {
@@ -134,18 +170,41 @@ export function useSync() {
           if (!hasSyncedPriceLists) {
             entitySince = undefined;
           }
+        } else if (entity === 'pricing-rules') {
+          const hasSyncedPricingRules = await db.syncState.get('last_sync_pricing_rules');
+          if (!hasSyncedPricingRules) {
+            entitySince = undefined;
+          }
         }
 
-        const entityTimestamp = await syncEntity(entity, storeId, entitySince);
-        
+        // A failure on one entity (rate limit, network blip, a huge catalog
+        // timing out mid-page) must not prevent the remaining entities from
+        // being attempted — previously any error here re-threw and aborted
+        // the whole run, so e.g. a failure during `products` (entity #1)
+        // silently starved `tax-rates` (#3) and `price-lists` (#7-8) even
+        // though nothing was actually wrong with those entities.
+        let entityTimestamp = 0;
+        let entitySucceeded = false;
+        try {
+          entityTimestamp = await syncEntity(entity, storeId, entitySince);
+          entitySucceeded = true;
+        } catch (err) {
+          console.warn(`Failed to sync entity: ${entity}. Continuing with remaining entities...`, err);
+          failedEntities.push(entity);
+        }
+
         // We only want to advance the global sync timestamp for our core entities,
         // so that product-stores and price-lists sync work independently and reliably.
-        if (entity !== 'product-stores' && entity !== 'price-lists' && entity !== 'price-list-products') {
-          newestTimestamp = Math.max(newestTimestamp, entityTimestamp);
-        } else if (entity === 'product-stores') {
-          await db.syncState.put({ key: 'last_sync_product_stores', value: 'true' });
-        } else if (entity === 'price-lists' || entity === 'price-list-products') {
-          await db.syncState.put({ key: 'last_sync_price_lists', value: 'true' });
+        if (entitySucceeded) {
+          if (entity !== 'product-stores' && entity !== 'price-lists' && entity !== 'price-list-products' && entity !== 'pricing-rules') {
+            newestTimestamp = Math.max(newestTimestamp, entityTimestamp);
+          } else if (entity === 'product-stores') {
+            await db.syncState.put({ key: 'last_sync_product_stores', value: 'true' });
+          } else if (entity === 'price-lists' || entity === 'price-list-products') {
+            await db.syncState.put({ key: 'last_sync_price_lists', value: 'true' });
+          } else if (entity === 'pricing-rules') {
+            await db.syncState.put({ key: 'last_sync_pricing_rules', value: 'true' });
+          }
         }
 
         // Delay between entities to prevent hitting rate limiters
@@ -153,6 +212,11 @@ export function useSync() {
       }
 
       await db.syncState.put({ key: 'last_sync_timestamp', value: newestTimestamp });
+      if (failedEntities.length > 0) {
+        await db.syncState.put({ key: 'last_sync_status', value: 'partial' });
+        await db.syncState.put({ key: 'last_sync_error', value: `Failed to sync: ${failedEntities.join(', ')}` });
+        return { success: false, error: `Failed to sync: ${failedEntities.join(', ')}`, partial: true };
+      }
       await db.syncState.put({ key: 'last_sync_status', value: 'success' });
       return { success: true };
     } catch (e: any) {
@@ -162,6 +226,7 @@ export function useSync() {
       await db.syncState.put({ key: 'last_sync_error', value: errMsg });
       return { success: false, error: errMsg };
     } finally {
+      syncInFlight = false;
       setSyncing(false);
     }
   };

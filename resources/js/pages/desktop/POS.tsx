@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { 
@@ -6,12 +6,13 @@ import {
   Receipt, CreditCard, Wallet, DollarSign, Check, X, 
   Store, BookOpen, Database, LogOut, Wifi, WifiOff, Sparkles, CheckCircle2, Globe,
   ShoppingBag, Package, Users, History, FileText, ArrowRight, Eye, ShieldCheck, Percent,
-  User, ShoppingCart, Edit, Sun, Moon
+  User, ShoppingCart, Edit, Sun, Moon, ChevronDown
 } from 'lucide-react';
 import { db, type LocalProduct, type LocalClient, type PendingInvoice, type LocalQuote } from '../../lib/db';
 import { useSync } from '../../hooks/useSync';
 import { t, getLanguage, setLanguage } from '../../lib/i18n';
 import { getTheme, setTheme, type Theme } from '../../lib/theme';
+import { OfflinePricingCalculator } from '../../lib/pricing_calculator';
 
 const InvoiceItemRow = ({ item, t }: { item: any, t: any }) => {
   const [name, setName] = useState(item.product_id);
@@ -76,9 +77,15 @@ export default function DesktopPOS() {
   const [checkoutSearchInput, setCheckoutSearchInput] = useState('');
   const [checkoutSearch, setCheckoutSearch] = useState('');
   const [checkoutCategory, setCheckoutCategory] = useState('');
-  const [cart, setCart] = useState<Array<{ product: LocalProduct, quantity: number }>>([]);
+  // discountValue's unit (percentage vs fixed amount) is a tenant-wide
+  // setting (invoicesSettings.discount_type below), matching the web app —
+  // the user picks the value, not the unit, per line.
+  const [cart, setCart] = useState<Array<{ product: LocalProduct, quantity: number, discountValue?: number }>>([]);
   const [selectedClientId, setSelectedClientId] = useState('c-1');
-  const [discountPercentage, setDiscountPercentage] = useState(0);
+  const [billingSearchQuery, setBillingSearchQuery] = useState('');
+  const [isBillingDropdownOpen, setIsBillingDropdownOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const billingInputRef = useRef<HTMLInputElement>(null);
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'MOBILE'>('CASH');
 
   // App Configurations & Price Lists
@@ -86,6 +93,7 @@ export default function DesktopPOS() {
   const [selectedPriceListId, setSelectedPriceListId] = useState<string>('');
   const priceLists = useLiveQuery(() => db.priceLists.toArray()) || [];
   const priceListProducts = useLiveQuery(() => db.priceListProducts.toArray()) || [];
+  const pricingRules = useLiveQuery(() => db.pricingRules.toArray()) || [];
 
   // Products View States
   const [prodSearchInput, setProdSearchInput] = useState('');
@@ -118,6 +126,30 @@ export default function DesktopPOS() {
     }, 220);
     return () => clearTimeout(handler);
   }, [clientSearchInput]);  
+
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        setIsBillingDropdownOpen(false);
+      }
+    }
+    if (isBillingDropdownOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [isBillingDropdownOpen]);
+
+  useEffect(() => {
+    if (isBillingDropdownOpen && billingInputRef.current) {
+      const timer = setTimeout(() => {
+        billingInputRef.current?.focus();
+      }, 50);
+      return () => clearTimeout(timer);
+    }
+  }, [isBillingDropdownOpen]);
+
   // Modals & Panels
   const [showNewClientModal, setShowNewClientModal] = useState(false);
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
@@ -162,6 +194,32 @@ export default function DesktopPOS() {
   const categories = useLiveQuery(() => db.categories.toArray()) || [];
   const taxRates = useLiveQuery(() => db['tax-rates'].toArray()) || [];
   const clients = useLiveQuery(() => db.clients.toArray()) || [];
+  const filteredBillingClients = useLiveQuery(async () => {
+    const selectedClient = selectedClientId ? await db.clients.get(selectedClientId) : null;
+    let list: LocalClient[] = [];
+    if (!billingSearchQuery) {
+      list = await db.clients.limit(50).toArray();
+    } else {
+      const searchLower = billingSearchQuery.toLowerCase();
+      const allClients = await db.clients.toArray();
+      const filtered: LocalClient[] = [];
+      for (const c of allClients) {
+        const match = c.name.toLowerCase().includes(searchLower) ||
+          (c.email && c.email.toLowerCase().includes(searchLower)) ||
+          (c.phone && c.phone.includes(billingSearchQuery)) ||
+          (c.identification_number && c.identification_number.includes(billingSearchQuery));
+        if (match) {
+          filtered.push(c);
+          if (filtered.length >= 50) break;
+        }
+      }
+      list = filtered;
+    }
+    if (selectedClient && !list.some(c => c.id === selectedClient.id)) {
+      list.unshift(selectedClient);
+    }
+    return list;
+  }, [billingSearchQuery, selectedClientId]) || [];
   const quotesList = useLiveQuery(async () => {
     const qs = await db.quotes.toArray();
     return qs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
@@ -389,26 +447,145 @@ export default function DesktopPOS() {
   }, [selectedClientId]);
 
   // Pricing Helpers
-  const getProductDisplayPrice = (product: LocalProduct) => {
-    let price = product.base_price;
-    if (selectedPriceListId) {
-      const override = priceListProducts.find(
-        plp => plp.price_list_id === selectedPriceListId && plp.product_id === product.id
-      );
-      if (override) {
-        price = override.price;
-      } else {
-        const pl = priceLists.find(p => p.id === selectedPriceListId);
-        if (pl && pl.default_discount > 0) {
-          if (pl.discount_type === 'percentage') {
-            price = price * (1 - pl.default_discount / 100);
-          } else {
-            price = Math.max(price - pl.default_discount, 0);
-          }
-        }
-      }
-    }
+  const getPricingCalculatorForProducts = (productsList: LocalProduct[]) => {
+    const productsMap = new Map();
+    const categoriesMap = new Map(categories.map(c => [c.id, c]));
+    productsList.forEach(p => {
+      const cat = p.category_id ? categoriesMap.get(p.category_id) : null;
+      productsMap.set(p.id, {
+        id: p.id,
+        sku: p.sku || '',
+        name: p.name,
+        base_price: p.base_price,
+        base_cost: p.base_cost || 0,
+        tax_rate_id: p.tax_rate_id,
+        category: cat ? { id: cat.id, name: cat.name } : null,
+        attributes: p.attributes || {},
+        stores: p.stores || [],
+      });
+    });
 
+    const clientsMap = new Map();
+    clients.forEach(c => {
+      clientsMap.set(c.id, {
+        id: c.id,
+        name: c.name,
+        type: c.type || null,
+        tags: c.tags || [],
+        price_list_id: c.price_list_id,
+      });
+    });
+
+    const priceListsMap = new Map();
+    priceLists.forEach(pl => {
+      const overrides = priceListProducts
+        .filter(plp => plp.price_list_id === pl.id)
+        .map(plp => ({
+          product_id: plp.product_id,
+          store_id: plp.store_id || null,
+          price: plp.price,
+        }));
+      priceListsMap.set(pl.id, {
+        id: pl.id,
+        name: pl.name,
+        is_active: pl.is_active === 1 || pl.is_active === true,
+        is_default: pl.is_default === 1 || pl.is_default === true,
+        overrides: overrides,
+      });
+    });
+
+    const taxRatesMap = new Map();
+    taxRates.forEach(tr => {
+      taxRatesMap.set(tr.id, {
+        id: tr.id,
+        name: tr.name,
+        calculation_type: tr.calculation_type || 'percentage',
+        tax_rate: tr.tax_rate ?? tr.rate ?? 0,
+        compound: tr.compound === 1 || tr.compound === true,
+        is_default: tr.is_default === 1 || tr.is_default === true,
+        rules: tr.rules || null,
+      });
+    });
+
+    const invoicesSettings = appConfig?.module_settings?.invoices || appConfig?.invoices || {};
+    const canDeepDiscount = currentUser?.permissions?.includes('invoices:apply_deep_discount') ||
+                            currentUser?.can_deep_discount === true ||
+                            currentUser?.role?.toLowerCase()?.includes('admin');
+                            
+    const settings = {
+      tax_inclusive_pricing: appConfig?.accounting?.tax_inclusive_pricing ?? false,
+      discount_enabled: invoicesSettings.discount_enabled ?? true,
+      discount_applies_to: invoicesSettings.discount_applies_to ?? 'listing_price',
+      current_store_id: activeStore?.id || null,
+      can_deep_discount: canDeepDiscount,
+    };
+
+    const mappedRules = pricingRules.map(r => ({
+      id: r.id,
+      name: r.name,
+      rule_type: r.rule_type,
+      value: r.value,
+      conditions: r.conditions || null,
+      priority: r.priority || 0,
+      is_stackable: r.is_stackable === 1 || r.is_stackable === true,
+      valid_from: r.valid_from || null,
+      valid_to: r.valid_to || null,
+      is_active: r.is_active === 1 || r.is_active === true,
+    }));
+
+    return new OfflinePricingCalculator(
+      productsMap,
+      clientsMap,
+      priceListsMap,
+      mappedRules as any,
+      taxRatesMap,
+      settings
+    );
+  };
+
+  const getProductDisplayPrice = (product: LocalProduct) => {
+    const calc = getPricingCalculatorForProducts([product]);
+    const client = clients.find(c => c.id === selectedClientId) || null;
+    const invoicePriceList = selectedPriceListId ? (priceLists.find(pl => pl.id === selectedPriceListId) || null) : null;
+    
+    const cat = product.category_id ? categories.find(c => c.id === product.category_id) : null;
+    const cachedProd = {
+      id: product.id,
+      sku: product.sku || '',
+      name: product.name,
+      base_price: product.base_price,
+      base_cost: product.base_cost || 0,
+      tax_rate_id: product.tax_rate_id,
+      category: cat ? { id: cat.id, name: cat.name } : null,
+      attributes: product.attributes || {},
+      stores: product.stores || [],
+    };
+    
+    const cachedClient = client ? {
+      id: client.id,
+      name: client.name,
+      type: client.type || null,
+      tags: client.tags || [],
+      price_list_id: client.price_list_id,
+    } : null;
+
+    const cachedInvoicePriceList = invoicePriceList ? {
+      id: invoicePriceList.id,
+      name: invoicePriceList.name,
+      is_active: invoicePriceList.is_active === 1 || invoicePriceList.is_active === true,
+      is_default: invoicePriceList.is_default === 1 || invoicePriceList.is_default === true,
+      overrides: priceListProducts
+        .filter(plp => plp.price_list_id === invoicePriceList.id)
+        .map(plp => ({
+          product_id: plp.product_id,
+          store_id: plp.store_id || null,
+          price: plp.price,
+        })),
+    } : null;
+
+    const resolved = calc.resolveProductPrice(cachedProd, cachedClient, cachedInvoicePriceList, false);
+    
+    let price = resolved.unit_price;
     const isTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
     if (isTaxInclusive) {
       const rate = getTaxRate(product.tax_rate_id);
@@ -436,20 +613,35 @@ export default function DesktopPOS() {
     listPrices.push({ id: 'base', name: t('basePriceLabel') || 'Precio Venta', price: defaultPrice, basePrice: product.base_price });
 
     priceLists.forEach(pl => {
-      let price = product.base_price;
-      const override = priceListProducts.find(
-        plp => plp.price_list_id === pl.id && plp.product_id === product.id
-      );
-      if (override) {
-        price = override.price;
-      } else if (pl.default_discount > 0) {
-        if (pl.discount_type === 'percentage') {
-          price = price * (1 - pl.default_discount / 100);
-        } else {
-          price = Math.max(price - pl.default_discount, 0);
-        }
-      }
+      const calc = getPricingCalculatorForProducts([product]);
+      const cat = product.category_id ? categories.find(c => c.id === product.category_id) : null;
+      const cachedProd = {
+        id: product.id,
+        sku: product.sku || '',
+        name: product.name,
+        base_price: product.base_price,
+        base_cost: product.base_cost || 0,
+        tax_rate_id: product.tax_rate_id,
+        category: cat ? { id: cat.id, name: cat.name } : null,
+        attributes: product.attributes || {},
+        stores: product.stores || [],
+      };
+      const cachedPL = {
+        id: pl.id,
+        name: pl.name,
+        is_active: pl.is_active === 1 || pl.is_active === true,
+        is_default: pl.is_default === 1 || pl.is_default === true,
+        overrides: priceListProducts
+          .filter(plp => plp.price_list_id === pl.id)
+          .map(plp => ({
+            product_id: plp.product_id,
+            store_id: plp.store_id || null,
+            price: plp.price,
+          })),
+      };
 
+      const resolved = calc.resolveProductPrice(cachedProd, null, cachedPL, true);
+      const price = resolved.unit_price;
       const displayPrice = price * (defaultTaxInclusive ? (1 + defaultRate / 100) : 1);
       listPrices.push({ id: pl.id, name: pl.name, price: displayPrice, basePrice: price });
     });
@@ -481,46 +673,60 @@ export default function DesktopPOS() {
     return client ? client.name : 'Walk-in Customer';
   };
 
+  // Discount configuration is tenant-wide (which unit a line's discount value
+  // means), matching the web app — /api/v1/config already sends all of this,
+  // POS.tsx previously only read 2 of the 6 fields and hardcoded a
+  // percentage-only, unrestricted, no-preset, no-approval-threshold input
+  // regardless of what the tenant actually configured server-side.
+  const invoicesSettings = appConfig?.module_settings?.invoices || appConfig?.invoices || {};
+  const canApplyDeepDiscount = currentUser?.permissions?.includes('invoices:apply_deep_discount') ||
+                          currentUser?.can_deep_discount === true ||
+                          currentUser?.role?.toLowerCase()?.includes('admin');
+  const discountUiEnabled = invoicesSettings.discount_enabled ?? false;
+  const discountType: 'percentage' | 'fixed' = invoicesSettings.discount_type === 'fixed' ? 'fixed' : 'percentage';
+  const discountApprovalThreshold: number | null = invoicesSettings.discount_approval_threshold ?? null;
+  const predefinedDiscountRates: number[] = Array.isArray(invoicesSettings.predefined_discount_rates)
+    ? invoicesSettings.predefined_discount_rates
+    : [5, 10, 15, 20, 25];
+  const allowedDiscountRates = (!discountApprovalThreshold || canApplyDeepDiscount)
+    ? predefinedDiscountRates
+    : predefinedDiscountRates.filter(rate => rate <= discountApprovalThreshold);
+
   const calculateTotals = () => {
-    let subtotal = 0;
-    let taxAmount = 0;
+    if (cart.length === 0) {
+      return {
+        subtotal: 0,
+        discountAmount: 0,
+        taxAmount: 0,
+        total: 0,
+        items: []
+      };
+    }
 
-    cart.forEach(item => {
-      let price = item.product.base_price;
-      if (selectedPriceListId) {
-        const override = priceListProducts.find(
-          plp => plp.price_list_id === selectedPriceListId && plp.product_id === item.product.id
-        );
-        if (override) {
-          price = override.price;
-        } else {
-          const pl = priceLists.find(p => p.id === selectedPriceListId);
-          if (pl && pl.default_discount > 0) {
-            if (pl.discount_type === 'percentage') {
-              price = price * (1 - pl.default_discount / 100);
-            } else {
-              price = Math.max(price - pl.default_discount, 0);
-            }
-          }
-        }
-      }
+    const calc = getPricingCalculatorForProducts(cart.map(item => item.product));
 
-      const itemSubtotal = price * item.quantity;
-      subtotal += itemSubtotal;
-      
-      const rate = getTaxRate(item.product.tax_rate_id);
-      taxAmount += itemSubtotal * (rate / 100);
-    });
+    const payload = {
+      client_id: selectedClientId || null,
+      price_list_id: selectedPriceListId || null,
+      tags: [],
+      items: cart.map((item, idx) => ({
+        index: idx,
+        product_id: item.product.id,
+        sku: item.product.sku,
+        quantity: item.quantity,
+        manual_discount_type: discountUiEnabled && (item.discountValue ?? 0) > 0 ? discountType : 'none',
+        manual_discount_value: item.discountValue ?? 0
+      }))
+    };
 
-    const discountAmount = subtotal * (discountPercentage / 100);
-    const finalSubtotal = subtotal - discountAmount;
-    const total = finalSubtotal + taxAmount;
+    const result = calc.preview(payload);
 
     return {
-      subtotal,
-      discountAmount,
-      taxAmount,
-      total
+      subtotal: result.totals.subtotal,
+      discountAmount: result.totals.discount,
+      taxAmount: result.totals.tax_amount,
+      total: result.totals.total,
+      items: result.items
     };
   };
 
@@ -557,9 +763,25 @@ export default function DesktopPOS() {
     setCart(prev => prev.filter(item => item.product.id !== productId));
   };
 
-  const clearCart = () => {
+  const setLineDiscount = (productId: string, value: number) => {
+    setCart(prev => prev.map(item =>
+      item.product.id === productId ? { ...item, discountValue: value > 0 ? value : undefined } : item
+    ));
+  };
+
+  // Cart-only reset, used after a sale/quote completes — does NOT touch the
+  // selected client. The previous version always reset selectedClientId back
+  // to the walk-in customer here, so every consecutive sale to the same
+  // repeat customer silently re-priced (and re-recorded) against "Walk-in
+  // Customer" unless the cashier remembered to re-pick them every time.
+  const resetCart = () => {
     setCart([]);
-    setDiscountPercentage(0);
+  };
+
+  // Full reset — cart, discounts, AND client — reserved for the explicit
+  // "Clear Cart" button, where resetting the client is actually intended.
+  const clearCart = () => {
+    resetCart();
     setSelectedClientId('c-1');
   };
 
@@ -693,7 +915,10 @@ export default function DesktopPOS() {
     r += '------------------------------------------\n';
     r += `SUBTOTAL:                       ${padRight(totals.subtotal.toFixed(2), 10)}\n`;
     if (totals.discountAmount > 0) {
-      r += `DISCOUNT (${discountPercentage}%):              -${padRight(totals.discountAmount.toFixed(2), 10)}\n`;
+      // Discounts are per-line now (and can be a mix of raised by different
+      // values), so there's no single percentage to print — the line items
+      // above already show each one; this is just the aggregate.
+      r += `DISCOUNT:                        -${padRight(totals.discountAmount.toFixed(2), 10)}\n`;
     }
     r += `VAT TAX AMOUNT:                  ${padRight(totals.taxAmount.toFixed(2), 10)}\n`;
     r += '------------------------------------------\n';
@@ -721,32 +946,12 @@ export default function DesktopPOS() {
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
         payment_method: paymentMethod,
-        items: cart.map(item => {
-          let price = item.product.base_price;
-          if (selectedPriceListId) {
-            const override = priceListProducts.find(
-              plp => plp.price_list_id === selectedPriceListId && plp.product_id === item.product.id
-            );
-            if (override) {
-              price = override.price;
-            } else {
-              const pl = priceLists.find(p => p.id === selectedPriceListId);
-              if (pl && pl.default_discount > 0) {
-                if (pl.discount_type === 'percentage') {
-                  price = price * (1 - pl.default_discount / 100);
-                } else {
-                  price = Math.max(price - pl.default_discount, 0);
-                }
-              }
-            }
-          }
-          return {
-            product_id: item.product.id,
-            quantity: item.quantity,
-            price: price,
-            tax_amount: price * item.quantity * (getTaxRate(item.product.tax_rate_id) / 100)
-          };
-        }),
+        items: totals.items.map((tItem: any) => ({
+          product_id: tItem.product_id,
+          quantity: tItem.quantity,
+          price: tItem.unit_price,
+          tax_amount: tItem.tax_amount
+        })),
         created_at: new Date().toISOString(),
         is_synced: 0
       };
@@ -772,7 +977,7 @@ export default function DesktopPOS() {
       }
 
       setShowSuccessModal(true);
-      clearCart();
+      resetCart();
     } catch (err: any) {
       console.error(err);
       setToast({ message: 'Checkout transaction failed: ' + err.message, type: 'error' });
@@ -795,32 +1000,12 @@ export default function DesktopPOS() {
         total: totals.total,
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
-        items: cart.map(item => {
-          let price = item.product.base_price;
-          if (selectedPriceListId) {
-            const override = priceListProducts.find(
-              plp => plp.price_list_id === selectedPriceListId && plp.product_id === item.product.id
-            );
-            if (override) {
-              price = override.price;
-            } else {
-              const pl = priceLists.find(p => p.id === selectedPriceListId);
-              if (pl && pl.default_discount > 0) {
-                if (pl.discount_type === 'percentage') {
-                  price = price * (1 - pl.default_discount / 100);
-                } else {
-                  price = Math.max(price - pl.default_discount, 0);
-                }
-              }
-            }
-          }
-          return {
-            product_id: item.product.id,
-            quantity: item.quantity,
-            price: price,
-            tax_amount: price * item.quantity * (getTaxRate(item.product.tax_rate_id) / 100)
-          };
-        }),
+        items: totals.items.map((tItem: any) => ({
+          product_id: tItem.product_id,
+          quantity: tItem.quantity,
+          price: tItem.unit_price,
+          tax_amount: tItem.tax_amount
+        })),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         valid_until: validUntilDate.toISOString(),
@@ -829,7 +1014,7 @@ export default function DesktopPOS() {
 
       await db.quotes.put(quoteData);
       setToast({ message: t('toastQuoteCreatedSuccess'), type: 'success' });
-      clearCart();
+      resetCart();
       setQuoteNotes('');
     } catch (err: any) {
       console.error(err);
@@ -926,8 +1111,8 @@ export default function DesktopPOS() {
       {/* Top Header Bar */}
       <header className="z-10 flex items-center justify-between px-6 py-4 glass-panel border-b border-zinc-200 dark:border-zinc-900">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-white dark:bg-zinc-950 dark:bg-white flex items-center justify-center border border-zinc-200 dark:border-zinc-800 text-white dark:text-zinc-950 shadow-sm">
-            <Sparkles className="w-5.5 h-5.5" />
+          <div className="w-10 h-10 rounded-xl bg-white dark:bg-zinc-950 flex items-center justify-center border border-zinc-200 dark:border-zinc-800 text-white dark:text-zinc-950 shadow-sm">
+            <img src="/logo.svg" className="w-6 h-6 object-contain" alt="Logo" />
           </div>
           <div>
             <h1 className="text-md font-bold tracking-tight text-zinc-900 dark:text-white flex items-center gap-1.5 leading-none font-sans">
@@ -1152,32 +1337,6 @@ export default function DesktopPOS() {
                   </div>
                 )}
 
-                {/* Category Tabs Scroll */}
-                <div className="px-4 py-2 border-b border-zinc-200 dark:border-zinc-200 dark:border-zinc-800/60 bg-zinc-100/30 dark:bg-zinc-50/50 dark:bg-zinc-950/40 flex items-center gap-2 overflow-x-auto select-none no-scrollbar">
-                  <button
-                    onClick={() => setCheckoutCategory('')}
-                    className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition cursor-pointer ${
-                      checkoutCategory === '' 
-                        ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-sm' 
-                        : 'bg-zinc-50 text-zinc-550 border border-zinc-200 dark:bg-zinc-900 dark:text-zinc-400 dark:border-zinc-800 hover:text-zinc-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {t('allProductsTab')}
-                  </button>
-                  {categories.map((cat) => (
-                    <button
-                      key={cat.id}
-                      onClick={() => setCheckoutCategory(cat.id)}
-                      className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition cursor-pointer ${
-                        checkoutCategory === cat.id 
-                          ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-sm' 
-                          : 'bg-zinc-50 text-zinc-550 border border-zinc-200 dark:bg-zinc-900 dark:text-zinc-400 dark:border-zinc-800 hover:text-zinc-900 dark:hover:text-white'
-                      }`}
-                    >
-                      {cat.name}
-                    </button>
-                  ))}
-                </div>
 
                 {/* Product Grid Panel */}
                 <div className="flex-1 overflow-y-auto p-4 scrollbar">
@@ -1250,19 +1409,97 @@ export default function DesktopPOS() {
                 {/* Billing selection / Customer select panel */}
                 <div className="p-4 bg-zinc-50/30 dark:bg-zinc-950/20 border-b border-zinc-200 dark:border-zinc-900 flex flex-col gap-3">
                   <div className="flex items-center justify-between gap-3">
-                    <div className="flex-1 flex flex-col gap-1">
+                    <div className="flex-1 flex flex-col gap-1 relative" ref={dropdownRef}>
                       <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('billingClientLabel') || 'Cliente de Facturación'}</label>
-                      <select
-                        value={selectedClientId}
-                        onChange={(e) => setSelectedClientId(e.target.value)}
-                        className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg py-2 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
-                      >
-                        {clients.map(c => (
-                          <option key={c.id} value={c.id}>
-                            {c.name} {c.identification_number ? `(${c.identification_number})` : ''}
-                          </option>
-                        ))}
-                      </select>
+                      {(() => {
+                        const currentClient = clients.find(c => c.id === selectedClientId) || { name: 'Walk-in Customer', identification_number: null };
+                        return (
+                          <>
+                            {/* Trigger Button */}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsBillingDropdownOpen(!isBillingDropdownOpen);
+                                setBillingSearchQuery('');
+                              }}
+                              className="w-full flex items-center justify-between bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg py-2 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition text-left"
+                            >
+                              <span className="truncate">
+                                {currentClient.name} {currentClient.identification_number ? `(${currentClient.identification_number})` : ''}
+                              </span>
+                              <ChevronDown className="w-4 h-4 text-zinc-400 flex-shrink-0" />
+                            </button>
+
+                            {/* Dropdown Panel */}
+                            {isBillingDropdownOpen && (
+                              <div className="absolute z-50 left-0 right-0 top-full mt-1 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg shadow-lg overflow-hidden flex flex-col">
+                                {/* Search Input */}
+                                <div className="relative border-b border-zinc-200 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-950/25 flex items-center">
+                                  <Search className="absolute left-3 w-3.5 h-3.5 text-zinc-400 pointer-events-none" />
+                                  <input
+                                    ref={billingInputRef}
+                                    type="text"
+                                    value={billingSearchQuery}
+                                    onChange={(e) => setBillingSearchQuery(e.target.value)}
+                                    placeholder={t('searchClientsPlaceholder') || 'Buscar cliente...'}
+                                    className="w-full bg-transparent py-2 pl-9 pr-8 text-xs text-zinc-800 dark:text-zinc-200 outline-none placeholder-zinc-400"
+                                  />
+                                  {billingSearchQuery && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setBillingSearchQuery('')}
+                                      className="absolute right-3 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 transition"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+
+                                {/* Client List */}
+                                <div className="max-h-60 overflow-y-auto scrollbar">
+                                  {filteredBillingClients.length === 0 ? (
+                                    <div className="py-4 px-3 text-center text-xs text-zinc-550 dark:text-zinc-500">
+                                      {t('noMatchingClients') || 'No se encontraron clientes'}
+                                    </div>
+                                  ) : (
+                                    filteredBillingClients.map((c) => (
+                                      <button
+                                        type="button"
+                                        key={c.id}
+                                        onClick={() => {
+                                          setSelectedClientId(c.id);
+                                          setIsBillingDropdownOpen(false);
+                                        }}
+                                        className={`w-full flex items-center justify-between text-left py-2 px-3 hover:bg-zinc-50 dark:hover:bg-zinc-900/60 cursor-pointer transition border-b border-zinc-100/50 dark:border-zinc-900/30 last:border-b-0 ${
+                                          c.id === selectedClientId ? 'bg-zinc-50/80 dark:bg-zinc-900/40' : ''
+                                        }`}
+                                      >
+                                        <div className="flex-1 min-w-0 pr-2">
+                                          <div className="font-bold text-xs text-zinc-800 dark:text-zinc-200 truncate">
+                                            {c.name}
+                                          </div>
+                                          <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[9px] text-zinc-550 dark:text-zinc-500 font-semibold mt-0.5 font-sans">
+                                            {c.identification_number && (
+                                              <span className="bg-zinc-100 dark:bg-zinc-900/80 px-1 rounded text-zinc-650 dark:text-zinc-400">
+                                                RTN: {c.identification_number}
+                                              </span>
+                                            )}
+                                            {c.phone && <span>📞 {c.phone}</span>}
+                                            {c.email && <span className="truncate">✉️ {c.email}</span>}
+                                          </div>
+                                        </div>
+                                        {c.id === selectedClientId && (
+                                          <Check className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0" />
+                                        )}
+                                      </button>
+                                    ))
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                     <button
                       onClick={() => setShowNewClientModal(true)}
@@ -1306,15 +1543,27 @@ export default function DesktopPOS() {
                     </div>
                   ) : (
                     cart.map((item) => (
-                      <div 
+                      <div
                         key={item.product.id}
-                        className="flex items-center justify-between p-3.5 rounded-xl bg-white dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-350 dark:hover:border-zinc-700 transition shadow-sm dark:shadow-none"
+                        className="flex flex-col gap-2 p-3.5 rounded-xl bg-white dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-350 dark:hover:border-zinc-700 transition shadow-sm dark:shadow-none"
                       >
+                      <div className="flex items-center justify-between">
                         <div className="flex-1 min-w-0 pr-3 flex flex-col gap-0.5">
                           <span className="font-bold text-zinc-800 dark:text-zinc-200 text-xs line-clamp-1">{item.product.name}</span>
                           <span className="text-[10px] text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 font-semibold font-sans">
                             {getProductDisplayPrice(item.product).toFixed(2)} / unit
                           </span>
+                          {(() => {
+                            const computedItem = totals.items?.find((ti: any) => ti.product_id === item.product.id);
+                            if (computedItem?.below_cost) {
+                              return (
+                                <span className="text-[9px] font-bold text-red-500 bg-red-50 dark:bg-red-950/20 dark:text-red-400 px-1.5 py-0.5 rounded border border-red-200 dark:border-red-900/50 self-start mt-0.5">
+                                  ⚠️ {t('belowCostWarning')}
+                                </span>
+                              );
+                            }
+                            return null;
+                          })()}
                         </div>
 
                         {/* Quantity controls */}
@@ -1349,24 +1598,57 @@ export default function DesktopPOS() {
                           </button>
                         </div>
                       </div>
+
+                      {discountUiEnabled && (
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
+                            {t('discountLabel')}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {discountType === 'percentage' ? (
+                              <select
+                                value={item.discountValue || 0}
+                                onChange={(e) => setLineDiscount(item.product.id, Number(e.target.value))}
+                                className="px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
+                              >
+                                <option value={0}>{t('discountNone')}</option>
+                                {allowedDiscountRates.map(rate => (
+                                  <option key={rate} value={rate}>{rate}%</option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={item.discountValue || ''}
+                                onChange={(e) => setLineDiscount(item.product.id, Math.max(0, parseFloat(e.target.value) || 0))}
+                                placeholder="0.00"
+                                className="w-20 px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-right text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
+                              />
+                            )}
+                            {(() => {
+                              const computedItem = totals.items?.find((ti: any) => ti.product_id === item.product.id);
+                              if (computedItem?.discount_amount > 0) {
+                                return (
+                                  <span className="text-[10px] font-bold text-red-500 dark:text-red-400 w-14 text-right">
+                                    -{computedItem.discount_amount.toFixed(2)}
+                                  </span>
+                                );
+                              }
+                              return null;
+                            })()}
+                          </div>
+                        </div>
+                      )}
+                      </div>
                     ))
                   )}
                 </div>
 
                 {/* Calculations Block */}
                 <div className="p-4 border-t border-zinc-200 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-950/80 flex flex-col gap-4">
-                  <div className="flex justify-between items-center gap-3">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">{t('discountLabel')}</span>
-                      <input
-                        type="number"
-                        min="0"
-                        max="100"
-                        value={discountPercentage || ''}
-                        onChange={(e) => setDiscountPercentage(Math.min(100, Math.max(0, parseInt(e.target.value) || 0)))}
-                        className="w-16 px-2 py-1 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-xs font-bold text-center text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
-                      />
-                    </div>
+                  <div className="flex justify-end items-center gap-3">
                     <button
                       onClick={clearCart}
                       disabled={cart.length === 0}
@@ -1384,7 +1666,7 @@ export default function DesktopPOS() {
                     </div>
                     {totals.discountAmount > 0 && (
                       <div className="flex justify-between text-red-500 dark:text-red-400 font-medium">
-                        <span>{t('discountLabel')} ({discountPercentage}%)</span>
+                        <span>{t('discountLabel')}</span>
                         <span>-{totals.discountAmount.toFixed(2)}</span>
                       </div>
                     )}
