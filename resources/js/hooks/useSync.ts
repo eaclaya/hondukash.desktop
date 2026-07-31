@@ -11,6 +11,18 @@ import { db } from '../lib/db';
 // in the app, so no caller can accidentally start a second run.
 let syncInFlight = false;
 
+// Same class of bug as syncInFlight above, for the opposite direction.
+// pushLocalInvoices() is called from three places (a 15s-after-mount timer,
+// a 3-minute interval, and directly after a completed checkout) with no
+// guard between them, and it only marks a local invoice is_synced:1 *after*
+// its POST completes — so two overlapping calls (e.g. two page reloads in
+// quick succession each starting their own fresh 15s timer) can both read
+// the same still-unsynced invoice and both POST it, creating two real
+// server-side invoices — and, if the invoice type deducts stock, real
+// double stock deduction — for what was a single local sale. Confirmed
+// live during a regression test.
+let pushInFlight = false;
+
 export function useSync() {
   const [syncing, setSyncing] = useState(false);
 
@@ -232,6 +244,19 @@ export function useSync() {
   };
 
   const pushLocalInvoices = async () => {
+    if (pushInFlight) {
+      console.warn('[Sync] pushLocalInvoices already running, skipping overlapping call.');
+      return { success: false, error: 'Push already in progress', count: 0 };
+    }
+    pushInFlight = true;
+    try {
+      return await pushLocalInvoicesInternal();
+    } finally {
+      pushInFlight = false;
+    }
+  };
+
+  const pushLocalInvoicesInternal = async () => {
     const unsynced = await db.pendingInvoices.where('is_synced').equals(0).toArray();
     if (unsynced.length === 0) return { success: true, count: 0 };
 
