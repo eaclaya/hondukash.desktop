@@ -103,6 +103,7 @@ export default function DesktopLogin() {
         email,
         password,
         device_name: deviceName,
+        platform: 'desktop',
       });
 
       const { token, user, store, stores, tenant } = response.data;
@@ -140,6 +141,7 @@ export default function DesktopLogin() {
       const response = await api.post('/api/v1/auth/qr-login', {
         token: qrToken,
         device_name: deviceName,
+        platform: 'desktop',
       });
 
       const { token, user, store, stores, tenant } = response.data;
