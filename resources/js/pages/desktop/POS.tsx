@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { 
   Search, Plus, Minus, Trash2, Settings, RefreshCw, UserPlus, 
-  Receipt, CreditCard, Wallet, DollarSign, Check, X, 
+  Receipt, CreditCard, DollarSign, Check, X,
   Store, BookOpen, Database, LogOut, Wifi, WifiOff, Sparkles, CheckCircle2, Globe,
   ShoppingBag, Package, Users, History, FileText, ArrowRight, Eye, ShieldCheck, Percent,
   User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft
@@ -94,7 +94,7 @@ export default function DesktopPOS() {
   const [isBillingDropdownOpen, setIsBillingDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const billingInputRef = useRef<HTMLInputElement>(null);
-  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'MOBILE'>('CASH');
+  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD'>('CASH');
 
   // App Configurations & Price Lists
   const [appConfig, setAppConfig] = useState<any>(null);
@@ -826,8 +826,8 @@ export default function DesktopPOS() {
       quantity: item.quantity,
     })));
     setSelectedClientId(invoice.client_id);
-    setPaymentMethod(['CASH', 'CARD', 'MOBILE'].includes(invoice.payment_method)
-      ? invoice.payment_method as 'CASH' | 'CARD' | 'MOBILE'
+    setPaymentMethod(['CASH', 'CARD'].includes(invoice.payment_method)
+      ? invoice.payment_method as 'CASH' | 'CARD'
       : 'CASH');
     setEditingInvoiceId(invoice.id);
     setSelectedInvoiceDetails(null);
@@ -1824,7 +1824,7 @@ export default function DesktopPOS() {
                   {/* Payment Mode Selector */}
                   <div className="flex flex-col gap-1.5">
                     <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('paymentChannelLabel')}</label>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 gap-2">
                       <button
                         onClick={() => setPaymentMethod('CASH')}
                         className={`py-2 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 border transition cursor-pointer ${
@@ -1846,17 +1846,6 @@ export default function DesktopPOS() {
                       >
                         <CreditCard className="w-3.5 h-3.5" />
                         {t('cardLabel')}
-                      </button>
-                      <button
-                        onClick={() => setPaymentMethod('MOBILE')}
-                        className={`py-2 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 border transition cursor-pointer ${
-                          paymentMethod === 'MOBILE'
-                            ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
-                            : 'bg-white border-zinc-200 text-zinc-500 hover:text-zinc-800 dark:bg-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
-                        }`}
-                      >
-                        <Wallet className="w-3.5 h-3.5" />
-                        {t('mobileLabel')}
                       </button>
                     </div>
                   </div>
