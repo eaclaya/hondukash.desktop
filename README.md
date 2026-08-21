@@ -76,6 +76,8 @@ The browser build is written to `dist/`; the desktop frontend build is written t
 
 Pushing a tag matching `v*` runs the **Build desktop installers** GitHub Actions workflow. It builds universal macOS and Windows x64 installers, stores them as GitHub artifacts, creates a draft GitHub release, and uploads the installers to DigitalOcean Spaces.
 
+The workflow can also be started manually. Keep **Upload the generated installers to DigitalOcean Spaces** enabled and enter the version/folder name to publish the results of a manual run.
+
 Configure these GitHub repository secrets under **Settings → Secrets and variables → Actions**:
 
 - `DO_SPACES_ACCESS_KEY_ID`
