@@ -74,7 +74,7 @@ The browser build is written to `dist/`; the desktop frontend build is written t
 
 ## Automated releases to DigitalOcean Spaces
 
-Every push to `main` runs the **Build desktop installers** GitHub Actions workflow. It builds universal macOS and Windows x64 installers, stores them as GitHub artifacts, and uploads them to DigitalOcean Spaces under `release/build-<run number>/` and `release/latest/`.
+Every push to `main` runs the **Build desktop installers** GitHub Actions workflow. It builds universal macOS and Windows x64 installers, stores them as GitHub artifacts, and uploads them to DigitalOcean Spaces under `releases/build-<run number>/` and `releases/latest/`.
 
 Pushing a tag matching `v*` performs the same build using the tag as its versioned folder and also creates a draft GitHub release.
 
@@ -87,7 +87,7 @@ Configure these GitHub repository secrets under **Settings → Secrets and varia
 - `DO_SPACES_BUCKET`
 - `DO_SPACES_REGION` (for example, `nyc3`)
 
-Optionally set the repository variable `DO_SPACES_PREFIX`. It defaults to `release`.
+Optionally set the repository variable `DO_SPACES_PREFIX`. It defaults to `releases`.
 
 Create a release by pushing a version tag:
 
@@ -99,10 +99,10 @@ git push origin v0.1.0
 Files are uploaded under both immutable versioned paths and stable latest paths:
 
 ```text
-release/v0.1.0/macos/
-release/v0.1.0/windows/
-release/latest/macos/
-release/latest/windows/
+releases/v0.1.0/macos/
+releases/v0.1.0/windows/
+releases/latest/macos/
+releases/latest/windows/
 ```
 
 The workflow does not set an object ACL. Download visibility therefore follows the Space's bucket access configuration.
