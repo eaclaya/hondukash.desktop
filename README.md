@@ -74,7 +74,9 @@ The browser build is written to `dist/`; the desktop frontend build is written t
 
 ## Automated releases to DigitalOcean Spaces
 
-Pushing a tag matching `v*` runs the **Build desktop installers** GitHub Actions workflow. It builds universal macOS and Windows x64 installers, stores them as GitHub artifacts, creates a draft GitHub release, and uploads the installers to DigitalOcean Spaces.
+Every push to `main` runs the **Build desktop installers** GitHub Actions workflow. It builds universal macOS and Windows x64 installers, stores them as GitHub artifacts, and uploads them to DigitalOcean Spaces under `release/build-<run number>/` and `release/latest/`.
+
+Pushing a tag matching `v*` performs the same build using the tag as its versioned folder and also creates a draft GitHub release.
 
 The workflow can also be started manually. Keep **Upload the generated installers to DigitalOcean Spaces** enabled and enter the version/folder name to publish the results of a manual run.
 
