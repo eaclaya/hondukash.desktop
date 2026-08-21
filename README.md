@@ -85,7 +85,7 @@ Configure these GitHub repository secrets under **Settings → Secrets and varia
 - `DO_SPACES_BUCKET`
 - `DO_SPACES_REGION` (for example, `nyc3`)
 
-Optionally set the repository variable `DO_SPACES_PREFIX`. It defaults to `hondukash/releases`.
+Optionally set the repository variable `DO_SPACES_PREFIX`. It defaults to `release`.
 
 Create a release by pushing a version tag:
 
@@ -97,10 +97,10 @@ git push origin v0.1.0
 Files are uploaded under both immutable versioned paths and stable latest paths:
 
 ```text
-hondukash/releases/v0.1.0/macos/
-hondukash/releases/v0.1.0/windows/
-hondukash/releases/latest/macos/
-hondukash/releases/latest/windows/
+release/v0.1.0/macos/
+release/v0.1.0/windows/
+release/latest/macos/
+release/latest/windows/
 ```
 
 The workflow does not set an object ACL. Download visibility therefore follows the Space's bucket access configuration.

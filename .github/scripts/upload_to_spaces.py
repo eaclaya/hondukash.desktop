@@ -29,7 +29,7 @@ region = required_env("SPACES_REGION")
 version = required_env("RELEASE_VERSION")
 platform = required_env("RELEASE_PLATFORM")
 target = required_env("RELEASE_TARGET")
-prefix = os.environ.get("SPACES_PREFIX", "hondukash/releases").strip("/")
+prefix = os.environ.get("SPACES_PREFIX", "release").strip("/")
 
 bundle_root = Path("src-tauri") / "target" / target / "release" / "bundle"
 patterns = ("dmg/*.dmg", "msi/*.msi", "nsis/*.exe")

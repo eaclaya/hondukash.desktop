@@ -86,7 +86,7 @@ jobs:
           SPACES_SECRET_ACCESS_KEY: ${{ secrets.DO_SPACES_SECRET_ACCESS_KEY }}
           SPACES_BUCKET: ${{ secrets.DO_SPACES_BUCKET }}
           SPACES_REGION: ${{ secrets.DO_SPACES_REGION }}
-          SPACES_PREFIX: ${{ vars.DO_SPACES_PREFIX || 'hondukash/releases' }}
+          SPACES_PREFIX: ${{ vars.DO_SPACES_PREFIX || 'release' }}
           RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_version }}
           RELEASE_PLATFORM: ${{ matrix.name }}
           RELEASE_TARGET: ${{ matrix.target }}
