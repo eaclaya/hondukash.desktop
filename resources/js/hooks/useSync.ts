@@ -22,12 +22,54 @@ let syncInFlight = false;
 // double stock deduction — for what was a single local sale. Confirmed
 // live during a regression test.
 let pushInFlight = false;
+let quotePushInFlight = false;
+
+function formatInvoiceSyncError(rawError: any): string {
+  const itemErrors = rawError?.errors?.item_errors ?? rawError?.item_errors;
+  if (itemErrors && typeof itemErrors === 'object') {
+    const messages = Object.values(itemErrors).flatMap((itemError: any) => {
+      if (typeof itemError === 'string') return [itemError];
+      if (itemError && typeof itemError === 'object') {
+        return Object.values(itemError).filter((message): message is string => typeof message === 'string');
+      }
+      return [];
+    });
+    if (messages.length > 0) return messages.join(' • ');
+  }
+
+  const message = rawError?.message ?? rawError?.errors;
+  if (typeof message === 'string' && message.trim()) return message;
+  return 'El servidor rechazó la factura. Revise sus datos e inténtelo nuevamente.';
+}
+
+function formatRequestError(error: any): string {
+  if (!error?.response) {
+    return navigator.onLine
+      ? 'No se pudo conectar con el servidor. Verifique la conexión e inténtelo nuevamente.'
+      : 'No hay conexión a internet. La factura permanece guardada para sincronizarla después.';
+  }
+  if (error.response.status >= 500) {
+    return `El servidor encontró un error interno (HTTP ${error.response.status}). Inténtelo nuevamente más tarde.`;
+  }
+  return `No se pudo sincronizar la factura (HTTP ${error.response.status}). Inténtelo nuevamente.`;
+}
+
+function formatQuoteSyncError(rawError: any): string {
+  const errors = rawError?.errors;
+  if (errors && typeof errors === 'object') {
+    const messages = Object.values(errors).flatMap((value: any) =>
+      Array.isArray(value) ? value : typeof value === 'string' ? [value] : []
+    );
+    if (messages.length > 0) return messages.join(' • ');
+  }
+  return 'El servidor rechazó la cotización. Revise sus datos e inténtelo nuevamente.';
+}
 
 export function useSync() {
   const [syncing, setSyncing] = useState(false);
 
   const syncEntity = async (
-    entityName: 'products' | 'clients' | 'tax-rates' | 'categories' | 'invoices' | 'product-stores' | 'price-lists' | 'price-list-products' | 'pricing-rules',
+    entityName: 'products' | 'clients' | 'tax-rates' | 'categories' | 'invoices' | 'invoice-items' | 'quotes' | 'quote-items' | 'product-stores' | 'price-lists' | 'price-list-products' | 'pricing-rules',
     storeId: string,
     sinceTimestamp?: number
   ) => {
@@ -56,12 +98,15 @@ export function useSync() {
                      entityName === 'price-lists' ? 'price_lists' : 
                      entityName === 'price-list-products' ? 'price_list_products' : 
                      entityName === 'pricing-rules' ? 'pricing_rules' :
+                     entityName === 'invoice-items' ? 'invoice_items' :
+                     entityName === 'quote-items' ? 'quote_items' :
                      entityName;
       const entityChanges = changes[apiKey] || { created: [], updated: [], deleted: [] };
       console.log(`[Sync Debug] Pulled entity: ${entityName}. API key: ${apiKey}. Created count: ${entityChanges.created?.length || 0}. Updated: ${entityChanges.updated?.length || 0}`);
 
       // Dexie table reference
-      const table = entityName === 'invoices' ? db.pendingInvoices : 
+      const table = entityName === 'invoices' || entityName === 'invoice-items' ? db.pendingInvoices :
+                    entityName === 'quotes' || entityName === 'quote-items' ? db.quotes :
                     entityName === 'product-stores' ? db.products : 
                     entityName === 'price-lists' ? db.priceLists : 
                     entityName === 'price-list-products' ? db.priceListProducts : 
@@ -70,7 +115,65 @@ export function useSync() {
                     (db as any)[entityName];
 
       await db.transaction('rw', [table], async () => {
-        if (entityName === 'product-stores') {
+        if (entityName === 'quote-items') {
+          const upserts = [...entityChanges.created, ...entityChanges.updated];
+          for (const quoteItem of upserts) {
+            const quote = await db.quotes.get(quoteItem.quote_id);
+            if (!quote) continue;
+            const items = [...(quote.items || [])];
+            const normalizedItem = {
+              id: quoteItem.id,
+              product_id: quoteItem.product_id,
+              quantity: Number(quoteItem.quantity),
+              price: Number(quoteItem.unit_price),
+              tax_amount: Number(quoteItem.tax_amount || 0),
+              discount_amount: Number(quoteItem.discount_amount || 0),
+              total: Number(quoteItem.total || 0),
+              sku: quoteItem.sku || null,
+            };
+            const existingIndex = items.findIndex((item: any) => item.id === quoteItem.id);
+            if (existingIndex >= 0) items[existingIndex] = normalizedItem;
+            else items.push(normalizedItem);
+            await db.quotes.update(quote.id, { items });
+          }
+          if (entityChanges.deleted.length > 0) {
+            const quotes = await db.quotes.toArray();
+            for (const quote of quotes) {
+              const items = quote.items.filter((item: any) => !entityChanges.deleted.includes(item.id));
+              if (items.length !== quote.items.length) await db.quotes.update(quote.id, { items });
+            }
+          }
+        } else if (entityName === 'invoice-items') {
+          const upserts = [...entityChanges.created, ...entityChanges.updated];
+          for (const invoiceItem of upserts) {
+            const invoice = await db.pendingInvoices.get(invoiceItem.invoice_id);
+            if (!invoice) continue;
+
+            const items = [...(invoice.items || [])];
+            const normalizedItem = {
+              id: invoiceItem.id,
+              product_id: invoiceItem.product_id,
+              quantity: Number(invoiceItem.quantity),
+              price: Number(invoiceItem.unit_price),
+              tax_amount: Number(invoiceItem.tax_amount || 0),
+              discount_amount: Number(invoiceItem.discount_amount || 0),
+              total: Number(invoiceItem.total || 0),
+              sku: invoiceItem.sku || null,
+            };
+            const existingIndex = items.findIndex((item: any) => item.id === invoiceItem.id);
+            if (existingIndex >= 0) items[existingIndex] = normalizedItem;
+            else items.push(normalizedItem);
+            await db.pendingInvoices.update(invoice.id, { items });
+          }
+
+          if (entityChanges.deleted.length > 0) {
+            const invoices = await db.pendingInvoices.toArray();
+            for (const invoice of invoices) {
+              const items = invoice.items.filter((item: any) => !entityChanges.deleted.includes(item.id));
+              if (items.length !== invoice.items.length) await db.pendingInvoices.update(invoice.id, { items });
+            }
+          }
+        } else if (entityName === 'product-stores') {
           const upserts = [...entityChanges.created, ...entityChanges.updated];
           for (const ps of upserts) {
             const exists = await db.products.get(ps.product_id);
@@ -99,20 +202,51 @@ export function useSync() {
           }
           let upserts = [...entityChanges.created, ...entityChanges.updated];
           if (entityName === 'invoices') {
-            upserts = upserts.map(inv => ({
-              id: inv.id,
-              client_id: inv.client_id,
-              store_id: inv.store_id,
-              total: inv.total,
-              tax_amount: inv.tax_amount,
-              discount_amount: inv.discount_amount,
-              payment_method: (inv.payment_type || 'CASH').toUpperCase(),
-              invoice_number: inv.invoice_number,
-              payment_type: inv.payment_type,
-              items: inv.items || [],
-              created_at: inv.created_at,
-              is_synced: 1
-            }));
+            const normalizedInvoices = [];
+            for (const inv of upserts) {
+              const existing = await db.pendingInvoices.get(inv.id);
+              normalizedInvoices.push({
+                id: inv.id,
+                client_id: inv.client_id,
+                store_id: inv.store_id,
+                total: inv.total,
+                tax_amount: inv.tax_amount,
+                discount_amount: inv.discount_amount,
+                payment_method: (inv.payment_type || 'CASH').toUpperCase(),
+                invoice_number: inv.invoice_number,
+                payment_type: inv.payment_type,
+                items: Array.isArray(inv.items) ? inv.items : (existing?.items || []),
+                created_at: inv.created_at,
+                is_synced: 1,
+                sync_status: 'synced',
+                sync_error: null
+              });
+            }
+            upserts = normalizedInvoices;
+          } else if (entityName === 'quotes') {
+            const normalizedQuotes = [];
+            for (const quote of upserts) {
+              const existing = await db.quotes.get(quote.id);
+              normalizedQuotes.push({
+                id: quote.id,
+                quote_number: quote.quote_number,
+                client_id: quote.client_id,
+                store_id: quote.store_id,
+                total: Number(quote.total || 0),
+                tax_amount: Number(quote.tax_amount || 0),
+                discount_amount: Number((quote as any).discount_amount || 0),
+                items: existing?.items || [],
+                created_at: quote.created_at,
+                updated_at: quote.updated_at,
+                valid_until: quote.expiry_date,
+                notes: quote.notes || undefined,
+                status: quote.status,
+                is_synced: 1,
+                sync_status: 'synced',
+                sync_error: null,
+              });
+            }
+            upserts = normalizedQuotes;
           }
           if (upserts.length > 0) {
             await table.bulkPut(upserts);
@@ -156,12 +290,15 @@ export function useSync() {
       const lastSyncRecord = await db.syncState.get('last_sync_timestamp');
       const lastSyncTimestamp = lastSyncRecord?.value;
 
-      const entities: Array<'products' | 'clients' | 'tax-rates' | 'categories' | 'invoices' | 'product-stores' | 'price-lists' | 'price-list-products' | 'pricing-rules'> = [
+      const entities: Array<'products' | 'clients' | 'tax-rates' | 'categories' | 'invoices' | 'invoice-items' | 'quotes' | 'quote-items' | 'product-stores' | 'price-lists' | 'price-list-products' | 'pricing-rules'> = [
         'products',
         'clients',
         'tax-rates',
         'categories',
         'invoices',
+        'invoice-items',
+        'quotes',
+        'quote-items',
         'product-stores',
         'price-lists',
         'price-list-products',
@@ -172,7 +309,16 @@ export function useSync() {
       const failedEntities: string[] = [];
       for (const entity of entities) {
         let entitySince = lastSyncTimestamp;
-        if (entity === 'product-stores') {
+        if (entity === 'quotes') {
+          const hasSyncedQuotes = await db.syncState.get('last_sync_quotes');
+          if (!hasSyncedQuotes) entitySince = undefined;
+        } else if (entity === 'quote-items') {
+          const hasSyncedQuoteItems = await db.syncState.get('last_sync_quote_items');
+          if (!hasSyncedQuoteItems) entitySince = undefined;
+        } else if (entity === 'invoice-items') {
+          const hasSyncedInvoiceItems = await db.syncState.get('last_sync_invoice_items');
+          if (!hasSyncedInvoiceItems) entitySince = undefined;
+        } else if (entity === 'product-stores') {
           const hasSyncedStores = await db.syncState.get('last_sync_product_stores');
           if (!hasSyncedStores) {
             entitySince = undefined;
@@ -208,8 +354,14 @@ export function useSync() {
         // We only want to advance the global sync timestamp for our core entities,
         // so that product-stores and price-lists sync work independently and reliably.
         if (entitySucceeded) {
-          if (entity !== 'product-stores' && entity !== 'price-lists' && entity !== 'price-list-products' && entity !== 'pricing-rules') {
+          if (entity !== 'quotes' && entity !== 'quote-items' && entity !== 'invoice-items' && entity !== 'product-stores' && entity !== 'price-lists' && entity !== 'price-list-products' && entity !== 'pricing-rules') {
             newestTimestamp = Math.max(newestTimestamp, entityTimestamp);
+          } else if (entity === 'quotes') {
+            await db.syncState.put({ key: 'last_sync_quotes', value: 'true' });
+          } else if (entity === 'quote-items') {
+            await db.syncState.put({ key: 'last_sync_quote_items', value: 'true' });
+          } else if (entity === 'invoice-items') {
+            await db.syncState.put({ key: 'last_sync_invoice_items', value: 'true' });
           } else if (entity === 'product-stores') {
             await db.syncState.put({ key: 'last_sync_product_stores', value: 'true' });
           } else if (entity === 'price-lists' || entity === 'price-list-products') {
@@ -259,6 +411,18 @@ export function useSync() {
   const pushLocalInvoicesInternal = async () => {
     const unsynced = await db.pendingInvoices.where('is_synced').equals(0).toArray();
     if (unsynced.length === 0) return { success: true, count: 0 };
+
+    const attemptTime = new Date().toISOString();
+    await db.transaction('rw', db.pendingInvoices, async () => {
+      for (const invoice of unsynced) {
+        await db.pendingInvoices.update(invoice.id, {
+          sync_status: 'syncing',
+          sync_error: null,
+          sync_attempts: (invoice.sync_attempts || 0) + 1,
+          last_sync_attempt_at: attemptTime,
+        });
+      }
+    });
 
     const storeId = unsynced[0].store_id;
 
@@ -326,11 +490,23 @@ export function useSync() {
                 ...invoice,
                 id: mapping.server_id,
                 invoice_number: mapping.invoice_number,
-                is_synced: 1
+                is_synced: 1,
+                sync_status: 'synced',
+                sync_error: null
               });
             } else if (response.status === 200) {
               // Fallback
-              await db.pendingInvoices.update(invoice.id, { is_synced: 1 });
+              await db.pendingInvoices.update(invoice.id, {
+                is_synced: 1,
+                sync_status: 'synced',
+                sync_error: null
+              });
+            } else {
+              const invoiceError = errors.find((error: any) => error.local_id === invoice.id);
+              await db.pendingInvoices.update(invoice.id, {
+                sync_status: 'failed',
+                sync_error: formatInvoiceSyncError(invoiceError)
+              });
             }
           }
         });
@@ -339,25 +515,136 @@ export function useSync() {
         if (response.status === 200 || successCount === unsynced.length) {
           return { success: true, count: unsynced.length };
         } else {
-          const formattedErrors = errors.map((err: any) => {
-            const detail = typeof err.errors === 'object' ? JSON.stringify(err.errors) : err.errors;
-            return `Invoice ${err.local_id}: ${detail}`;
-          }).join('; ');
+          const failureCount = unsynced.length - successCount;
           return { 
             success: successCount > 0, 
             count: successCount, 
-            error: `Push failed for some records: ${formattedErrors}` 
+            error: `${failureCount} ${failureCount === 1 ? 'factura no pudo' : 'facturas no pudieron'} sincronizarse. Revise la página de sincronización para ver los detalles.`
           };
         }
       }
       
-      return { success: false, error: `Server returned status code ${response.status}` };
+      const message = `El servidor respondió con el código HTTP ${response.status}.`;
+      await db.pendingInvoices.bulkUpdate(unsynced.map(invoice => ({
+        key: invoice.id,
+        changes: { sync_status: 'failed', sync_error: message }
+      })));
+      return { success: false, error: message };
     } catch (e: any) {
       console.error('Failed to sync offline invoices', e);
-      const errMsg = e.response?.data?.message || e.message || 'Failed pushing invoices';
+      const errMsg = formatRequestError(e);
+      await db.pendingInvoices.bulkUpdate(unsynced.map(invoice => ({
+        key: invoice.id,
+        changes: { sync_status: 'failed', sync_error: errMsg }
+      })));
       return { success: false, error: errMsg };
     }
   };
 
-  return { pullAllData, pushLocalInvoices, syncing };
+  const pushLocalQuotes = async () => {
+    if (quotePushInFlight) {
+      return { success: false, error: 'La sincronización de cotizaciones ya está en curso.', count: 0 };
+    }
+    quotePushInFlight = true;
+    try {
+      const unsynced = await db.quotes.where('is_synced').equals(0).toArray();
+      if (unsynced.length === 0) return { success: true, count: 0 };
+
+      const attemptTime = new Date().toISOString();
+      await db.transaction('rw', db.quotes, async () => {
+        for (const quote of unsynced) {
+          await db.quotes.update(quote.id, {
+            sync_status: 'syncing',
+            sync_error: null,
+            sync_attempts: (quote.sync_attempts || 0) + 1,
+            last_sync_attempt_at: attemptTime,
+          });
+        }
+      });
+
+      const localClients = await db.clients.toArray();
+      const defaultClientId = localClients[0]?.id || null;
+      const created = unsynced.map(quote => {
+        const clientId = (quote.client_id === 'c-1' || quote.client_id.length < 10) && defaultClientId
+          ? defaultClientId
+          : quote.client_id;
+        return {
+          id: quote.id,
+          client_id: clientId,
+          client_server_id: clientId,
+          status: quote.status || 'draft',
+          issue_date: quote.created_at.split('T')[0],
+          expiry_date: quote.valid_until.split('T')[0],
+          subtotal: quote.total - quote.tax_amount + quote.discount_amount,
+          tax_amount: quote.tax_amount,
+          discount_amount: quote.discount_amount,
+          total: quote.total,
+          notes: quote.notes || null,
+          items: quote.items.map(item => ({
+            product_id: item.product_id,
+            product_server_id: item.product_id,
+            quantity: item.quantity,
+            unit_price: item.price,
+            discount_amount: item.discount_amount || 0,
+            tax_amount: item.tax_amount,
+            total: item.total ?? (item.price * item.quantity + item.tax_amount - (item.discount_amount || 0)),
+          })),
+        };
+      });
+
+      try {
+        const response = await api.post('/api/v1/sync/quotes', {
+          store_id: unsynced[0].store_id,
+          changes: { created },
+        });
+        const idMappings = response.data.id_mappings || {};
+        const errors = response.data.errors || [];
+
+        await db.transaction('rw', db.quotes, async () => {
+          for (const quote of unsynced) {
+            const mapping = idMappings[quote.id];
+            if (mapping?.server_id) {
+              await db.quotes.delete(quote.id);
+              await db.quotes.put({
+                ...quote,
+                id: mapping.server_id,
+                quote_number: mapping.quote_number,
+                items: [],
+                is_synced: 1,
+                sync_status: 'synced',
+                sync_error: null,
+              });
+            } else {
+              const quoteError = errors.find((error: any) => error.local_id === quote.id);
+              await db.quotes.update(quote.id, {
+                sync_status: 'failed',
+                sync_error: formatQuoteSyncError(quoteError),
+              });
+            }
+          }
+        });
+
+        const successCount = Object.keys(idMappings).length;
+        const failureCount = unsynced.length - successCount;
+        return {
+          success: failureCount === 0,
+          count: successCount,
+          error: failureCount > 0
+            ? `${failureCount} ${failureCount === 1 ? 'cotización no pudo' : 'cotizaciones no pudieron'} sincronizarse.`
+            : undefined,
+        };
+      } catch (error: any) {
+        const message = formatRequestError(error).replace(/factura/g, 'cotización');
+        await db.quotes.bulkUpdate(unsynced.map(quote => ({
+          key: quote.id,
+          changes: { sync_status: 'failed', sync_error: message },
+        })));
+        return { success: false, count: 0, error: message };
+      }
+    } finally {
+      quotePushInFlight = false;
+    }
+  };
+
+  return { pullAllData, pushLocalInvoices, pushLocalQuotes, syncing };
 }

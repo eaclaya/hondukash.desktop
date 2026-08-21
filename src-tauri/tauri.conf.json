@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "hondukash-desktop",
+  "productName": "hondukash",
   "version": "0.1.0",
   "identifier": "com.hondukash.pos",
   "build": {
@@ -12,9 +12,12 @@
   "app": {
     "windows": [
       {
-        "title": "Hondukash POS",
-        "width": 800,
-        "height": 600,
+        "title": "Hondukash",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 1024,
+        "minHeight": 700,
+        "maximized": true,
         "resizable": true,
         "fullscreen": false
       }

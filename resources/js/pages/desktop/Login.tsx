@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import axios from 'axios';
 import { 
   User, Lock, Server, QrCode, Wifi, WifiOff, 
   Database, Sparkles, ArrowRight, Loader2, Key, Globe, ArrowLeft, Sun, Moon
@@ -8,6 +9,41 @@ import { db } from '../../lib/db';
 import api from '../../lib/axios';
 import { t, getLanguage, setLanguage } from '../../lib/i18n';
 import { getTheme, setTheme, type Theme } from '../../lib/theme';
+
+function getLoginErrorMessage(err: unknown, apiUrl: string, qrLogin = false): string {
+  if (!axios.isAxiosError(err)) {
+    return t('loginUnexpectedError');
+  }
+
+  if (err.code === 'ECONNABORTED') {
+    return t('loginTimeoutError', { apiUrl });
+  }
+
+  if (!err.response) {
+    return navigator.onLine
+      ? t('loginConnectionError', { apiUrl })
+      : t('loginOfflineError');
+  }
+
+  const status = err.response.status;
+  if (status === 401 || status === 403) {
+    return t(qrLogin ? 'qrInvalidError' : 'invalidCredentials');
+  }
+  if (status === 404) {
+    return t('loginEndpointError', { apiUrl });
+  }
+  if (status === 422) {
+    return t(qrLogin ? 'qrInvalidError' : 'loginValidationError');
+  }
+  if (status === 429) {
+    return t('loginRateLimitError');
+  }
+  if (status >= 500) {
+    return t('loginServerError', { status });
+  }
+
+  return t('loginHttpError', { status });
+}
 
 export default function DesktopLogin() {
   const navigate = useNavigate();
@@ -29,7 +65,7 @@ export default function DesktopLogin() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [apiUrl, setApiUrl] = useState('http://localhost:8000');
-  const [deviceName, setDeviceName] = useState('desktop_register_01');
+  const [deviceName, setDeviceName] = useState('terminal_01');
   const [isQrMode, setIsQrMode] = useState(false);
   const [qrToken, setQrToken] = useState('');
   const [loading, setLoading] = useState(false);
@@ -118,13 +154,9 @@ export default function DesktopLogin() {
       }
 
       navigate('/pos');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      setError(
-        err.response?.data?.message || 
-        err.message || 
-        'Could not connect to the authentication server.'
-      );
+      setError(getLoginErrorMessage(err, apiUrl));
     } finally {
       setLoading(false);
     }
@@ -155,13 +187,9 @@ export default function DesktopLogin() {
       }
 
       navigate('/pos');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      setError(
-        err.response?.data?.message || 
-        err.message || 
-        'Invalid or expired QR Login Token.'
-      );
+      setError(getLoginErrorMessage(err, apiUrl, true));
     } finally {
       setLoading(false);
     }
@@ -298,7 +326,7 @@ export default function DesktopLogin() {
             <img src="/logo.svg" className="w-10 h-10 object-contain" alt="Logo" />
           </div>
           <h1 className="text-3xl font-extrabold tracking-tight text-zinc-900 dark:text-white mt-4 font-sans">
-            Hondukash <span className="text-emerald-500 dark:text-emerald-400 font-medium">POS</span>
+            Hondukash
           </h1>
           <p className="text-zinc-500 dark:text-zinc-400 text-sm">{t('loginTitle')}</p>
         </div>
@@ -306,7 +334,7 @@ export default function DesktopLogin() {
         {/* Main Card */}
         <div className="glass-panel rounded-3xl p-8 glow-neutral flex flex-col gap-6 relative border border-zinc-200 dark:border-zinc-800/80 shadow-xl shadow-zinc-100 dark:shadow-none">
           {error && (
-            <div className="px-4 py-3 rounded-xl bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/30 text-red-600 dark:text-red-400 text-xs leading-relaxed font-medium">
+            <div role="alert" className="px-4 py-3 rounded-xl bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/30 text-red-600 dark:text-red-400 text-xs leading-relaxed font-medium">
               {error}
             </div>
           )}

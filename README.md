@@ -1,32 +1,104 @@
-# React + TypeScript + Vite
+# Hondukash POS Desktop
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Desktop point-of-sale application built with React, TypeScript, Vite, and Tauri 2.
 
-Currently, two official plugins are available:
+## Prerequisites
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- Node.js 20 or newer and npm
+- Rust (stable) installed with [rustup](https://rustup.rs/)
+- Tauri's platform dependencies:
+  - macOS: Xcode Command Line Tools (`xcode-select --install`)
+  - Windows: Microsoft C++ Build Tools and WebView2. See the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
-## React Compiler
+## Local setup
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+git clone git@github.com:eaclaya/hondukash.desktop.git
+cd hondukash.desktop
+npm ci
+npm run desktop:dev
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+`desktop:dev` starts the complete Tauri desktop application with Vite hot reload. To run only the browser frontend, use `npm run dev`.
+
+## Quality checks
+
+```bash
+npm run lint
+npm run build
+```
+
+## Production builds
+
+Tauri packages native applications for the operating system on which the build runs. Build Windows installers on Windows and macOS bundles on macOS.
+
+### macOS
+
+```bash
+npm ci
+npm run build:macos
+```
+
+Outputs are written to:
+
+- `src-tauri/target/release/bundle/macos/hondukash.app`
+- `src-tauri/target/release/bundle/dmg/*.dmg`
+
+The resulting architecture matches the build machine (`aarch64` on Apple Silicon or `x86_64` on Intel). Distribution outside the local machine requires Apple code signing and notarization.
+
+### Windows
+
+Run from PowerShell or a terminal on a Windows machine:
+
+```powershell
+npm ci
+npm run build:windows
+```
+
+Outputs are written to:
+
+- `src-tauri/target/release/app.exe`
+- `src-tauri/target/release/bundle/nsis/*.exe`
+- `src-tauri/target/release/bundle/msi/*.msi`
+
+Windows executables cannot be packaged directly on macOS with Tauri's standard bundler. If no Windows development machine is available, run the **Build desktop installers** workflow from the GitHub Actions tab. It builds both platforms and uploads downloadable artifacts.
+
+## Web-only production build
+
+```bash
+npm run build
+npm run preview
+```
+
+The browser build is written to `dist/`; the desktop frontend build is written to `dist-desktop/`.
+
+## Automated releases to DigitalOcean Spaces
+
+Pushing a tag matching `v*` runs the **Build desktop installers** GitHub Actions workflow. It builds universal macOS and Windows x64 installers, stores them as GitHub artifacts, creates a draft GitHub release, and uploads the installers to DigitalOcean Spaces.
+
+Configure these GitHub repository secrets under **Settings → Secrets and variables → Actions**:
+
+- `DO_SPACES_ACCESS_KEY_ID`
+- `DO_SPACES_SECRET_ACCESS_KEY`
+- `DO_SPACES_BUCKET`
+- `DO_SPACES_REGION` (for example, `nyc3`)
+
+Optionally set the repository variable `DO_SPACES_PREFIX`. It defaults to `hondukash/releases`.
+
+Create a release by pushing a version tag:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Files are uploaded under both immutable versioned paths and stable latest paths:
+
+```text
+hondukash/releases/v0.1.0/macos/
+hondukash/releases/v0.1.0/windows/
+hondukash/releases/latest/macos/
+hondukash/releases/latest/windows/
+```
+
+The workflow does not set an object ACL. Download visibility therefore follows the Space's bucket access configuration.

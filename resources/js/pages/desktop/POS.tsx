@@ -6,7 +6,7 @@ import {
   Receipt, CreditCard, Wallet, DollarSign, Check, X, 
   Store, BookOpen, Database, LogOut, Wifi, WifiOff, Sparkles, CheckCircle2, Globe,
   ShoppingBag, Package, Users, History, FileText, ArrowRight, Eye, ShieldCheck, Percent,
-  User, ShoppingCart, Edit, Sun, Moon, ChevronDown
+  User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft
 } from 'lucide-react';
 import { db, type LocalProduct, type LocalClient, type PendingInvoice, type LocalQuote } from '../../lib/db';
 import { useSync } from '../../hooks/useSync';
@@ -60,7 +60,7 @@ export default function DesktopPOS() {
     setThemeState(next);
   };
 
-  const { pullAllData, pushLocalInvoices, syncing: hookSyncing } = useSync();
+  const { pullAllData, pushLocalInvoices, pushLocalQuotes, syncing: hookSyncing } = useSync();
 
   // Route protection & auth load
   const [currentUser, setCurrentUser] = useState<any>(null);
@@ -70,8 +70,16 @@ export default function DesktopPOS() {
   const [printerPort, setPrinterPort] = useState('');
   const [isOnline, setIsOnline] = useState(navigator.onLine);
 
+  const getProductImageUrl = (product: LocalProduct, thumbnail = true) => {
+    const image = product.images?.[0];
+    const path = thumbnail ? (image?.thumb || image?.url) : (image?.url || image?.thumb);
+    if (!path) return null;
+    if (/^(https?:|data:|blob:)/i.test(path)) return path;
+    return `${apiUrl.replace(/\/$/, '')}/${path.replace(/^\//, '')}`;
+  };
+
   // Navigation tab: 'checkout' | 'products' | 'clients' | 'invoices' | 'quotes'
-  const [activeTab, setActiveTab] = useState<'checkout' | 'products' | 'clients' | 'invoices' | 'quotes'>('checkout');
+  const [activeTab, setActiveTab] = useState<'checkout' | 'products' | 'clients' | 'invoices' | 'quotes' | 'sync'>('checkout');
 
   // Checkout View States
   const [checkoutSearchInput, setCheckoutSearchInput] = useState('');
@@ -172,6 +180,8 @@ export default function DesktopPOS() {
   const [selectedClientDetails, setSelectedClientDetails] = useState<LocalClient | null>(null);
   const [editingClient, setEditingClient] = useState<LocalClient | null>(null);
   const [selectedInvoiceDetails, setSelectedInvoiceDetails] = useState<PendingInvoice | null>(null);
+  const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
+  const [invoicePendingDelete, setInvoicePendingDelete] = useState<PendingInvoice | null>(null);
   const [selectedQuoteDetails, setSelectedQuoteDetails] = useState<LocalQuote | null>(null);
   const [editingQuote, setEditingQuote] = useState<LocalQuote | null>(null);
 
@@ -240,26 +250,22 @@ export default function DesktopPOS() {
 
     // Run initial sync after a short delay on mount
     const initialTimeout = setTimeout(() => {
-      pushLocalInvoices().then(pushRes => {
-        if (pushRes.success && pushRes.count > 0) {
-          setToast({ message: `Auto-sync: Successfully pushed ${pushRes.count} invoices to cloud.`, type: 'success' });
+      Promise.all([pushLocalInvoices(), pushLocalQuotes()]).then(([invoiceRes, quoteRes]) => {
+        if (invoiceRes.count > 0 || quoteRes.count > 0) {
+          setToast({ message: t('autoSyncDocumentsSuccess', { invoices: invoiceRes.count, quotes: quoteRes.count }), type: 'success' });
         }
-        if (activeStore?.id) {
-          pullAllData(activeStore.id);
-        }
+        if (activeStore?.id) pullAllData(activeStore.id);
       }).catch(err => console.error('Auto-sync error:', err));
     }, 15000); // 15 seconds after mount
 
     const interval = setInterval(() => {
       if (!isOnline) return;
       
-      pushLocalInvoices().then(pushRes => {
-        if (pushRes.success && pushRes.count > 0) {
-          setToast({ message: `Auto-sync: Successfully pushed ${pushRes.count} invoices to cloud.`, type: 'success' });
+      Promise.all([pushLocalInvoices(), pushLocalQuotes()]).then(([invoiceRes, quoteRes]) => {
+        if (invoiceRes.count > 0 || quoteRes.count > 0) {
+          setToast({ message: t('autoSyncDocumentsSuccess', { invoices: invoiceRes.count, quotes: quoteRes.count }), type: 'success' });
         }
-        if (activeStore?.id) {
-          pullAllData(activeStore.id);
-        }
+        if (activeStore?.id) pullAllData(activeStore.id);
       }).catch(err => console.error('Auto-sync error:', err));
     }, 3 * 60 * 1000); // Every 3 minutes
 
@@ -274,6 +280,17 @@ export default function DesktopPOS() {
     const invs = await db.pendingInvoices.toArray();
     const sorted = invs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
     return sorted.slice(0, 100);
+  }) || [];
+
+  const syncDocuments = useLiveQuery(async () => {
+    const invoices = await db.pendingInvoices.toArray();
+    return invoices
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      .slice(0, 200);
+  }) || [];
+  const syncQuotes = useLiveQuery(async () => {
+    const quotes = await db.quotes.toArray();
+    return quotes.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()).slice(0, 200);
   }) || [];
 
   // Reactive clients query (Optimized for 10k+ registry cards)
@@ -360,6 +377,7 @@ export default function DesktopPOS() {
     const productsCount = await db.products.count();
     const clientsCount = await db.clients.count();
     const pendingCount = await db.pendingInvoices.where('is_synced').equals(0).count();
+    const pendingQuoteCount = await db.quotes.where('is_synced').equals(0).count();
     const priceListsCount = await db.priceLists.count();
     const priceListProductsCount = await db.priceListProducts.count();
     
@@ -371,6 +389,7 @@ export default function DesktopPOS() {
       productsCount, 
       clientsCount, 
       pendingCount,
+      pendingQuoteCount,
       priceListsCount,
       priceListProductsCount,
       lastSyncTimestamp: lastSyncTimestampRecord?.value,
@@ -381,6 +400,7 @@ export default function DesktopPOS() {
     productsCount: 0, 
     clientsCount: 0, 
     pendingCount: 0,
+    pendingQuoteCount: 0,
     priceListsCount: 0,
     priceListProductsCount: 0,
     lastSyncTimestamp: undefined,
@@ -391,7 +411,7 @@ export default function DesktopPOS() {
   // Toast auto-clear
   useEffect(() => {
     if (toast) {
-      const timer = setTimeout(() => setToast(null), 4000);
+      const timer = setTimeout(() => setToast(null), toast.type === 'error' ? 8000 : 4000);
       return () => clearTimeout(timer);
     }
   }, [toast]);
@@ -783,6 +803,45 @@ export default function DesktopPOS() {
   const clearCart = () => {
     resetCart();
     setSelectedClientId('c-1');
+    setEditingInvoiceId(null);
+  };
+
+  const canModifyInvoice = (invoice: PendingInvoice) => {
+    const status = invoice.sync_status || (invoice.is_synced ? 'synced' : 'pending');
+    return status === 'pending' || status === 'failed';
+  };
+
+  const handleEditInvoice = async (invoice: PendingInvoice) => {
+    if (!canModifyInvoice(invoice)) return;
+
+    const products = await db.products.bulkGet(invoice.items.map(item => item.product_id));
+    const missingCount = products.filter(product => !product).length;
+    if (missingCount > 0) {
+      setToast({ message: t('invoiceEditMissingProducts', { count: missingCount }), type: 'error' });
+      return;
+    }
+
+    setCart(invoice.items.map((item, index) => ({
+      product: products[index]!,
+      quantity: item.quantity,
+    })));
+    setSelectedClientId(invoice.client_id);
+    setPaymentMethod(['CASH', 'CARD', 'MOBILE'].includes(invoice.payment_method)
+      ? invoice.payment_method as 'CASH' | 'CARD' | 'MOBILE'
+      : 'CASH');
+    setEditingInvoiceId(invoice.id);
+    setSelectedInvoiceDetails(null);
+    setActiveTab('checkout');
+    setToast({ message: t('invoiceLoadedForEditing'), type: 'success' });
+  };
+
+  const handleDeleteInvoice = async () => {
+    if (!invoicePendingDelete || !canModifyInvoice(invoicePendingDelete)) return;
+    await db.pendingInvoices.delete(invoicePendingDelete.id);
+    if (selectedInvoiceDetails?.id === invoicePendingDelete.id) setSelectedInvoiceDetails(null);
+    if (editingInvoiceId === invoicePendingDelete.id) clearCart();
+    setInvoicePendingDelete(null);
+    setToast({ message: t('invoiceDeletedSuccess'), type: 'success' });
   };
 
   // Client registration submit
@@ -820,27 +879,29 @@ export default function DesktopPOS() {
   // Sync click
   const handleSyncNow = async () => {
     if (!isOnline) {
-      setToast({ message: 'Unable to sync: Internet connection is offline.', type: 'error' });
+      setToast({ message: t('toastSyncWarningOnline'), type: 'error' });
       return;
     }
     
-    setToast({ message: 'Syncing database... please wait.', type: 'success' });
+    setToast({ message: t('syncingDb'), type: 'success' });
     
-    const pushRes = await pushLocalInvoices();
-    if (!pushRes.success) {
-      setToast({ message: 'Sync partial failure: ' + pushRes.error, type: 'error' });
-      return;
+    const [invoicePushRes, quotePushRes] = await Promise.all([pushLocalInvoices(), pushLocalQuotes()]);
+    if (!invoicePushRes.success || !quotePushRes.success) {
+      setToast({ message: [invoicePushRes.error, quotePushRes.error].filter(Boolean).join(' '), type: 'error' });
+      setActiveTab('sync');
     }
 
     if (activeStore?.id) {
       const pullRes = await pullAllData(activeStore.id);
       if (pullRes.success) {
-        setToast({ 
-          message: `Sync completed successfully! Pushed ${pushRes.count} invoices.`, 
-          type: 'success' 
-        });
+        if (invoicePushRes.error || quotePushRes.error) {
+          setToast({ message: [invoicePushRes.error, quotePushRes.error].filter(Boolean).join(' '), type: 'error' });
+          setActiveTab('sync');
+        } else {
+          setToast({ message: t('syncDocumentsSuccess', { invoices: invoicePushRes.count, quotes: quotePushRes.count }), type: 'success' });
+        }
       } else {
-        setToast({ message: 'Sync failed pulling catalog updates: ' + pullRes.error, type: 'error' });
+        setToast({ message: t('syncFailed') + pullRes.error, type: 'error' });
       }
     }
   };
@@ -890,7 +951,7 @@ export default function DesktopPOS() {
 
     let r = '';
     r += '==========================================\n';
-    r += '            HONDUKASH POS RETAIL          \n';
+    r += '               HONDUKASH                  \n';
     r += `Store: ${activeStore?.name || 'Main Registry'}\n`;
     r += `Date:  ${dateStr}\n`;
     r += `Cashier: ${currentUser?.name || 'Active Register'}\n`;
@@ -936,7 +997,38 @@ export default function DesktopPOS() {
     if (cart.length === 0) return;
 
     try {
-      const invoiceId = 'inv-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
+      const localProducts = await db.products.bulkGet(cart.map(item => item.product.id));
+      const unsyncedInvoices = await db.pendingInvoices.where('is_synced').equals(0).toArray();
+      const reservedByProduct = new Map<string, number>();
+      unsyncedInvoices.filter(invoice => invoice.id !== editingInvoiceId).forEach(invoice => {
+        invoice.items.forEach(item => {
+          reservedByProduct.set(item.product_id, (reservedByProduct.get(item.product_id) || 0) + item.quantity);
+        });
+      });
+
+      const stockErrors = cart.flatMap((cartItem, index) => {
+        const product = localProducts[index] || cartItem.product;
+        if (Number(product.is_service) === 1) return [];
+        const stock = Number(product.quantity || 0);
+        const reserved = reservedByProduct.get(product.id) || 0;
+        const available = Math.max(0, stock - reserved);
+        return cartItem.quantity > available
+          ? [t('stockValidationItem', { name: product.name, available, requested: cartItem.quantity })]
+          : [];
+      });
+
+      if (stockErrors.length > 0) {
+        const visibleErrors = stockErrors.slice(0, 3).join(' • ');
+        const remaining = stockErrors.length - 3;
+        setToast({
+          message: `${t('stockValidationTitle')} ${visibleErrors}${remaining > 0 ? ` ${t('stockValidationMore', { count: remaining })}` : ''}`,
+          type: 'error'
+        });
+        return;
+      }
+
+      const existingInvoice = editingInvoiceId ? await db.pendingInvoices.get(editingInvoiceId) : undefined;
+      const invoiceId = editingInvoiceId || 'inv-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
       
       const invoiceData: PendingInvoice = {
         id: invoiceId,
@@ -952,11 +1044,23 @@ export default function DesktopPOS() {
           price: tItem.unit_price,
           tax_amount: tItem.tax_amount
         })),
-        created_at: new Date().toISOString(),
-        is_synced: 0
+        created_at: existingInvoice?.created_at || new Date().toISOString(),
+        is_synced: 0,
+        sync_status: 'pending',
+        sync_error: null,
+        sync_attempts: 0,
+        last_sync_attempt_at: null
       };
 
       await db.pendingInvoices.put(invoiceData);
+      if (editingInvoiceId) {
+        resetCart();
+        setEditingInvoiceId(null);
+        setActiveTab('sync');
+        setToast({ message: t('invoiceUpdatedSuccess'), type: 'success' });
+        return;
+      }
+
       const text = generateReceiptText();
       setLastPrintedReceipt(text);
 
@@ -978,6 +1082,7 @@ export default function DesktopPOS() {
 
       setShowSuccessModal(true);
       resetCart();
+      setEditingInvoiceId(null);
     } catch (err: any) {
       console.error(err);
       setToast({ message: 'Checkout transaction failed: ' + err.message, type: 'error' });
@@ -1009,7 +1114,12 @@ export default function DesktopPOS() {
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         valid_until: validUntilDate.toISOString(),
-        notes: quoteNotes || undefined
+        notes: quoteNotes || undefined,
+        is_synced: 0,
+        sync_status: 'pending',
+        sync_error: null,
+        sync_attempts: 0,
+        last_sync_attempt_at: null,
       };
 
       await db.quotes.put(quoteData);
@@ -1111,12 +1221,12 @@ export default function DesktopPOS() {
       {/* Top Header Bar */}
       <header className="z-10 flex items-center justify-between px-6 py-4 glass-panel border-b border-zinc-200 dark:border-zinc-900">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-white dark:bg-zinc-950 flex items-center justify-center border border-zinc-200 dark:border-zinc-800 text-white dark:text-zinc-950 shadow-sm">
-            <img src="/logo.svg" className="w-6 h-6 object-contain" alt="Logo" />
+          <div className="w-12 h-12 rounded-2xl bg-zinc-950 dark:bg-white flex items-center justify-center border border-zinc-200 dark:border-zinc-800 text-white dark:text-zinc-950 shadow-sm">
+            <img src="/logo.svg" className="w-full h-full object-contain" alt="Logo" />
           </div>
           <div>
             <h1 className="text-md font-bold tracking-tight text-zinc-900 dark:text-white flex items-center gap-1.5 leading-none font-sans">
-              Hondukash <span className="text-emerald-500 dark:text-emerald-400 font-medium">POS</span> <span className="text-[10px] uppercase font-bold text-zinc-600 dark:text-zinc-500 dark:text-zinc-400 bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 rounded border border-zinc-200 dark:border-zinc-700">Desktop</span>
+              Hondukash
             </h1>
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1 font-medium flex items-center gap-1">
               <Store className="w-3 h-3 text-zinc-500 dark:text-zinc-400 dark:text-zinc-400" />
@@ -1168,9 +1278,9 @@ export default function DesktopPOS() {
           >
             <RefreshCw className={`w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 ${hookSyncing ? 'animate-spin' : ''}`} />
             {hookSyncing ? '...' : t('syncCloud')}
-            {dbCounts.pendingCount > 0 && (
+            {dbCounts.pendingCount + dbCounts.pendingQuoteCount > 0 && (
               <span className="bg-red-500 text-white rounded-full text-[9px] w-4.5 h-4.5 flex items-center justify-center font-bold">
-                {dbCounts.pendingCount}
+                {dbCounts.pendingCount + dbCounts.pendingQuoteCount}
               </span>
             )}
           </button>
@@ -1286,6 +1396,25 @@ export default function DesktopPOS() {
                 {t('quotesCache')}
               </span>
             </button>
+
+            {/* Document sync tab */}
+            <button
+              onClick={() => setActiveTab('sync')}
+              className={`p-3 rounded-xl transition relative group cursor-pointer ${
+                activeTab === 'sync'
+                  ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
+                  : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
+              }`}
+              title={t('syncDocumentsTitle')}
+            >
+              <CloudCog className="w-5.5 h-5.5" />
+              {[...syncDocuments, ...syncQuotes].some(document => (document.sync_status || (document.is_synced ? 'synced' : 'pending')) === 'failed') && (
+                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-500" />
+              )}
+              <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
+                {t('syncDocumentsTitle')}
+              </span>
+            </button>
           </div>
 
           {/* Database indicator in sidebar footer */}
@@ -1329,6 +1458,7 @@ export default function DesktopPOS() {
                     )}
                   </div>
                 </div>
+
                 {checkoutProducts.length >= 100 && (
                   <div className="px-4 pt-2 -mb-2">
                     <p className="text-[10px] text-zinc-500 dark:text-zinc-400 italic">
@@ -1351,15 +1481,27 @@ export default function DesktopPOS() {
                       </div>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-3 xl:grid-cols-4 gap-4">
+                    <div className="grid grid-cols-2 xl:grid-cols-3 gap-5">
                       {checkoutProducts.map((product) => {
                         const rate = getTaxRate(product.tax_rate_id);
                         return (
                           <button
                             key={product.id}
                             onClick={() => addToCart(product)}
-                            className="group text-left glass-card rounded-2xl p-4 hover:border-zinc-200 dark:border-zinc-900 dark:hover:border-zinc-100 hover:shadow-md dark:hover:shadow-none active:scale-[0.98] transition duration-200 cursor-pointer flex flex-col justify-between h-[160px]"
+                            className="group text-left glass-card rounded-2xl p-4 hover:border-zinc-200 dark:border-zinc-900 dark:hover:border-zinc-100 hover:shadow-md dark:hover:shadow-none active:scale-[0.98] transition duration-200 cursor-pointer flex flex-col justify-between h-[320px] overflow-hidden"
                           >
+                            <div className="w-full h-44 rounded-xl overflow-hidden bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex items-center justify-center mb-3 p-2">
+                              {getProductImageUrl(product) ? (
+                                <img
+                                  src={getProductImageUrl(product)!}
+                                  alt={product.name}
+                                  loading="lazy"
+                                  className="w-full h-full object-contain transition-transform duration-200 group-hover:scale-105"
+                                />
+                              ) : (
+                                <Package className="w-8 h-8 text-zinc-300 dark:text-zinc-700" />
+                              )}
+                            </div>
                             <div className="flex flex-col gap-1 w-full">
                               <div className="flex justify-between items-start gap-2">
                                 <span className="text-[10px] font-bold text-zinc-750 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded tracking-wide uppercase truncate border border-zinc-200 dark:border-zinc-700/50">
@@ -1394,22 +1536,33 @@ export default function DesktopPOS() {
               </section>
 
               {/* Right Column: Checkout Invoice Cart Builder */}
-              <section className="col-span-4 flex flex-col border-l border-zinc-200 dark:border-zinc-900 bg-white dark:bg-zinc-50/50 dark:bg-zinc-950/40 overflow-hidden relative">
+              <section className="col-span-4 flex flex-col border-l border-zinc-200 dark:border-zinc-900 bg-white dark:bg-zinc-950/40 overflow-hidden relative">
                 {/* Header */}
                 <div className="p-4 border-b border-zinc-200 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-950/25 flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Receipt className="w-5 h-5 text-zinc-750 dark:text-zinc-300" />
-                    <h2 className="font-black text-sm text-zinc-800 dark:text-white tracking-tight uppercase">{t('registerCheckoutHeader')}</h2>
+                    <div>
+                      <h2 className="font-black text-sm text-zinc-800 dark:text-white tracking-tight uppercase">
+                        {editingInvoiceId ? t('editingInvoiceTitle') : t('registerCheckoutHeader')}
+                      </h2>
+                      {editingInvoiceId && <p className="text-[9px] font-mono text-orange-600 dark:text-orange-400 max-w-[210px] truncate">{editingInvoiceId}</p>}
+                    </div>
                   </div>
-                  <span className="text-[10px] uppercase font-bold text-zinc-750 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 font-sans">
-                    {cart.reduce((sum, item) => sum + item.quantity, 0)} items
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {editingInvoiceId && (
+                      <button onClick={clearCart} className="text-[10px] font-bold text-red-600 dark:text-red-400 hover:underline">
+                        {t('cancelEditButton')}
+                      </button>
+                    )}
+                    <span className="text-[10px] uppercase font-bold text-zinc-750 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 font-sans">
+                      {cart.reduce((sum, item) => sum + item.quantity, 0)} items
+                    </span>
+                  </div>
                 </div>
 
                 {/* Billing selection / Customer select panel */}
-                <div className="p-4 bg-zinc-50/30 dark:bg-zinc-950/20 border-b border-zinc-200 dark:border-zinc-900 flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex-1 flex flex-col gap-1 relative" ref={dropdownRef}>
+                <div className="p-3 bg-zinc-50/30 dark:bg-zinc-950/20 border-b border-zinc-200 dark:border-zinc-900 grid grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_auto] items-end gap-2">
+                    <div className="min-w-0 flex flex-col gap-1 relative" ref={dropdownRef}>
                       <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('billingClientLabel') || 'Cliente de Facturación'}</label>
                       {(() => {
                         const currentClient = clients.find(c => c.id === selectedClientId) || { name: 'Walk-in Customer', identification_number: null };
@@ -1503,15 +1656,13 @@ export default function DesktopPOS() {
                     </div>
                     <button
                       onClick={() => setShowNewClientModal(true)}
-                      className="mt-5 p-2 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-750 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
+                      className="col-start-3 row-start-1 p-2 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-750 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
                       title={t('registerNewCustomerButton')}
                     >
                       <UserPlus className="w-4 h-4" />
                     </button>
-                  </div>
-
                   {priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || pl.is_active === '1' || pl.is_active === undefined).length > 0 && (
-                    <div className="flex flex-col gap-1">
+                    <div className="min-w-0 flex flex-col gap-1 col-start-2 row-start-1">
                       <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('priceListLabel') || 'Lista de Precios'}</label>
                       <select
                         value={selectedPriceListId}
@@ -1530,7 +1681,7 @@ export default function DesktopPOS() {
                 </div>
 
                 {/* Cart list panel */}
-                <div className="flex-1 overflow-y-auto p-4 space-y-3.5 scrollbar">
+                <div className="flex-1 overflow-y-auto p-3 space-y-2.5 scrollbar">
                   {cart.length === 0 ? (
                     <div className="h-full flex flex-col items-center justify-center py-20 text-center">
                       <div className="w-12 h-12 rounded-full bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 flex items-center justify-center mb-3">
@@ -1545,10 +1696,10 @@ export default function DesktopPOS() {
                     cart.map((item) => (
                       <div
                         key={item.product.id}
-                        className="flex flex-col gap-2 p-3.5 rounded-xl bg-white dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-350 dark:hover:border-zinc-700 transition shadow-sm dark:shadow-none"
+                        className="flex flex-col gap-1.5 p-3 rounded-xl bg-white dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-350 dark:hover:border-zinc-700 transition shadow-sm dark:shadow-none"
                       >
                       <div className="flex items-center justify-between">
-                        <div className="flex-1 min-w-0 pr-3 flex flex-col gap-0.5">
+                        <div className="flex-1 min-w-0 pr-2 flex flex-col gap-0.5">
                           <span className="font-bold text-zinc-800 dark:text-zinc-200 text-xs line-clamp-1">{item.product.name}</span>
                           <span className="text-[10px] text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 font-semibold font-sans">
                             {getProductDisplayPrice(item.product).toFixed(2)} / unit
@@ -1567,18 +1718,18 @@ export default function DesktopPOS() {
                         </div>
 
                         {/* Quantity controls */}
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-2">
                           <div className="flex items-center bg-zinc-50 dark:bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg p-1">
                             <button
                               onClick={() => updateQuantity(item.product.id, -1)}
-                              className="p-1 hover:bg-zinc-205 dark:hover:bg-zinc-900 rounded text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition cursor-pointer"
+                              className="p-0.5 hover:bg-zinc-205 dark:hover:bg-zinc-900 rounded text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition cursor-pointer"
                             >
                               <Minus className="w-3 h-3" />
                             </button>
-                            <span className="px-2.5 text-xs font-extrabold font-sans text-zinc-800 dark:text-zinc-200">{item.quantity}</span>
+                            <span className="px-2 text-xs font-extrabold font-sans text-zinc-800 dark:text-zinc-200">{item.quantity}</span>
                             <button
                               onClick={() => addToCart(item.product)}
-                              className="p-1 hover:bg-zinc-205 dark:hover:bg-zinc-900 rounded text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition cursor-pointer"
+                              className="p-0.5 hover:bg-zinc-205 dark:hover:bg-zinc-900 rounded text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition cursor-pointer"
                             >
                               <Plus className="w-3 h-3" />
                             </button>
@@ -1647,17 +1798,7 @@ export default function DesktopPOS() {
                 </div>
 
                 {/* Calculations Block */}
-                <div className="p-4 border-t border-zinc-200 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-950/80 flex flex-col gap-4">
-                  <div className="flex justify-end items-center gap-3">
-                    <button
-                      onClick={clearCart}
-                      disabled={cart.length === 0}
-                      className="text-xs font-bold text-zinc-500 dark:text-zinc-400 hover:text-red-500 dark:text-zinc-450 dark:hover:text-red-400 disabled:opacity-40 transition cursor-pointer"
-                    >
-                      {t('clearCartButton')}
-                    </button>
-                  </div>
-
+                <div className="p-3 border-t border-zinc-200 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-950/80 flex flex-col gap-3">
                   {/* Calculations breakdown */}
                   <div className="flex flex-col gap-1.5 border-t border-b border-zinc-200 dark:border-zinc-800/60 py-3 font-sans text-xs">
                     <div className="flex justify-between text-zinc-500 dark:text-zinc-400 font-medium">
@@ -1688,8 +1829,8 @@ export default function DesktopPOS() {
                         onClick={() => setPaymentMethod('CASH')}
                         className={`py-2 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 border transition cursor-pointer ${
                           paymentMethod === 'CASH'
-                            ? 'bg-white dark:bg-zinc-950 border-transparent text-white dark:bg-white dark:text-zinc-950'
-                            : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-850 text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-800 dark:text-zinc-200'
+                            ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
+                            : 'bg-white border-zinc-200 text-zinc-500 hover:text-zinc-800 dark:bg-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
                         }`}
                       >
                         <DollarSign className="w-3.5 h-3.5" />
@@ -1699,8 +1840,8 @@ export default function DesktopPOS() {
                         onClick={() => setPaymentMethod('CARD')}
                         className={`py-2 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 border transition cursor-pointer ${
                           paymentMethod === 'CARD'
-                            ? 'bg-white dark:bg-zinc-950 border-transparent text-white dark:bg-white dark:text-zinc-950'
-                            : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-850 text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-800 dark:text-zinc-200'
+                            ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
+                            : 'bg-white border-zinc-200 text-zinc-500 hover:text-zinc-800 dark:bg-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
                         }`}
                       >
                         <CreditCard className="w-3.5 h-3.5" />
@@ -1710,8 +1851,8 @@ export default function DesktopPOS() {
                         onClick={() => setPaymentMethod('MOBILE')}
                         className={`py-2 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 border transition cursor-pointer ${
                           paymentMethod === 'MOBILE'
-                            ? 'bg-white dark:bg-zinc-950 border-transparent text-white dark:bg-white dark:text-zinc-950'
-                            : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-850 text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-800 dark:text-zinc-200'
+                            ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
+                            : 'bg-white border-zinc-200 text-zinc-500 hover:text-zinc-800 dark:bg-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
                         }`}
                       >
                         <Wallet className="w-3.5 h-3.5" />
@@ -1724,7 +1865,7 @@ export default function DesktopPOS() {
                     <button
                       onClick={handleCheckoutSubmit}
                       disabled={cart.length === 0}
-                      className="w-full bg-white dark:bg-zinc-950 hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 text-white font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
+                      className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
                     >
                       <Receipt className="w-4 h-4" />
                       {t('payPrintButton')} ({totals.total.toFixed(2)})
@@ -1859,9 +2000,13 @@ export default function DesktopPOS() {
                           const marginPercentage = product.base_cost > 0 ? (margin / product.base_cost) * 100 : 0;
                           return (
                             <tr key={product.id} className="border-b border-zinc-200 dark:border-zinc-900 hover:bg-zinc-900/20 transition">                              <td className="py-3.5 px-4 font-mono font-bold text-zinc-650 dark:text-zinc-500 dark:text-zinc-400">
-                                <span className="text-[10px] bg-zinc-150 dark:bg-zinc-800 text-zinc-750 dark:text-zinc-300 px-2 py-0.5 rounded mr-2 border border-zinc-200 dark:border-zinc-700/50">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedProductDetails(product)}
+                                  className="text-[10px] bg-zinc-150 dark:bg-zinc-800 text-zinc-750 dark:text-zinc-300 px-2 py-0.5 rounded mr-2 border border-zinc-200 dark:border-zinc-700/50 hover:border-zinc-500 hover:underline cursor-pointer"
+                                >
                                   {product.sku}
-                                </span>
+                                </button>
                                 <span className="text-[10px] text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 dark:text-zinc-600">{product.barcode || 'N/A'}</span>
                               </td>
                               <td className="py-3.5 px-4 font-bold text-zinc-850 dark:text-zinc-200">{product.name}</td>
@@ -1892,9 +2037,9 @@ export default function DesktopPOS() {
                 </div>
               </div>
 
-              {/* Product Detail Drawer Side Panel */}
+              {/* Product dedicated detail view */}
               {selectedProductDetails && (
-                <div className="w-80 ml-6 bg-white dark:bg-zinc-900 border border-zinc-250 dark:border-zinc-200 dark:border-zinc-800 rounded-3xl p-5 flex flex-col justify-between shadow-xl dark:shadow-none animate-in slide-in-from-right duration-150">
+                <div className="fixed inset-0 z-50 bg-zinc-50 dark:bg-zinc-950 p-8 overflow-y-auto flex flex-col justify-between animate-in fade-in duration-150">
                   <div className="flex flex-col gap-5 text-left">
                     <div className="flex justify-between items-start border-b border-zinc-200 dark:border-zinc-800 pb-3">
                       <div>
@@ -1905,13 +2050,27 @@ export default function DesktopPOS() {
                       </div>
                       <button 
                         onClick={() => setSelectedProductDetails(null)}
-                        className="p-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-white transition cursor-pointer"
+                        className="px-3 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg text-zinc-700 dark:text-zinc-300 transition cursor-pointer flex items-center gap-2 text-xs font-bold"
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <ArrowLeft className="w-4 h-4" /> {t('backToList')}
                       </button>
                     </div>
 
                     <div className="flex flex-col gap-4 text-xs">
+                      <div className="w-full max-w-xl h-72 self-center rounded-2xl overflow-hidden bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex items-center justify-center">
+                        {getProductImageUrl(selectedProductDetails, false) ? (
+                          <img
+                            src={getProductImageUrl(selectedProductDetails, false)!}
+                            alt={selectedProductDetails.name}
+                            className="w-full h-full object-contain"
+                          />
+                        ) : (
+                          <div className="flex flex-col items-center gap-2 text-zinc-400 dark:text-zinc-600">
+                            <Package className="w-14 h-14" />
+                            <span className="font-semibold">Sin imagen</span>
+                          </div>
+                        )}
+                      </div>
                       {selectedProductDetails.description && (
                         <div className="flex flex-col gap-1">
                           <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Description</span>
@@ -2065,7 +2224,11 @@ export default function DesktopPOS() {
                               {client.identification_number || 'Walk-In'}
                             </span>
                           </td>
-                          <td className="py-3.5 px-4 font-bold text-zinc-850 dark:text-zinc-200">{client.name}</td>
+                          <td className="py-3.5 px-4 font-bold text-zinc-850 dark:text-zinc-200">
+                            <button type="button" onClick={() => setSelectedClientDetails(client)} className="hover:underline hover:text-zinc-950 dark:hover:text-white cursor-pointer text-left">
+                              {client.name}
+                            </button>
+                          </td>
                           <td className="py-3.5 px-4 text-zinc-700 dark:text-zinc-300 font-mono">{client.phone || '—'}</td>
                           <td className="py-3.5 px-4 text-zinc-500 dark:text-zinc-400 dark:text-zinc-450">{client.email || '—'}</td>
                           <td className="py-3.5 px-4 text-center">
@@ -2162,7 +2325,9 @@ export default function DesktopPOS() {
                       {completedInvoices.map((inv) => (
                         <tr key={inv.id} className="border-b border-zinc-150 dark:border-zinc-850 hover:bg-zinc-50 dark:hover:bg-zinc-900/20 transition">
                           <td className="py-3.5 px-4 font-mono font-bold text-zinc-750 dark:text-zinc-300 truncate max-w-[140px]" title={inv.id}>
-                            {(inv as any).invoice_number || inv.id}
+                            <button type="button" onClick={() => setSelectedInvoiceDetails(inv)} className="hover:underline hover:text-zinc-950 dark:hover:text-white cursor-pointer text-left max-w-full truncate">
+                              {(inv as any).invoice_number || inv.id}
+                            </button>
                           </td>
                           <td className="py-3.5 px-4 font-bold text-zinc-850 dark:text-zinc-200">
                             {getClientName(inv.client_id)}
@@ -2210,6 +2375,151 @@ export default function DesktopPOS() {
             </div>
           )}
 
+          {/* TAB: DOCUMENT SYNC */}
+          {activeTab === 'sync' && (
+            <div className="flex-1 bg-zinc-100/10 dark:bg-zinc-950/20 overflow-hidden w-full h-full p-6 text-left flex flex-col gap-6 font-sans">
+              <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-900 pb-4">
+                <div>
+                  <h2 className="text-xl font-black text-zinc-800 dark:text-white tracking-tight flex items-center gap-2">
+                    <CloudCog className="w-5.5 h-5.5 text-zinc-700 dark:text-zinc-300" />
+                    {t('syncDocumentsTitle')}
+                  </h2>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">{t('syncDocumentsDescription')}</p>
+                </div>
+                <button
+                  onClick={handleSyncNow}
+                  disabled={hookSyncing || !isOnline}
+                  className="px-4 py-2 bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
+                >
+                  <RefreshCw className={`w-4 h-4 ${hookSyncing ? 'animate-spin' : ''}`} />
+                  {t('retrySyncButton')}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-4 gap-3">
+                {([
+                  ['pending', t('statusPending'), 'text-orange-600 dark:text-orange-400'],
+                  ['syncing', t('statusSyncing'), 'text-blue-600 dark:text-blue-400'],
+                  ['failed', t('statusFailed'), 'text-red-600 dark:text-red-400'],
+                  ['synced', t('statusSynced'), 'text-emerald-600 dark:text-emerald-400'],
+                ] as const).map(([status, label, color]) => (
+                  <div key={status} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/40 p-3">
+                    <p className="text-[10px] uppercase font-bold text-zinc-500 dark:text-zinc-400">{label}</p>
+                    <p className={`text-2xl font-black mt-1 ${color}`}>
+                      {[...syncDocuments, ...syncQuotes].filter(document => (document.sync_status || (document.is_synced ? 'synced' : 'pending')) === status).length}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex-1 overflow-y-auto border border-zinc-200 dark:border-zinc-900 rounded-2xl bg-white dark:bg-zinc-950/40 scrollbar shadow-sm dark:shadow-none">
+                {syncDocuments.length === 0 && syncQuotes.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center gap-3 text-center">
+                    <CloudCog className="w-9 h-9 text-zinc-400" />
+                    <p className="text-xs font-bold text-zinc-700 dark:text-zinc-300">{t('noSyncDocuments')}</p>
+                  </div>
+                ) : (
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-zinc-50 dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-900 text-[10px] text-zinc-500 font-bold uppercase tracking-wider">
+                        <th className="py-3 px-4">{t('documentLabel')}</th>
+                        <th className="py-3 px-4">{t('checkoutDateHeader')}</th>
+                        <th className="py-3 px-4 text-right">{t('totalSaleHeader')}</th>
+                        <th className="py-3 px-4 text-center">{t('syncStatusHeader')}</th>
+                        <th className="py-3 px-4">{t('lastAttemptLabel')}</th>
+                        <th className="py-3 px-4 text-center">{t('actionsHeader')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {syncDocuments.map(invoice => {
+                        const status = invoice.sync_status || (invoice.is_synced ? 'synced' : 'pending');
+                        const statusStyles = status === 'synced'
+                          ? 'text-emerald-600 bg-emerald-50 border-emerald-200 dark:text-emerald-400 dark:bg-emerald-500/10 dark:border-emerald-500/20'
+                          : status === 'failed'
+                            ? 'text-red-600 bg-red-50 border-red-200 dark:text-red-400 dark:bg-red-500/10 dark:border-red-500/20'
+                            : status === 'syncing'
+                              ? 'text-blue-600 bg-blue-50 border-blue-200 dark:text-blue-400 dark:bg-blue-500/10 dark:border-blue-500/20'
+                              : 'text-orange-600 bg-orange-50 border-orange-200 dark:text-orange-400 dark:bg-orange-500/10 dark:border-orange-500/20';
+                        return (
+                          <tr key={invoice.id} className="border-b border-zinc-100 dark:border-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-900/30">
+                            <td className="py-3 px-4 font-mono font-bold text-zinc-800 dark:text-zinc-200 max-w-[220px] truncate">
+                              <button type="button" onClick={() => setSelectedInvoiceDetails(invoice)} className="hover:underline hover:text-zinc-950 dark:hover:text-white cursor-pointer text-left max-w-full truncate">
+                                {invoice.invoice_number || invoice.id}
+                              </button>
+                            </td>
+                            <td className="py-3 px-4 text-zinc-500 dark:text-zinc-400">{new Date(invoice.created_at).toLocaleString()}</td>
+                            <td className="py-3 px-4 text-right font-bold text-zinc-800 dark:text-zinc-200">{invoice.total.toFixed(2)}</td>
+                            <td className="py-3 px-4 text-center">
+                              <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[9px] uppercase font-bold ${statusStyles}`}>
+                                {status === 'failed' && <AlertCircle className="w-3 h-3" />}
+                                {status === 'syncing' && <RefreshCw className="w-3 h-3 animate-spin" />}
+                                {status === 'pending' && <Clock3 className="w-3 h-3" />}
+                                {status === 'synced' && <ShieldCheck className="w-3 h-3" />}
+                                {t(`status${status.charAt(0).toUpperCase()}${status.slice(1)}`)}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-zinc-500 dark:text-zinc-400">{invoice.last_sync_attempt_at ? new Date(invoice.last_sync_attempt_at).toLocaleString() : t('neverLabel')}</td>
+                            <td className="py-3 px-4 text-center whitespace-nowrap">
+                              <button onClick={() => setSelectedInvoiceDetails(invoice)} className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800" title={t('viewDetailsTitle')}>
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              {canModifyInvoice(invoice) && (
+                                <>
+                                  <button onClick={() => handleEditInvoice(invoice)} className="p-1.5 ml-1 rounded-lg border border-blue-200 dark:border-blue-900 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30" title={t('editInvoiceButton')}>
+                                    <Edit className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button onClick={() => setInvoicePendingDelete(invoice)} className="p-1.5 ml-1 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30" title={t('deleteInvoiceButton')}>
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {syncQuotes.map(quote => {
+                        const status = quote.sync_status || (quote.is_synced ? 'synced' : 'pending');
+                        const statusStyles = status === 'synced'
+                          ? 'text-emerald-600 bg-emerald-50 border-emerald-200 dark:text-emerald-400 dark:bg-emerald-500/10 dark:border-emerald-500/20'
+                          : status === 'failed'
+                            ? 'text-red-600 bg-red-50 border-red-200 dark:text-red-400 dark:bg-red-500/10 dark:border-red-500/20'
+                            : status === 'syncing'
+                              ? 'text-blue-600 bg-blue-50 border-blue-200 dark:text-blue-400 dark:bg-blue-500/10 dark:border-blue-500/20'
+                              : 'text-orange-600 bg-orange-50 border-orange-200 dark:text-orange-400 dark:bg-orange-500/10 dark:border-orange-500/20';
+                        return (
+                          <tr key={`quote-${quote.id}`} className="border-b border-zinc-100 dark:border-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-900/30">
+                            <td className="py-3 px-4 font-mono font-bold text-zinc-800 dark:text-zinc-200 max-w-[220px] truncate">
+                              <button type="button" onClick={() => setSelectedQuoteDetails(quote)} className="hover:underline cursor-pointer text-left max-w-full truncate flex items-center gap-1.5">
+                                <FileText className="w-3.5 h-3.5 shrink-0" /> {quote.quote_number || quote.id}
+                              </button>
+                            </td>
+                            <td className="py-3 px-4 text-zinc-500 dark:text-zinc-400">{new Date(quote.created_at).toLocaleString()}</td>
+                            <td className="py-3 px-4 text-right font-bold text-zinc-800 dark:text-zinc-200">{quote.total.toFixed(2)}</td>
+                            <td className="py-3 px-4 text-center">
+                              <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[9px] uppercase font-bold ${statusStyles}`}>
+                                {status === 'failed' && <AlertCircle className="w-3 h-3" />}
+                                {status === 'syncing' && <RefreshCw className="w-3 h-3 animate-spin" />}
+                                {status === 'pending' && <Clock3 className="w-3 h-3" />}
+                                {status === 'synced' && <ShieldCheck className="w-3 h-3" />}
+                                {t(`status${status.charAt(0).toUpperCase()}${status.slice(1)}`)}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-zinc-500 dark:text-zinc-400">{quote.last_sync_attempt_at ? new Date(quote.last_sync_attempt_at).toLocaleString() : t('neverLabel')}</td>
+                            <td className="py-3 px-4 text-center">
+                              <button onClick={() => setSelectedQuoteDetails(quote)} className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* TAB 5: QUOTES VIEW */}
           {activeTab === 'quotes' && (
             <div className="flex-1 bg-zinc-100/10 dark:bg-zinc-950/20 overflow-hidden w-full h-full p-6 text-left flex flex-col gap-6 font-sans">
@@ -2241,6 +2551,7 @@ export default function DesktopPOS() {
                         <th className="py-3 px-4">{t('validUntilLabel') || 'Vence el'}</th>
                         <th className="py-3 px-4 text-right">{t('totalSaleHeader') || 'Total'}</th>
                         <th className="py-3 px-4 text-center">Estado</th>
+                        <th className="py-3 px-4 text-center">{t('syncStatusHeader')}</th>
                         <th className="py-3 px-4 text-center">{t('actionsHeader')}</th>
                       </tr>
                     </thead>
@@ -2250,7 +2561,9 @@ export default function DesktopPOS() {
                         return (
                           <tr key={quote.id} className="border-b border-zinc-150 dark:border-zinc-850 hover:bg-zinc-50 dark:hover:bg-zinc-900/20 transition">
                             <td className="py-3.5 px-4 font-mono font-bold text-zinc-750 dark:text-zinc-300 truncate max-w-[140px]" title={quote.id}>
-                              {quote.id}
+                              <button type="button" onClick={() => setSelectedQuoteDetails(quote)} className="hover:underline hover:text-zinc-950 dark:hover:text-white cursor-pointer text-left max-w-full truncate">
+                                {quote.quote_number || quote.id}
+                              </button>
                             </td>
                             <td className="py-3.5 px-4 font-bold text-zinc-850 dark:text-zinc-200">
                               {getClientName(quote.client_id)}
@@ -2274,6 +2587,16 @@ export default function DesktopPOS() {
                                   Vigente
                                 </span>
                               )}
+                            </td>
+                            <td className="py-3.5 px-4 text-center font-bold">
+                              {(quote.sync_status || (quote.is_synced ? 'synced' : 'pending')) === 'synced' && (
+                                <span className="text-[9px] uppercase font-bold text-emerald-600 dark:text-emerald-400">{t('statusSynced')}</span>
+                              )}
+                              {(quote.sync_status || (quote.is_synced ? 'synced' : 'pending')) === 'pending' && (
+                                <span className="text-[9px] uppercase font-bold text-orange-600 dark:text-orange-400">{t('statusPending')}</span>
+                              )}
+                              {quote.sync_status === 'syncing' && <span className="text-[9px] uppercase font-bold text-blue-600 dark:text-blue-400">{t('statusSyncing')}</span>}
+                              {quote.sync_status === 'failed' && <span className="text-[9px] uppercase font-bold text-red-600 dark:text-red-400" title={quote.sync_error || ''}>{t('statusFailed')}</span>}
                             </td>
                             <td className="py-3.5 px-4 text-center">
                               <div className="flex items-center justify-center gap-1.5">
@@ -2398,7 +2721,7 @@ export default function DesktopPOS() {
           <div className="w-full max-w-md h-full bg-white dark:bg-zinc-950 border-l border-zinc-200 dark:border-zinc-900 shadow-2xl p-6 flex flex-col justify-between animate-in slide-in-from-right duration-200">
             <div className="flex flex-col gap-6">
               <div className="flex justify-between items-center pb-4 border-b border-zinc-200 dark:border-zinc-900">
-                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <h2 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2">
                   <Settings className="w-5 h-5 text-zinc-500 dark:text-zinc-400 dark:text-zinc-400" />
                   {t('terminalConfigurationHeader')}
                 </h2>
@@ -2544,12 +2867,12 @@ export default function DesktopPOS() {
       {showSuccessModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/60 backdrop-blur-sm animate-fade-in">
           <div className="w-full max-w-lg glass-panel rounded-3xl p-6 shadow-2xl border border-zinc-200 dark:border-zinc-800 text-center flex flex-col items-center gap-5 animate-in fade-in zoom-in-95 duration-150">
-            <div className="w-14 h-14 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center animate-bounce mt-2 shadow-inner glow-emerald">
+            <div className="w-14 h-14 rounded-full bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center animate-bounce mt-2 shadow-inner glow-emerald">
               <CheckCircle2 className="w-8 h-8" />
             </div>
 
             <div>
-              <h2 className="text-lg font-black text-white flex items-center justify-center gap-1.5">
+              <h2 className="text-lg font-black text-zinc-900 dark:text-white flex items-center justify-center gap-1.5">
                 {t('transactionCompletedHeader')}
               </h2>
               <p className="text-zinc-500 dark:text-zinc-400 text-xs mt-1">{t('drawerTriggeredSub')}</p>
@@ -2562,11 +2885,11 @@ export default function DesktopPOS() {
                   <Receipt className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 dark:text-zinc-400" />
                   {t('thermalPreviewTitle')}
                 </span>
-                <span className="text-[9px] uppercase font-extrabold text-zinc-500 dark:text-zinc-400 bg-zinc-900 px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-800">
+                <span className="text-[9px] uppercase font-extrabold text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-900 px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-800">
                   {t('80mmLabel')}
                 </span>
               </div>
-              <pre className="w-full h-64 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-2xl p-4 text-[10px] text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 font-mono overflow-y-auto leading-relaxed select-text select-all">
+              <pre className="w-full h-64 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-2xl p-4 text-[10px] text-zinc-700 dark:text-zinc-400 font-mono overflow-y-auto leading-relaxed select-text select-all">
                 {lastPrintedReceipt}
               </pre>
             </div>
@@ -2584,7 +2907,7 @@ export default function DesktopPOS() {
                     setToast({ message: t('toastRePrintTrigger'), type: 'success' });
                   }
                 }}
-                className="flex-1 py-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-700 text-zinc-700 dark:text-zinc-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
+                className="flex-1 py-3 bg-white hover:bg-zinc-100 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-300 dark:border-zinc-800 text-zinc-800 dark:text-zinc-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
               >
                 <Receipt className="w-3.5 h-3.5" /> {t('reprintReceiptButton')}
               </button>
@@ -2601,9 +2924,13 @@ export default function DesktopPOS() {
 
       {/* Floating UI Toast Message */}
       {toast && (
-        <div className="fixed bottom-6 right-6 z-50 max-w-sm p-4 rounded-2xl shadow-xl flex items-center gap-3 border animate-in slide-in-from-bottom-4 duration-200 select-all glass-panel border-indigo-500/20">
-          <div className={`w-2.5 h-2.5 rounded-full ${toast.type === 'success' ? 'bg-emerald-400 animate-pulse' : 'bg-red-400 animate-pulse'}`} />
-          <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">{toast.message}</span>
+        <div className={`fixed bottom-6 right-6 z-50 max-w-sm p-4 rounded-2xl shadow-xl flex items-center gap-3 border animate-in slide-in-from-bottom-4 duration-200 select-all ${
+          toast.type === 'error'
+            ? 'bg-red-600 border-red-700 shadow-red-900/25'
+            : 'glass-panel border-indigo-500/20'
+        }`}>
+          <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${toast.type === 'success' ? 'bg-emerald-400 animate-pulse' : 'bg-white'}`} />
+          <span className={`text-xs font-semibold ${toast.type === 'error' ? 'text-white' : 'text-zinc-800 dark:text-zinc-200'}`}>{toast.message}</span>
         </div>
       )}
 
@@ -2669,28 +2996,28 @@ export default function DesktopPOS() {
         </div>
       )}
 
-      {/* DRAWER: Client Details */}
+      {/* PAGE: Client Details */}
       {selectedClientDetails && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
-          <div className="w-full max-w-md h-full bg-white dark:bg-zinc-950 border-l border-zinc-200 dark:border-zinc-900 shadow-2xl p-6 flex flex-col justify-between animate-in slide-in-from-right duration-200">
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-zinc-50 dark:bg-zinc-950">
+          <div className="w-full max-w-6xl min-h-full mx-auto p-8 flex flex-col justify-between animate-in fade-in duration-200">
             <div className="flex flex-col gap-6">
               <div className="flex justify-between items-center pb-4 border-b border-zinc-200 dark:border-zinc-900">
-                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <h2 className="text-xl font-black text-zinc-900 dark:text-white flex items-center gap-2">
                   <User className="w-5 h-5 text-zinc-700 dark:text-zinc-400" />
                   {t('clientsDirectory')}
                 </h2>
                 <button 
                   onClick={() => setSelectedClientDetails(null)}
-                  className="p-1.5 hover:bg-zinc-900 rounded-lg text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 hover:text-white transition cursor-pointer"
+                  className="px-3 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg text-zinc-700 dark:text-zinc-300 transition cursor-pointer flex items-center gap-2 text-xs font-bold"
                 >
-                  <X className="w-4 h-4" />
+                  <ArrowLeft className="w-4 h-4" /> {t('backToList')}
                 </button>
               </div>
 
               <div className="flex flex-col gap-5 text-left">
                 <div className="flex flex-col gap-1">
                   <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('fullNameHeader')}</span>
-                  <span className="text-sm font-bold text-white">{selectedClientDetails.name}</span>
+                  <span className="text-lg font-bold text-zinc-900 dark:text-white">{selectedClientDetails.name}</span>
                 </div>
                 <div className="flex flex-col gap-1">
                   <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('taxIdLabel')}</span>
@@ -2840,21 +3167,21 @@ export default function DesktopPOS() {
         </div>
       )}
 
-      {/* DRAWER: Invoice Details */}
+      {/* PAGE: Invoice Details */}
       {selectedInvoiceDetails && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
-          <div className="w-full max-w-lg h-full bg-white dark:bg-zinc-950 border-l border-zinc-200 dark:border-zinc-900 shadow-2xl p-6 flex flex-col justify-between animate-in slide-in-from-right duration-200 text-left">
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-zinc-50 dark:bg-zinc-950">
+          <div className="w-full max-w-6xl min-h-full mx-auto p-8 flex flex-col justify-between animate-in fade-in duration-200 text-left">
             <div className="flex flex-col gap-6 overflow-hidden h-full">
               <div className="flex justify-between items-center pb-4 border-b border-zinc-200 dark:border-zinc-900">
-                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <h2 className="text-xl font-black text-zinc-900 dark:text-white flex items-center gap-2">
                   <Receipt className="w-5 h-5 text-zinc-700 dark:text-zinc-400" />
                   {t('viewInvoiceHeader')}
                 </h2>
                 <button 
                   onClick={() => setSelectedInvoiceDetails(null)}
-                  className="p-1.5 hover:bg-zinc-900 rounded-lg text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 hover:text-white transition cursor-pointer"
+                  className="px-3 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg text-zinc-700 dark:text-zinc-300 transition cursor-pointer flex items-center gap-2 text-xs font-bold"
                 >
-                  <X className="w-4 h-4" />
+                  <ArrowLeft className="w-4 h-4" /> {t('backToList')}
                 </button>
               </div>
 
@@ -2862,11 +3189,11 @@ export default function DesktopPOS() {
                 {/* Meta details */}
                 <div className="grid grid-cols-2 gap-4 bg-zinc-50/50 dark:bg-zinc-950/40 p-4 rounded-2xl border border-zinc-200 dark:border-zinc-800/60 text-xs">
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">Reference</span>
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('referenceLabel')}</span>
                     <span className="font-mono font-bold text-zinc-800 dark:text-zinc-200 break-all">{selectedInvoiceDetails.id}</span>
                   </div>
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">Date & Time</span>
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('dateTimeLabel')}</span>
                     <span className="text-zinc-700 dark:text-zinc-300 font-semibold">{new Date(selectedInvoiceDetails.created_at).toLocaleString()}</span>
                   </div>
                   <div className="flex flex-col gap-0.5">
@@ -2876,18 +3203,39 @@ export default function DesktopPOS() {
                   <div className="flex flex-col gap-0.5">
                     <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('syncStatusHeader')}</span>
                     <span>
-                      {selectedInvoiceDetails.is_synced === 1 ? (
-                        <span className="text-emerald-400 font-bold">{t('statusSynced')}</span>
-                      ) : (
-                        <span className="text-orange-400 font-bold">{t('statusPending')}</span>
+                      {(selectedInvoiceDetails.sync_status || (selectedInvoiceDetails.is_synced ? 'synced' : 'pending')) === 'synced' && (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-bold">{t('statusSynced')}</span>
+                      )}
+                      {(selectedInvoiceDetails.sync_status || (selectedInvoiceDetails.is_synced ? 'synced' : 'pending')) === 'pending' && (
+                        <span className="text-orange-600 dark:text-orange-400 font-bold">{t('statusPending')}</span>
+                      )}
+                      {selectedInvoiceDetails.sync_status === 'syncing' && (
+                        <span className="text-blue-600 dark:text-blue-400 font-bold">{t('statusSyncing')}</span>
+                      )}
+                      {selectedInvoiceDetails.sync_status === 'failed' && (
+                        <span className="text-red-600 dark:text-red-400 font-bold">{t('statusFailed')}</span>
                       )}
                     </span>
                   </div>
                 </div>
 
+                {selectedInvoiceDetails.sync_status === 'failed' && selectedInvoiceDetails.sync_error && (
+                  <div role="alert" className="p-4 rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/20 flex gap-3">
+                    <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <h3 className="text-xs font-black text-red-700 dark:text-red-300">{t('syncErrorDetailTitle')}</h3>
+                      <p className="text-xs leading-relaxed text-red-600 dark:text-red-400 mt-1 whitespace-pre-wrap">{selectedInvoiceDetails.sync_error}</p>
+                      <p className="text-[10px] text-red-500 dark:text-red-500 mt-2">
+                        {t('syncAttemptsLabel')}: {selectedInvoiceDetails.sync_attempts || 0}
+                        {selectedInvoiceDetails.last_sync_attempt_at ? ` · ${new Date(selectedInvoiceDetails.last_sync_attempt_at).toLocaleString()}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 {/* Billing Address Card */}
                 <div className="bg-zinc-50/50 dark:bg-zinc-950/40 p-4 rounded-2xl border border-zinc-200 dark:border-zinc-800/60 text-xs">
-                  <h3 className="font-bold text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 uppercase text-[9px] mb-2 tracking-wider">Billed To</h3>
+                  <h3 className="font-bold text-zinc-500 dark:text-zinc-400 uppercase text-[9px] mb-2 tracking-wider">{t('billedToLabel')}</h3>
                   <div className="flex flex-col gap-1">
                     <p className="font-bold text-zinc-800 dark:text-zinc-200">{getClientName(selectedInvoiceDetails.client_id)}</p>
                     <p className="text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">ID: {selectedInvoiceDetails.client_id}</p>
@@ -2932,6 +3280,24 @@ export default function DesktopPOS() {
             </div>
 
             <div className="flex gap-3 pt-6 border-t border-zinc-200 dark:border-zinc-900">
+              {canModifyInvoice(selectedInvoiceDetails) && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleEditInvoice(selectedInvoiceDetails)}
+                    className="px-4 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition"
+                  >
+                    <Edit className="w-4 h-4" /> {t('editInvoiceButton')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInvoicePendingDelete(selectedInvoiceDetails)}
+                    className="px-4 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition"
+                  >
+                    <Trash2 className="w-4 h-4" /> {t('deleteInvoiceButton')}
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -2964,7 +3330,7 @@ export default function DesktopPOS() {
                     setToast({ message: t('toastRePrintTrigger'), type: 'success' });
                   }
                 }}
-                className="w-full bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition active:scale-95 glow-neutral"
+                className="flex-1 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition active:scale-95 glow-neutral"
               >
                 <Receipt className="w-4 h-4" /> {t('reprintReceiptButton')}
               </button>
@@ -2973,21 +3339,43 @@ export default function DesktopPOS() {
         </div>
       )}
 
-      {/* DRAWER: Quote Details */}
+      {/* MODAL: Delete unsynced invoice */}
+      {invoicePendingDelete && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-6 bg-black/60 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-white dark:bg-zinc-950 rounded-3xl p-6 shadow-2xl border border-zinc-200 dark:border-zinc-800 text-left">
+            <div className="w-11 h-11 rounded-full bg-red-100 dark:bg-red-950/40 text-red-600 dark:text-red-400 flex items-center justify-center mb-4">
+              <Trash2 className="w-5 h-5" />
+            </div>
+            <h2 className="text-base font-black text-zinc-900 dark:text-white">{t('deleteInvoiceConfirmTitle')}</h2>
+            <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400 mt-2">{t('deleteInvoiceConfirmDescription')}</p>
+            <p className="mt-3 px-3 py-2 rounded-lg bg-zinc-100 dark:bg-zinc-900 font-mono text-[10px] text-zinc-700 dark:text-zinc-300 break-all">{invoicePendingDelete.id}</p>
+            <div className="flex gap-3 mt-6">
+              <button onClick={() => setInvoicePendingDelete(null)} className="flex-1 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 text-xs font-bold hover:bg-zinc-100 dark:hover:bg-zinc-900">
+                {t('cancelButtonText')}
+              </button>
+              <button onClick={handleDeleteInvoice} className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center justify-center gap-2">
+                <Trash2 className="w-4 h-4" /> {t('deleteInvoiceButton')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PAGE: Quote Details */}
       {selectedQuoteDetails && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
-          <div className="w-full max-w-lg h-full bg-white dark:bg-zinc-950 border-l border-zinc-200 dark:border-zinc-900 shadow-2xl p-6 flex flex-col justify-between animate-in slide-in-from-right duration-200 text-left">
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-zinc-50 dark:bg-zinc-950">
+          <div className="w-full max-w-6xl min-h-full mx-auto p-8 flex flex-col justify-between animate-in fade-in duration-200 text-left">
             <div className="flex flex-col gap-6 overflow-hidden h-full">
               <div className="flex justify-between items-center pb-4 border-b border-zinc-200 dark:border-zinc-900">
-                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <h2 className="text-xl font-black text-zinc-900 dark:text-white flex items-center gap-2">
                   <FileText className="w-5 h-5 text-zinc-700 dark:text-zinc-400" />
                   {t('viewQuoteHeader')}
                 </h2>
                 <button 
                   onClick={() => setSelectedQuoteDetails(null)}
-                  className="p-1.5 hover:bg-zinc-900 rounded-lg text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 hover:text-white transition cursor-pointer"
+                  className="px-3 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg text-zinc-700 dark:text-zinc-300 transition cursor-pointer flex items-center gap-2 text-xs font-bold"
                 >
-                  <X className="w-4 h-4" />
+                  <ArrowLeft className="w-4 h-4" /> {t('backToList')}
                 </button>
               </div>
 
@@ -3011,6 +3399,16 @@ export default function DesktopPOS() {
                     <span className="text-zinc-700 dark:text-zinc-300 font-semibold">{new Date(selectedQuoteDetails.updated_at).toLocaleString()}</span>
                   </div>
                 </div>
+
+                {selectedQuoteDetails.sync_status === 'failed' && selectedQuoteDetails.sync_error && (
+                  <div role="alert" className="p-4 rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/20 flex gap-3">
+                    <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0" />
+                    <div>
+                      <h3 className="text-xs font-black text-red-700 dark:text-red-300">{t('quoteSyncErrorTitle')}</h3>
+                      <p className="text-xs text-red-600 dark:text-red-400 mt-1">{selectedQuoteDetails.sync_error}</p>
+                    </div>
+                  </div>
+                )}
 
                 {/* Billed Client Card */}
                 <div className="bg-zinc-50/50 dark:bg-zinc-950/40 p-4 rounded-2xl border border-zinc-200 dark:border-zinc-800/60">
@@ -3064,18 +3462,20 @@ export default function DesktopPOS() {
             </div>
 
             <div className="flex gap-3 pt-6 border-t border-zinc-200 dark:border-zinc-900">
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingQuote(selectedQuoteDetails);
-                  setEditQuoteNotes(selectedQuoteDetails.notes || '');
-                  const days = Math.round((new Date(selectedQuoteDetails.valid_until).getTime() - new Date(selectedQuoteDetails.created_at).getTime()) / (1000 * 60 * 60 * 24));
-                  setEditQuoteValidityDays(days > 0 ? days : 15);
-                }}
-                className="flex-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-400 hover:text-indigo-300 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer"
-              >
-                <Edit className="w-4 h-4" /> {t('quoteNotesLabel')} / Validez
-              </button>
+              {selectedQuoteDetails.is_synced !== 1 && selectedQuoteDetails.sync_status !== 'syncing' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingQuote(selectedQuoteDetails);
+                    setEditQuoteNotes(selectedQuoteDetails.notes || '');
+                    const days = Math.round((new Date(selectedQuoteDetails.valid_until).getTime() - new Date(selectedQuoteDetails.created_at).getTime()) / (1000 * 60 * 60 * 24));
+                    setEditQuoteValidityDays(days > 0 ? days : 15);
+                  }}
+                  className="flex-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-400 hover:text-indigo-300 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer"
+                >
+                  <Edit className="w-4 h-4" /> {t('quoteNotesLabel')} / Validez
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

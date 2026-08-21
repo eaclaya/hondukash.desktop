@@ -1,5 +1,5 @@
 {
-  "name": "hondukash.desktop",
+  "name": "hondukash",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -10,6 +10,8 @@
     "preview": "vite preview",
     "desktop:dev": "vite --config vite.desktop.config.ts",
     "desktop:build": "vite build --config vite.desktop.config.ts",
+    "build:macos": "tauri build --bundles app,dmg",
+    "build:windows": "tauri build --bundles nsis,msi",
     "tauri": "tauri"
   },
   "dependencies": {

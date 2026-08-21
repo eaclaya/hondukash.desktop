@@ -20,6 +20,11 @@ export interface LocalProduct {
   } | null;
   category?: { id: string; name: string } | null;
   stores?: Array<{ id: string; price: number | null }>;
+  images?: Array<{
+    id: string | number;
+    url: string;
+    thumb: string;
+  }>;
 }
 
 export interface LocalClient {
@@ -98,13 +103,22 @@ export interface PendingInvoice {
   discount_amount: number;
   payment_method: string;
   items: Array<{
+    id?: string;
     product_id: string;
     quantity: number;
     price: number;
     tax_amount: number;
+    discount_amount?: number;
+    total?: number;
+    sku?: string | null;
   }>;
   created_at: string;
   is_synced: number; // 0 = False, 1 = True
+  sync_status?: 'pending' | 'syncing' | 'synced' | 'failed';
+  sync_error?: string | null;
+  sync_attempts?: number;
+  last_sync_attempt_at?: string | null;
+  invoice_number?: string;
 }
 
 export interface SyncState {
@@ -120,15 +134,26 @@ export interface LocalQuote {
   tax_amount: number;
   discount_amount: number;
   items: Array<{
+    id?: string;
     product_id: string;
     quantity: number;
     price: number;
     tax_amount: number;
+    discount_amount?: number;
+    total?: number;
+    sku?: string | null;
   }>;
   created_at: string;
   updated_at: string;
   valid_until: string;
   notes?: string;
+  is_synced?: number;
+  sync_status?: 'pending' | 'syncing' | 'synced' | 'failed';
+  sync_error?: string | null;
+  sync_attempts?: number;
+  last_sync_attempt_at?: string | null;
+  quote_number?: string;
+  status?: string;
 }
 
 class HondukashLocalDB extends Dexie {
@@ -184,6 +209,26 @@ class HondukashLocalDB extends Dexie {
       priceLists: 'id, is_default, is_active',
       priceListProducts: 'id, price_list_id, product_id, store_id',
       pricingRules: 'id, name, rule_type, is_active',
+    });
+    this.version(5).stores({
+      products: 'id, name, sku, barcode',
+      clients: 'id, name, phone, price_list_id',
+      'tax-rates': 'id, name',
+      categories: 'id, name',
+      pendingInvoices: 'id, client_id, is_synced',
+      syncState: 'key',
+      quotes: 'id, client_id, is_synced, sync_status',
+      priceLists: 'id, is_default, is_active',
+      priceListProducts: 'id, price_list_id, product_id, store_id',
+      pricingRules: 'id, name, rule_type, is_active',
+    }).upgrade(async transaction => {
+      await transaction.table('quotes').toCollection().modify(quote => {
+        if (quote.is_synced === undefined) quote.is_synced = quote.id.startsWith('q-') ? 0 : 1;
+        if (!quote.sync_status) quote.sync_status = quote.is_synced === 1 ? 'synced' : 'pending';
+        quote.sync_error ??= null;
+        quote.sync_attempts ??= 0;
+        quote.last_sync_attempt_at ??= null;
+      });
     });
   }
 }
