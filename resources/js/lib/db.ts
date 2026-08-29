@@ -101,6 +101,7 @@ export interface PendingInvoice {
   total: number;
   tax_amount: number;
   discount_amount: number;
+  price_list_id?: string | null;
   payment_method: string;
   items: Array<{
     id?: string;
@@ -134,6 +135,7 @@ export interface LocalQuote {
   total: number;
   tax_amount: number;
   discount_amount: number;
+  price_list_id?: string | null;
   items: Array<{
     id?: string;
     product_id: string;

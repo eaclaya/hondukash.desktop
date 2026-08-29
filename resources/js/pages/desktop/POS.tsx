@@ -1054,6 +1054,7 @@ export default function DesktopPOS() {
         total: totals.total,
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
+        price_list_id: selectedPriceListId || null,
         payment_method: paymentMethod,
         items: totals.items.map((tItem: any) => ({
           product_id: tItem.product_id,
@@ -1143,6 +1144,7 @@ export default function DesktopPOS() {
         total: totals.total,
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
+        price_list_id: selectedPriceListId || null,
         items: totals.items.map((tItem: any) => ({
           product_id: tItem.product_id,
           quantity: tItem.quantity,

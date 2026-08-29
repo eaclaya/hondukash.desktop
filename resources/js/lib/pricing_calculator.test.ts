@@ -335,3 +335,27 @@ describe('cost floor', () => {
     expect(result.items[0].below_cost).toBe(false);
   });
 });
+
+describe('rounding', () => {
+  /**
+   * PHP 8.4 rounds the shortest round-trip decimal representation of a value,
+   * half away from zero. Scaling by a power of ten in JS does not: the
+   * multiplication can invent a .5 boundary the value never sat on, and the two
+   * sides then store different numbers for the same line.
+   */
+  it('rounds a tax tie the way the backend does rather than up', () => {
+    const calc = build({ products: [product({ base_price: 33.333 })] });
+
+    const item = calc.preview({ items: [line({ quantity: 3 })] }).items[0];
+
+    expect(item.tax_amount).toBe(14.9998);
+  });
+
+  it('still rounds a genuine half away from zero', () => {
+    const calc = build({ products: [product({ base_price: 0.615 })] });
+
+    const item = calc.preview({ items: [line()] }).items[0];
+
+    expect(item.tax_amount).toBe(0.0923);
+  });
+});

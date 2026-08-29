@@ -286,6 +286,7 @@ export function useSync() {
                 total: inv.total,
                 tax_amount: inv.tax_amount,
                 discount_amount: inv.discount_amount,
+                price_list_id: (inv as any).price_list_id ?? null,
                 payment_method: (inv.payment_type || 'CASH').toUpperCase(),
                 invoice_number: inv.invoice_number,
                 payment_type: inv.payment_type,
@@ -309,6 +310,7 @@ export function useSync() {
                 total: Number(quote.total || 0),
                 tax_amount: Number(quote.tax_amount || 0),
                 discount_amount: Number((quote as any).discount_amount || 0),
+                price_list_id: (quote as any).price_list_id ?? null,
                 items: existing?.items || [],
                 created_at: quote.created_at,
                 updated_at: quote.updated_at,
@@ -547,6 +549,7 @@ export function useSync() {
         subtotal: invoiceSubtotal,
         tax_amount: invoice.tax_amount,
         discount_amount: invoice.discount_amount,
+        price_list_id: invoice.price_list_id ?? null,
         total: invoice.total,
         items: invoice.items.map(item => {
           const itemSubtotal = item.price * item.quantity;
@@ -688,6 +691,7 @@ export function useSync() {
           subtotal: quote.total - quote.tax_amount + quote.discount_amount,
           tax_amount: quote.tax_amount,
           discount_amount: quote.discount_amount,
+          price_list_id: quote.price_list_id ?? null,
           total: quote.total,
           notes: quote.notes || null,
           items: quote.items.map(item => ({
@@ -697,6 +701,7 @@ export function useSync() {
             unit_price: item.price,
             discount_amount: item.discount_amount || 0,
             tax_amount: item.tax_amount,
+            tax_rate: item.tax_rate,
             total: item.total ?? (item.price * item.quantity + item.tax_amount - (item.discount_amount || 0)),
           })),
         };
