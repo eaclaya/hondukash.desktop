@@ -79,11 +79,19 @@ function formatQuoteSyncError(rawError: any): string {
   return 'El servidor rechazó la cotización. Revise sus datos e inténtelo nuevamente.';
 }
 
+/**
+ * Rows per sync page. The backend's MAX_PAGE_SIZE is 2000; asking for 500 was
+ * leaving a 4x reduction in round-trips unclaimed. A full catalogue sync is
+ * dominated by per-request latency, not by server work: a 500-row page costs
+ * roughly 3ms to produce and ~180ms to travel.
+ */
+const SYNC_PAGE_SIZE = 2000;
+
 export function useSync() {
   const [syncing, setSyncing] = useState(false);
 
   const syncEntity = async (
-    entityName: 'products' | 'clients' | 'tax-rates' | 'categories' | 'invoices' | 'invoice-items' | 'quotes' | 'quote-items' | 'product-stores' | 'price-lists' | 'price-list-products' | 'pricing-rules',
+    entityName: 'catalog' | 'products' | 'clients' | 'tax-rates' | 'categories' | 'invoices' | 'invoice-items' | 'quotes' | 'quote-items' | 'product-stores' | 'price-lists' | 'price-list-products' | 'pricing-rules',
     storeId: string,
     sinceTimestamp?: number
   ) => {
@@ -97,7 +105,7 @@ export function useSync() {
         // The backend controller reads `page_size`, not `limit` — this was
         // previously silently ignored (backend fell back to its own default,
         // which happens to also be 500, which is why this went unnoticed).
-        page_size: 500,
+        page_size: SYNC_PAGE_SIZE,
       };
 
       if (sinceTimestamp) params.last_pulled_at = sinceTimestamp;
@@ -125,7 +133,8 @@ export function useSync() {
       console.log(`[Sync Debug] Pulled entity: ${entityName}. API key: ${apiKey}. Created count: ${entityChanges.created?.length || 0}. Updated: ${entityChanges.updated?.length || 0}`);
 
       // Dexie table reference
-      const table = entityName === 'invoices' || entityName === 'invoice-items' ? db.pendingInvoices :
+      const table = entityName === 'catalog' ? db.products :
+                    entityName === 'invoices' || entityName === 'invoice-items' ? db.pendingInvoices :
                     entityName === 'quotes' || entityName === 'quote-items' ? db.quotes :
                     entityName === 'product-stores' ? db.products : 
                     entityName === 'price-lists' ? db.priceLists : 
@@ -134,7 +143,10 @@ export function useSync() {
                     entityName === 'tax-rates' ? (db as any)['tax-rates'] : 
                     (db as any)[entityName];
 
-      await db.transaction('rw', [table], async () => {
+      // Catalog writes two tables; Dexie throws outside the declared scope.
+      const scope = entityName === 'catalog' ? [db.products, db.priceListProducts] : [table];
+
+      await db.transaction('rw', scope, async () => {
         if (entityName === 'quote-items') {
           const upserts = [...entityChanges.created, ...entityChanges.updated];
           for (const quoteItem of upserts) {
@@ -192,6 +204,45 @@ export function useSync() {
               const items = invoice.items.filter((item: any) => !entityChanges.deleted.includes(item.id));
               if (items.length !== invoice.items.length) await db.pendingInvoices.update(invoice.id, { items });
             }
+          }
+        } else if (entityName === 'catalog') {
+          const upserts = [...entityChanges.created, ...entityChanges.updated];
+          if (upserts.length > 0) {
+            const ids = upserts.map((row: any) => row.id);
+            const existing = await db.products.bulkGet(ids);
+
+            const products = upserts.map((row: any, i: number) => {
+              const prev = existing[i];
+              const stores = [...(prev?.stores || [])];
+              if (row.stock && storeId) {
+                const price = row.stock.price !== undefined && row.stock.price !== null
+                  ? Number(row.stock.price)
+                  : null;
+                const at = stores.findIndex((st: any) => st.id === storeId);
+                if (at > -1) stores[at] = { id: storeId, price };
+                else stores.push({ id: storeId, price });
+              }
+              const { stock, price_overrides, ...productFields } = row;
+              return {
+                ...prev,
+                ...productFields,
+                stores,
+                quantity: row.stock ? Number(row.stock.quantity) : (prev?.quantity ?? 0),
+              };
+            });
+            await db.products.bulkPut(products);
+
+            await db.priceListProducts.where('product_id').anyOf(ids).delete();
+            const overrides = upserts.flatMap((row: any) =>
+              (row.price_overrides || []).map((o: any) => ({
+                id: o.id,
+                price_list_id: o.price_list_id,
+                product_id: row.id,
+                store_id: o.store_id || null,
+                price: Number(o.price),
+              }))
+            );
+            if (overrides.length > 0) await db.priceListProducts.bulkPut(overrides);
           }
         } else if (entityName === 'product-stores') {
           const upserts = [...entityChanges.created, ...entityChanges.updated];
@@ -313,8 +364,21 @@ export function useSync() {
       const lastSyncRecord = await db.syncState.get('last_sync_timestamp');
       const lastSyncTimestamp = lastSyncRecord?.value;
 
-      const entities: Array<'products' | 'clients' | 'tax-rates' | 'categories' | 'invoices' | 'invoice-items' | 'quotes' | 'quote-items' | 'product-stores' | 'price-lists' | 'price-list-products' | 'pricing-rules'> = [
-        'products',
+      let useCatalog = true;
+      try {
+        await api.get('/api/v1/sync/catalog', { params: { store_id: storeId, page_size: 1 } });
+      } catch (probe: any) {
+        if (probe?.response?.status === 404) {
+          useCatalog = false;
+          console.warn('[Sync] /sync/catalog unavailable; using legacy per-entity pulls.');
+        }
+      }
+
+      const catalogEntities: Array<'catalog' | 'products' | 'product-stores' | 'price-list-products'> =
+        useCatalog ? ['catalog'] : ['products', 'product-stores', 'price-list-products'];
+
+      const entities: Array<'catalog' | 'products' | 'clients' | 'tax-rates' | 'categories' | 'invoices' | 'invoice-items' | 'quotes' | 'quote-items' | 'product-stores' | 'price-lists' | 'price-list-products' | 'pricing-rules'> = [
+        ...catalogEntities.filter(e => e !== 'product-stores' && e !== 'price-list-products'),
         'clients',
         'tax-rates',
         'categories',
@@ -322,9 +386,9 @@ export function useSync() {
         'invoice-items',
         'quotes',
         'quote-items',
-        'product-stores',
+        ...catalogEntities.filter(e => e === 'product-stores'),
         'price-lists',
-        'price-list-products',
+        ...catalogEntities.filter(e => e === 'price-list-products'),
         'pricing-rules',
       ];
 
@@ -342,10 +406,11 @@ export function useSync() {
           const hasSyncedInvoiceItems = await db.syncState.get('last_sync_invoice_items');
           if (!hasSyncedInvoiceItems) entitySince = undefined;
         } else if (entity === 'product-stores') {
-          // Stock is computed from inventory movements. Those movements can
-          // change the current quantity without touching product_store's own
-          // updated_at value, so an incremental product-store pull can miss
-          // real stock changes. Always fetch the current store snapshot.
+          // Legacy path only. product_store.updated_at is not reliably moved by
+          // every writer, so this pull cannot trust it and re-fetches the whole
+          // store. The catalog path has no such problem: products.sync_touched_at
+          // is trigger-maintained from product_store and price_list_products, so
+          // a stock change is picked up by an indexed incremental scan.
           entitySince = undefined;
         } else if (entity === 'price-lists' || entity === 'price-list-products') {
           const hasSyncedPriceLists = await db.syncState.get('last_sync_price_lists');
