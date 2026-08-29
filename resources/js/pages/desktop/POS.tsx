@@ -37,11 +37,6 @@ const InvoiceItemRow = ({ item, t }: { item: any, t: any }) => {
   );
 };
 
-// The backend gates the below-cost discount on one thing: the
-// invoices:apply_deep_discount permission. This used to also pass anyone whose
-// role name merely contained "admin", which handed the bypass to roles that
-// were never granted it — and since sync stores client totals as sent, nothing
-// downstream re-applied the cost floor.
 const hasDeepDiscountPermission = (user: any): boolean =>
   user?.permissions?.includes('invoices:apply_deep_discount') === true ||
   user?.can_deep_discount === true;
@@ -325,8 +320,6 @@ export default function DesktopPOS() {
     return filtered;
   }, [clientSearchQuery]) || [];
 
-  // Products that are in stock come first, alphabetical within each group, so
-  // the 100-item cap is spent on items that can actually be sold.
   const byStockThenName = (a: LocalProduct, b: LocalProduct) => {
     const aInStock = Number(a.quantity ?? 0) > 0;
     const bInStock = Number(b.quantity ?? 0) > 0;
@@ -1067,9 +1060,6 @@ export default function DesktopPOS() {
           quantity: tItem.quantity,
           price: tItem.unit_price,
           tax_amount: tItem.tax_amount,
-          // Persisted so the sync payload can carry the line's real rate and
-          // discount. Without them useSync.ts pushed every line at a hardcoded
-          // 15% and a zero line discount, and the server stores what it's sent.
           tax_rate: tItem.tax_rate_value,
           discount_amount: tItem.discount_amount
         })),
@@ -1158,9 +1148,6 @@ export default function DesktopPOS() {
           quantity: tItem.quantity,
           price: tItem.unit_price,
           tax_amount: tItem.tax_amount,
-          // Persisted so the sync payload can carry the line's real rate and
-          // discount. Without them useSync.ts pushed every line at a hardcoded
-          // 15% and a zero line discount, and the server stores what it's sent.
           tax_rate: tItem.tax_rate_value,
           discount_amount: tItem.discount_amount
         })),
@@ -1195,9 +1182,6 @@ export default function DesktopPOS() {
       quote.items.forEach(item => {
         db.products.get(item.product_id).then(prod => {
           if (prod) {
-            // Repeated products merge into one line. consolidateLineItems() does
-            // the same server-side, so appending blindly here produced two lines
-            // for a cart the web app would have stored as one.
             setCart(prev => {
               const existing = prev.find(cartItem => cartItem.product.id === prod.id);
               if (existing) {

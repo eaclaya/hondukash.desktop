@@ -485,10 +485,6 @@ export function useSync() {
         total: invoice.total,
         items: invoice.items.map(item => {
           const itemSubtotal = item.price * item.quantity;
-          // The line's own rate, resolved by the pricing calculator and stored
-          // with the invoice. The previous `?? 15.0` fallback was unreachable
-          // as a fallback and reachable as a default: nothing wrote tax_rate,
-          // so every line — exempt or otherwise — synced at 15%.
           const taxRate = (item as any).tax_rate ?? 0;
           const itemDiscount = (item as any).discount_amount ?? 0;
           return {
@@ -496,9 +492,6 @@ export function useSync() {
             product_server_id: item.product_id,
             quantity: item.quantity,
             unit_price: item.price,
-            // Sent per line, matching the quote payload. Omitting it left the
-            // server storing 0 against a header that carried the full discount,
-            // so line items never reconciled with the invoice total.
             discount_amount: itemDiscount,
             tax_amount: item.tax_amount,
             tax_rate: taxRate,
@@ -639,8 +632,6 @@ export function useSync() {
             unit_price: item.price,
             discount_amount: item.discount_amount || 0,
             tax_amount: item.tax_amount,
-            // No tax_rate here on purpose: quote_items has no column for one, so
-            // a quote line stores its tax amount but not the rate behind it.
             total: item.total ?? (item.price * item.quantity + item.tax_amount - (item.discount_amount || 0)),
           })),
         };

@@ -121,9 +121,6 @@ export class OfflinePricingCalculator {
     const client = payload.client_id ? this.clients.get(payload.client_id) || null : null;
     const invoiceTags = this.normaliseTags(payload.tags || []);
     
-    // Ties break on id, matching the backend's orderBy('priority','desc')
-    // ->orderBy('id'). Code-unit comparison rather than localeCompare, so the
-    // ordering matches SQL's byte ordering over these ids.
     const activeRules = this.pricingRules
       .filter(rule => this.isRuleValid(rule))
       .sort((a, b) => {
@@ -192,10 +189,6 @@ export class OfflinePricingCalculator {
       netDiscount += lineResult.discount_amount;
 
       for (const rule of lineResult.applied_rules) {
-        // Manual discounts carry a null rule_id. PHP keys the summary on that
-        // null, which PHP arrays coerce to '', collecting every manual
-        // discount into one row; skipping them here left the desktop summary
-        // missing a row the server reports.
         const summaryKey = rule.rule_id ?? '';
         if (!rulesSummary[summaryKey]) {
           rulesSummary[summaryKey] = {
@@ -224,9 +217,6 @@ export class OfflinePricingCalculator {
         total: lineResult.line_total,
         applied_rules: lineResult.applied_rules,
         list_price: lineResult.price_list_price,
-        // The resolved tax rate travels with the line so callers can persist it
-        // instead of guessing. useSync.ts fell back to a hardcoded 15% for want
-        // of exactly this.
         tax_rate_id: lineResult.tax_rate_id,
         tax_rate_type: lineResult.tax_rate_type,
         tax_rate_value: lineResult.tax_rate_value,
@@ -400,10 +390,6 @@ export class OfflinePricingCalculator {
           continue;
         }
 
-        // A non-stackable rule discards whatever stacked ahead of it, the same
-        // way rulesDiscount is replaced rather than added to. Appending here
-        // credited overridden rules in the summary for discount the line never
-        // received.
         appliedRules = [ruleEntry];
         rulesDiscount = 0;
         break;
@@ -457,10 +443,6 @@ export class OfflinePricingCalculator {
       }
     }
 
-    // A discount already on the incoming line is folded in, matching
-    // $existingDiscount + $rulesDiscount + $manualDiscount server-side. The POS
-    // payload doesn't set this today, but dropping it silently lost the
-    // discount for any caller that did.
     const existingDiscount = Math.max(item.discount_amount || 0, 0);
     let totalDiscount = Math.min(existingDiscount + rulesDiscount + manualDiscount, quantity * unitPrice);
 
@@ -552,10 +534,6 @@ export class OfflinePricingCalculator {
       }
       const needle = String(Array.isArray(value) ? value[0] : value).trim();
       const exists = haystack.includes(needle);
-      // Unlisted operators fail closed. This was a ternary, so anything that
-      // wasn't equals/=/contains fell through to !exists — a comparison
-      // operator aimed at a tags field applied the rule here while the backend
-      // (whose match arm defaults to false) ignored it.
       switch (operator) {
         case 'equals':
         case '=':
@@ -593,10 +571,6 @@ export class OfflinePricingCalculator {
         return typeof contextValue === 'string' && contextValue.includes(String(value));
       case 'not_contains':
         return typeof contextValue === 'string' && !contextValue.includes(String(value));
-      // eslint-disable-next-line eqeqeq -- PHP's in_array() is called without
-      // the strict flag, so "5" matches 5 there. includes() is always strict,
-      // which silently dropped rules whose stored value type differed from the
-      // context value's.
       case 'in':
         return Array.isArray(value) && value.some(entry => entry == contextValue);
       case 'not_in':
@@ -636,10 +610,6 @@ export class OfflinePricingCalculator {
     }
 
     if (product && product.tax_rate_id) {
-      // A product carrying a tax_rate_id is taxable, so a rate missing from the
-      // synced map is a sync gap, not an exemption. Falling through to the
-      // empty branch below billed it at zero tax; the tenant default is the
-      // closest correct answer available offline.
       const taxRate = this.taxRates.get(product.tax_rate_id)
         ?? Array.from(this.taxRates.values()).find(rate => rate.is_default);
       if (taxRate) {
@@ -678,9 +648,6 @@ export class OfflinePricingCalculator {
 
   private hasTaxExemptions(taxRate: CachedTaxRate, context: any): boolean {
     const exemptions = taxRate.rules?.exemptions || [];
-    // Absent context values coerce to '' before comparing, and 'location' is
-    // handled rather than ignored — both to match checkExemptionRule() on the
-    // backend, where an uncategorised product compares as '' and not null.
     const str = (val: any) => (val === null || val === undefined ? '' : String(val));
     for (const rule of exemptions) {
       const type = rule.type;
@@ -747,10 +714,6 @@ export class OfflinePricingCalculator {
         // could fire on the server and not offline, for the identical order.
         tax_amount: this.parseNum(item.tax_amount, 0),
         tax_rate_id: item.tax_rate_id || null,
-        // Lowercased before the enum check, matching strtolower() in the
-        // backend normaliser. Comparing the raw value meant a type like
-        // 'FIXED_AMOUNT' was discarded here and the line silently fell back to
-        // the product's rate.
         tax_rate_type: this.normaliseTaxRateType(item.tax_rate_type),
         tax_rate_value: item.tax_rate_value !== undefined ? this.parseNum(item.tax_rate_value, null) : null,
         tax_rate_compound: !!item.tax_rate_compound,
@@ -816,8 +779,6 @@ export class OfflinePricingCalculator {
   }
 
   private round(val: number, decimals: number): number {
-    // Half away from zero, matching PHP's round(). Math.round() breaks ties
-    // toward +Infinity, which parts from the backend on negative halves.
     const factor = Math.pow(10, decimals);
     const scaled = Math.abs(val) * factor;
     const rounded = Math.round(scaled + Number.EPSILON) / factor;

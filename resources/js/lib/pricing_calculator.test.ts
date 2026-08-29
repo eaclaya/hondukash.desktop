@@ -103,8 +103,6 @@ function line(overrides: Record<string, unknown> = {}) {
 
 describe('condition evaluation', () => {
   it('fails closed when an unlisted operator targets a tags field', () => {
-    // This used to fall through to !exists, so a rule that the backend ignores
-    // entirely applied a discount offline.
     const calc = build({
       products: [product({ attributes: { tags: ['wholesale'] } })],
       rules: [rule({
@@ -175,8 +173,6 @@ describe('rule ordering and stacking', () => {
 
     const result = calc.preview({ items: [line()] });
 
-    // The non-stackable rule replaces both the discount and the credit for it.
-    // Appending here used to report more attributed discount than was applied.
     expect(result.items[0].applied_rules).toHaveLength(1);
     expect(result.items[0].applied_rules[0].rule_id).toBe('b');
 
@@ -203,8 +199,6 @@ describe('discount summary', () => {
     });
 
     expect(result.totals.discount).toBe(10);
-    // Previously skipped because manual discounts carry a null rule_id, leaving
-    // the desktop summary missing a row the server reports.
     expect(result.applied_rules).toHaveLength(1);
     expect(result.applied_rules[0].rule_type).toBe('manual_percentage');
     expect(result.applied_rules[0].total_discount_amount).toBe(10);
@@ -253,8 +247,6 @@ describe('tax resolution', () => {
   });
 
   it('exempts an uncategorised product when the exemption value is blank', () => {
-    // PHP coerces a missing context value to '' before comparing; comparing
-    // null here meant the two sides disagreed on the same configuration.
     const exempt: CachedTaxRate = {
       ...ISV15,
       rules: { exemptions: [{ type: 'product_category', value: '' }] },
@@ -297,8 +289,6 @@ describe('tax resolution', () => {
 
 describe('line output', () => {
   it('carries the resolved tax rate so callers can persist it', () => {
-    // useSync.ts assumed 15% for want of this, so every synced line — exempt or
-    // otherwise — was stored at 15%.
     const calc = build();
 
     const item = calc.preview({ items: [line()] }).items[0];
