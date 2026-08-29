@@ -37,6 +37,15 @@ const InvoiceItemRow = ({ item, t }: { item: any, t: any }) => {
   );
 };
 
+// The backend gates the below-cost discount on one thing: the
+// invoices:apply_deep_discount permission. This used to also pass anyone whose
+// role name merely contained "admin", which handed the bypass to roles that
+// were never granted it — and since sync stores client totals as sent, nothing
+// downstream re-applied the cost floor.
+const hasDeepDiscountPermission = (user: any): boolean =>
+  user?.permissions?.includes('invoices:apply_deep_discount') === true ||
+  user?.can_deep_discount === true;
+
 const isTauri = () => {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 };
@@ -316,12 +325,17 @@ export default function DesktopPOS() {
     return filtered;
   }, [clientSearchQuery]) || [];
 
+  // Products that are in stock come first, alphabetical within each group, so
+  // the 100-item cap is spent on items that can actually be sold.
+  const byStockThenName = (a: LocalProduct, b: LocalProduct) => {
+    const aInStock = Number(a.quantity ?? 0) > 0;
+    const bInStock = Number(b.quantity ?? 0) > 0;
+    if (aInStock !== bInStock) return aInStock ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  };
+
   // Reactive product search for Checkout view (Optimized for 8k+ items)
   const checkoutProducts = useLiveQuery(async () => {
-    if (!checkoutSearch && !checkoutCategory) {
-      return await db.products.filter(p => !!p.is_active).limit(100).toArray();
-    }
-
     const allProducts = await db.products.toArray();
     const filtered: LocalProduct[] = [];
     const searchLower = checkoutSearch.toLowerCase();
@@ -339,18 +353,14 @@ export default function DesktopPOS() {
       
       if (matchSearch && matchCategory) {
         filtered.push(p);
-        if (filtered.length >= 100) break; // Stop early to keep main UI thread active
       }
     }
-    return filtered;
+
+    return filtered.sort(byStockThenName).slice(0, 100);
   }, [checkoutSearch, checkoutCategory]) || [];
 
   // Reactive product search for Products view (Optimized for 8k+ items)
   const productsList = useLiveQuery(async () => {
-    if (!prodSearchQuery && !prodSelectedCategory) {
-      return await db.products.limit(100).toArray();
-    }
-
     const allProducts = await db.products.toArray();
     const filtered: LocalProduct[] = [];
     const searchLower = prodSearchQuery.toLowerCase();
@@ -366,11 +376,21 @@ export default function DesktopPOS() {
       
       if (matchSearch && matchCategory) {
         filtered.push(p);
-        if (filtered.length >= 100) break; // Stop early to prevent render locking
       }
     }
-    return filtered;
+
+    return filtered.sort(byStockThenName).slice(0, 100);
   }, [prodSearchQuery, prodSelectedCategory]) || [];
+
+  // Keep an open product detail panel in sync with background inventory
+  // updates instead of retaining the snapshot captured when it was opened.
+  useEffect(() => {
+    if (!selectedProductDetails) return;
+    const refreshedProduct = productsList.find(product => product.id === selectedProductDetails.id);
+    if (refreshedProduct && refreshedProduct !== selectedProductDetails) {
+      setSelectedProductDetails(refreshedProduct);
+    }
+  }, [productsList, selectedProductDetails?.id]);
 
   // DB counts and sync info for stats
   const dbCounts = useLiveQuery(async () => {
@@ -528,10 +548,8 @@ export default function DesktopPOS() {
     });
 
     const invoicesSettings = appConfig?.module_settings?.invoices || appConfig?.invoices || {};
-    const canDeepDiscount = currentUser?.permissions?.includes('invoices:apply_deep_discount') ||
-                            currentUser?.can_deep_discount === true ||
-                            currentUser?.role?.toLowerCase()?.includes('admin');
-                            
+    const canDeepDiscount = hasDeepDiscountPermission(currentUser);
+
     const settings = {
       tax_inclusive_pricing: appConfig?.accounting?.tax_inclusive_pricing ?? false,
       discount_enabled: invoicesSettings.discount_enabled ?? true,
@@ -699,9 +717,7 @@ export default function DesktopPOS() {
   // percentage-only, unrestricted, no-preset, no-approval-threshold input
   // regardless of what the tenant actually configured server-side.
   const invoicesSettings = appConfig?.module_settings?.invoices || appConfig?.invoices || {};
-  const canApplyDeepDiscount = currentUser?.permissions?.includes('invoices:apply_deep_discount') ||
-                          currentUser?.can_deep_discount === true ||
-                          currentUser?.role?.toLowerCase()?.includes('admin');
+  const canApplyDeepDiscount = hasDeepDiscountPermission(currentUser);
   const discountUiEnabled = invoicesSettings.discount_enabled ?? false;
   const discountType: 'percentage' | 'fixed' = invoicesSettings.discount_type === 'fixed' ? 'fixed' : 'percentage';
   const discountApprovalThreshold: number | null = invoicesSettings.discount_approval_threshold ?? null;
@@ -934,12 +950,12 @@ export default function DesktopPOS() {
 
   // Receipt builder
   const getSelectedClient = () => {
-    return clients.find(c => c.id === selectedClientId) || { name: 'Walk-in Customer', identification_number: null };
+    return clients.find(c => c.id === selectedClientId) || { name: t('receiptWalkInCustomer'), identification_number: null };
   };
 
-  const generateReceiptText = () => {
+  const generateReceiptText = (invoiceReference: string) => {
     const client = getSelectedClient();
-    const dateStr = new Date().toLocaleString();
+    const dateStr = new Date().toLocaleString(getLanguage() === 'es' ? 'es-HN' : 'en-US');
     const pad = (text: string, len: number, char = ' ') => {
       if (text.length >= len) return text.substring(0, len);
       return text + char.repeat(len - text.length);
@@ -948,19 +964,26 @@ export default function DesktopPOS() {
       if (text.length >= len) return text.substring(0, len);
       return char.repeat(len - text.length) + text;
     };
+    const center = (text: string, len: number) => {
+      if (text.length >= len) return text.substring(0, len);
+      const left = Math.floor((len - text.length) / 2);
+      return ' '.repeat(left) + text + ' '.repeat(len - text.length - left);
+    };
+    const totalLine = (label: string, value: string) => `${pad(`${label}:`, 30)}${padRight(value, 12)}\n`;
 
     let r = '';
     r += '==========================================\n';
-    r += '               HONDUKASH                  \n';
-    r += `Store: ${activeStore?.name || 'Main Registry'}\n`;
-    r += `Date:  ${dateStr}\n`;
-    r += `Cashier: ${currentUser?.name || 'Active Register'}\n`;
-    r += `Client:  ${client.name}\n`;
+    r += center('HONDUKASH', 42) + '\n';
+    r += `${t('receiptStore')}: ${activeStore?.name || t('receiptMainStore')}\n`;
+    r += `${t('receiptInvoice')}: ${invoiceReference}\n`;
+    r += `${t('receiptDate')}: ${dateStr}\n`;
+    r += `${t('receiptCashier')}: ${currentUser?.name || t('receiptActiveRegister')}\n`;
+    r += `${t('receiptClient')}: ${client.name}\n`;
     if (client.identification_number) {
-      r += `Tax ID:  ${client.identification_number}\n`;
+      r += `${t('receiptTaxId')}: ${client.identification_number}\n`;
     }
     r += '------------------------------------------\n';
-    r += 'ITEM                     QTY  RATE   TOTAL\n';
+    r += `${pad(t('receiptItem'), 23)}${padRight(t('receiptQty'), 4)} ${padRight(t('receiptRate'), 6)} ${padRight(t('receiptTotal'), 7)}\n`;
     r += '------------------------------------------\n';
 
     cart.forEach(item => {
@@ -974,20 +997,21 @@ export default function DesktopPOS() {
     });
 
     r += '------------------------------------------\n';
-    r += `SUBTOTAL:                       ${padRight(totals.subtotal.toFixed(2), 10)}\n`;
+    r += totalLine(t('subtotalLabel').toUpperCase(), totals.subtotal.toFixed(2));
     if (totals.discountAmount > 0) {
       // Discounts are per-line now (and can be a mix of raised by different
       // values), so there's no single percentage to print — the line items
       // above already show each one; this is just the aggregate.
-      r += `DISCOUNT:                        -${padRight(totals.discountAmount.toFixed(2), 10)}\n`;
+      r += totalLine(t('receiptDiscount'), `-${totals.discountAmount.toFixed(2)}`);
     }
-    r += `VAT TAX AMOUNT:                  ${padRight(totals.taxAmount.toFixed(2), 10)}\n`;
+    r += totalLine(t('receiptTaxAmount'), totals.taxAmount.toFixed(2));
     r += '------------------------------------------\n';
-    r += `TOTAL AMOUNT:                   ${padRight(totals.total.toFixed(2), 10)}\n`;
+    r += totalLine(t('receiptTotalAmount'), totals.total.toFixed(2));
     r += '==========================================\n';
-    r += '       Payment Method: ' + paymentMethod + '\n';
-    r += '        THANK YOU FOR YOUR PURCHASE!      \n';
-    r += '           Powered by Hondukash           \n';
+    const translatedPaymentMethod = paymentMethod === 'CASH' ? t('cashLabel') : t('cardLabel');
+    r += center(`${t('receiptPaymentMethod')}: ${translatedPaymentMethod}`, 42) + '\n';
+    r += center(t('receiptThankYou'), 42) + '\n';
+    r += center(t('receiptPoweredBy'), 42) + '\n';
     r += '==========================================\n\n\n';
 
     return r;
@@ -1042,7 +1066,12 @@ export default function DesktopPOS() {
           product_id: tItem.product_id,
           quantity: tItem.quantity,
           price: tItem.unit_price,
-          tax_amount: tItem.tax_amount
+          tax_amount: tItem.tax_amount,
+          // Persisted so the sync payload can carry the line's real rate and
+          // discount. Without them useSync.ts pushed every line at a hardcoded
+          // 15% and a zero line discount, and the server stores what it's sent.
+          tax_rate: tItem.tax_rate_value,
+          discount_amount: tItem.discount_amount
         })),
         created_at: existingInvoice?.created_at || new Date().toISOString(),
         is_synced: 0,
@@ -1061,7 +1090,26 @@ export default function DesktopPOS() {
         return;
       }
 
-      const text = generateReceiptText();
+      let invoiceReference = invoiceData.id;
+      if (isOnline) {
+        const syncResult = await pushLocalInvoices(invoiceId);
+        const mapping = syncResult.mappings?.[invoiceId];
+
+        if (syncResult.success && mapping?.invoice_number) {
+          invoiceReference = mapping.invoice_number;
+        } else {
+          setToast({
+            message: syncResult.error || 'The invoice was saved, but the server did not return an official invoice number.',
+            type: 'error'
+          });
+          resetCart();
+          setEditingInvoiceId(null);
+          setActiveTab('sync');
+          return;
+        }
+      }
+
+      const text = generateReceiptText(invoiceReference);
       setLastPrintedReceipt(text);
 
       if (isTauri() && invoke) {
@@ -1109,7 +1157,12 @@ export default function DesktopPOS() {
           product_id: tItem.product_id,
           quantity: tItem.quantity,
           price: tItem.unit_price,
-          tax_amount: tItem.tax_amount
+          tax_amount: tItem.tax_amount,
+          // Persisted so the sync payload can carry the line's real rate and
+          // discount. Without them useSync.ts pushed every line at a hardcoded
+          // 15% and a zero line discount, and the server stores what it's sent.
+          tax_rate: tItem.tax_rate_value,
+          discount_amount: tItem.discount_amount
         })),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -1142,7 +1195,20 @@ export default function DesktopPOS() {
       quote.items.forEach(item => {
         db.products.get(item.product_id).then(prod => {
           if (prod) {
-            setCart(prev => [...prev, { product: prod, quantity: item.quantity }]);
+            // Repeated products merge into one line. consolidateLineItems() does
+            // the same server-side, so appending blindly here produced two lines
+            // for a cart the web app would have stored as one.
+            setCart(prev => {
+              const existing = prev.find(cartItem => cartItem.product.id === prod.id);
+              if (existing) {
+                return prev.map(cartItem =>
+                  cartItem.product.id === prod.id
+                    ? { ...cartItem, quantity: cartItem.quantity + item.quantity }
+                    : cartItem
+                );
+              }
+              return [...prev, { product: prod, quantity: item.quantity }];
+            });
           }
         });
       });
@@ -1213,7 +1279,7 @@ export default function DesktopPOS() {
   };
 
   return (
-    <div className="relative h-screen bg-zinc-50 dark:bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-50 font-sans flex flex-col overflow-hidden select-none transition-colors duration-200">
+    <div className="relative h-screen bg-zinc-50 dark:bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-50 font-sans flex flex-col overflow-hidden transition-colors duration-200">
       {/* Background Glowing Effects */}
       <div className="absolute top-0 right-0 w-[40%] h-[35%] rounded-full bg-zinc-200/40 dark:bg-zinc-900/10 blur-[150px] pointer-events-none" />
       <div className="absolute bottom-0 left-0 w-[40%] h-[35%] rounded-full bg-zinc-200/40 dark:bg-zinc-900/10 blur-[150px] pointer-events-none" />
@@ -1459,10 +1525,10 @@ export default function DesktopPOS() {
                   </div>
                 </div>
 
-                {checkoutProducts.length >= 100 && (
+                {(checkoutProducts.length >= 100 || !checkoutSearch) && (
                   <div className="px-4 pt-2 -mb-2">
                     <p className="text-[10px] text-zinc-500 dark:text-zinc-400 italic">
-                      {t('showingFirst100Products')}
+                      {checkoutSearch ? t('showingFirst100Products') : t('showingStockedProducts')}
                     </p>
                   </div>
                 )}
@@ -1955,10 +2021,10 @@ export default function DesktopPOS() {
                     ))}
                   </select>
                 </div>
-                {productsList.length >= 100 && (
+                {(productsList.length >= 100 || !prodSearchQuery) && (
                   <div className="px-6 pt-2">
                     <p className="text-[10px] text-zinc-500 dark:text-zinc-400 italic">
-                      {t('showingFirst100Products')}
+                      {prodSearchQuery ? t('showingFirst100Products') : t('showingStockedProducts')}
                     </p>
                   </div>
                 )}

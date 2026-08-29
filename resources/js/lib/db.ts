@@ -109,6 +109,9 @@ export interface PendingInvoice {
     price: number;
     tax_amount: number;
     discount_amount?: number;
+    // The rate this line was actually taxed at, carried through to the sync
+    // payload so it doesn't have to be assumed there.
+    tax_rate?: number | null;
     total?: number;
     sku?: string | null;
   }>;
@@ -140,6 +143,9 @@ export interface LocalQuote {
     price: number;
     tax_amount: number;
     discount_amount?: number;
+    // The rate this line was actually taxed at, carried through to the sync
+    // payload so it doesn't have to be assumed there.
+    tax_rate?: number | null;
     total?: number;
     sku?: string | null;
   }>;
