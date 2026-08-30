@@ -102,6 +102,19 @@ export interface PendingInvoice {
   tax_amount: number;
   discount_amount: number;
   price_list_id?: string | null;
+  /**
+   * The authorisation that numbered this invoice, as the server reported it.
+   *
+   * Null means no sequence issued the number — a decision only the server can
+   * make, so the terminal renders the fiscal block on presence and never tries
+   * to work out for itself whether one applies. Absent until the invoice syncs.
+   */
+  sequence?: {
+    identifier: string | null;
+    start_sequence: string | null;
+    end_sequence: string | null;
+    limit_date: string | null;
+  } | null;
   payment_method: string;
   items: Array<{
     id?: string;

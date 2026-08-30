@@ -287,6 +287,7 @@ export function useSync() {
                 tax_amount: inv.tax_amount,
                 discount_amount: inv.discount_amount,
                 price_list_id: (inv as any).price_list_id ?? null,
+                sequence: (inv as any).sequence ?? null,
                 payment_method: (inv.payment_type || 'CASH').toUpperCase(),
                 invoice_number: inv.invoice_number,
                 payment_type: inv.payment_type,
@@ -601,6 +602,7 @@ export function useSync() {
                 ...invoice,
                 id: mapping.server_id,
                 invoice_number: mapping.invoice_number,
+                sequence: mapping.sequence ?? null,
                 is_synced: 1,
                 sync_status: 'synced',
                 sync_error: null
