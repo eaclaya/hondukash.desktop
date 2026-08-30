@@ -13,6 +13,7 @@ import { useSync } from '../../hooks/useSync';
 import { t, getLanguage, setLanguage } from '../../lib/i18n';
 import { getTheme, setTheme, type Theme } from '../../lib/theme';
 import { ITEM_PRICE_LIST_NONE, OfflinePricingCalculator } from '../../lib/pricing_calculator';
+import { buildReceiptText, type ReceiptLabels } from '../../lib/receipt';
 
 const InvoiceItemRow = ({ item, t }: { item: any, t: any }) => {
   const [name, setName] = useState(item.product_id);
@@ -1018,77 +1019,67 @@ export default function DesktopPOS() {
     return clients.find(c => c.id === selectedClientId) || { name: t('receiptWalkInCustomer'), identification_number: null };
   };
 
-  const generateReceiptText = (invoiceReference: string) => {
+  /**
+   * Translations for the shared receipt builder. Kept together so the builder
+   * itself stays free of i18n and can be asserted on directly.
+   */
+  const receiptLabels = (): ReceiptLabels => ({
+    store: t('receiptStore'),
+    invoice: t('receiptInvoice'),
+    date: t('receiptDate'),
+    cashier: t('receiptCashier'),
+    client: t('receiptClient'),
+    taxId: t('receiptTaxId'),
+    item: t('receiptItem'),
+    qty: t('receiptQty'),
+    rate: t('receiptRate'),
+    total: t('receiptTotal'),
+    discount: t('receiptDiscount'),
+    subtotal: t('subtotalLabel').toUpperCase(),
+    totalAmount: t('receiptTotalAmount'),
+    paymentMethod: t('receiptPaymentMethod'),
+    thankYou: t('receiptThankYou'),
+    poweredBy: t('receiptPoweredBy'),
+    cai: t('receiptCai'),
+    authorizedRange: t('receiptAuthorizedRange'),
+    limitDate: t('receiptLimitDate'),
+    finalConsumer: t('receiptFinalConsumer'),
+    paid: t('receiptPaid'),
+    balance: t('receiptBalance'),
+    notes: t('receiptNotes'),
+    provisional: t('receiptProvisional'),
+  });
+
+  const generateReceiptText = (invoiceReference: string, sequence?: any, isProvisional = false) => {
     const client = getSelectedClient();
-    const dateStr = new Date().toLocaleString(getLanguage() === 'es' ? 'es-HN' : 'en-US');
-    const pad = (text: string, len: number, char = ' ') => {
-      if (text.length >= len) return text.substring(0, len);
-      return text + char.repeat(len - text.length);
-    };
-    const padRight = (text: string, len: number, char = ' ') => {
-      if (text.length >= len) return text.substring(0, len);
-      return char.repeat(len - text.length) + text;
-    };
-    const center = (text: string, len: number) => {
-      if (text.length >= len) return text.substring(0, len);
-      const left = Math.floor((len - text.length) / 2);
-      return ' '.repeat(left) + text + ' '.repeat(len - text.length - left);
-    };
-    const totalLine = (label: string, value: string) => `${pad(`${label}:`, 30)}${padRight(value, 12)}\n`;
-
-    let r = '';
-    r += '==========================================\n';
-    r += center('HONDUKASH', 42) + '\n';
-    r += `${t('receiptStore')}: ${activeStore?.name || t('receiptMainStore')}\n`;
-    r += `${t('receiptInvoice')}: ${invoiceReference}\n`;
-    r += `${t('receiptDate')}: ${dateStr}\n`;
-    r += `${t('receiptCashier')}: ${currentUser?.name || t('receiptActiveRegister')}\n`;
-    r += `${t('receiptClient')}: ${client.name}\n`;
-    if (client.identification_number) {
-      r += `${t('receiptTaxId')}: ${client.identification_number}\n`;
-    }
-    r += '------------------------------------------\n';
-    r += `${pad(t('receiptItem'), 23)}${padRight(t('receiptQty'), 4)} ${padRight(t('receiptRate'), 6)} ${padRight(t('receiptTotal'), 7)}\n`;
-    r += '------------------------------------------\n';
-
-    // Priced lines, not raw catalogue rows. Rendering item.product.base_price
-    // here printed the list price against a discounted total, so a receipt for
-    // any price-list or discounted sale could not be reconciled by the person
-    // holding it.
     const nameByProductId = new Map(cart.map(item => [item.product.id, item.product.name]));
+    const skuByProductId = new Map(cart.map(item => [item.product.id, item.product.sku]));
 
-    totals.items.forEach((line: any) => {
-      const lineGross = line.quantity * line.unit_price;
-      const namePart = pad(nameByProductId.get(line.product_id) || line.sku || '', 23);
-      const qtyPart = padRight(String(line.quantity), 4);
-      const pricePart = padRight(line.unit_price.toFixed(2), 6);
-      const totalPart = padRight(lineGross.toFixed(2), 7);
-      r += `${namePart}\n`;
-      r += `                         ${qtyPart} x${pricePart}  ${totalPart}\n`;
-      if (line.discount_amount > 0) {
-        r += `${padRight(`${t('receiptDiscount')}: -${line.discount_amount.toFixed(2)}`, 42)}\n`;
-      }
-    });
-
-    r += '------------------------------------------\n';
-    // Gross, so the column reads subtotal - discount + tax = total the way the
-    // web receipt does. Printing the net subtotal here subtracted the discount
-    // twice on paper.
-    r += totalLine(t('subtotalLabel').toUpperCase(), totals.grossSubtotal.toFixed(2));
-    if (totals.discountAmount > 0) {
-      r += totalLine(t('receiptDiscount'), `-${totals.discountAmount.toFixed(2)}`);
-    }
-    r += totalLine(t('receiptTaxAmount'), totals.taxAmount.toFixed(2));
-    r += '------------------------------------------\n';
-    r += totalLine(t('receiptTotalAmount'), totals.total.toFixed(2));
-    r += '==========================================\n';
-    const translatedPaymentMethod = paymentMethod === 'CASH' ? t('cashLabel') : t('cardLabel');
-    r += center(`${t('receiptPaymentMethod')}: ${translatedPaymentMethod}`, 42) + '\n';
-    r += center(t('receiptThankYou'), 42) + '\n';
-    r += center(t('receiptPoweredBy'), 42) + '\n';
-    r += '==========================================\n\n\n';
-
-    return r;
+    return buildReceiptText({
+      store: activeStore,
+      reference: invoiceReference,
+      issuedAt: new Date(),
+      locale: getLanguage() === 'es' ? 'es-HN' : 'en-US',
+      cashierName: currentUser?.name || t('receiptActiveRegister'),
+      clientName: client.name,
+      clientTaxId: client.identification_number,
+      lines: totals.items.map((line: any) => ({
+        name: nameByProductId.get(line.product_id) || line.sku || '',
+        sku: skuByProductId.get(line.product_id) || line.sku || null,
+        quantity: line.quantity,
+        unit_price: line.unit_price,
+        discount_amount: line.discount_amount,
+        tax_amount: line.tax_amount,
+        tax_rate_value: line.tax_rate_value,
+      })),
+      grossSubtotal: totals.grossSubtotal,
+      discountAmount: totals.discountAmount,
+      taxAmount: totals.taxAmount,
+      total: totals.total,
+      paymentMethodLabel: paymentMethod === 'CASH' ? t('cashLabel') : t('cardLabel'),
+      sequence: sequence ?? null,
+      isProvisional,
+    }, receiptLabels());
   };
 
   const handleCheckoutSubmit = async () => {
@@ -1144,7 +1135,9 @@ export default function DesktopPOS() {
           tax_amount: tItem.tax_amount,
           tax_rate: tItem.tax_rate_value,
           discount_amount: tItem.discount_amount,
-          price_list_id: tItem.price_list_id ?? null
+          price_list_id: tItem.price_list_id ?? null,
+          sku: tItem.sku ?? null,
+          name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null
         })),
         created_at: existingInvoice?.created_at || new Date().toISOString(),
         is_synced: 0,
@@ -1167,6 +1160,7 @@ export default function DesktopPOS() {
       // customer gets a receipt; the document syncs on the next pass.
       let invoiceReference = invoiceData.id;
       let awaitingSync = !isOnline;
+      let sequence: any = null;
 
       if (isOnline) {
         const syncResult = await pushLocalInvoices(invoiceId);
@@ -1174,12 +1168,15 @@ export default function DesktopPOS() {
 
         if (syncResult.success && mapping?.invoice_number) {
           invoiceReference = mapping.invoice_number;
+          sequence = mapping.sequence ?? null;
         } else {
           awaitingSync = true;
         }
       }
 
-      const text = generateReceiptText(invoiceReference);
+      // Still waiting on a number means this is not a fiscal document yet, and
+      // the paper has to say so rather than look like one.
+      const text = generateReceiptText(invoiceReference, sequence, awaitingSync);
       setLastPrintedReceipt(text);
       let printFailed = false;
 
@@ -1237,7 +1234,9 @@ export default function DesktopPOS() {
           tax_amount: tItem.tax_amount,
           tax_rate: tItem.tax_rate_value,
           discount_amount: tItem.discount_amount,
-          price_list_id: tItem.price_list_id ?? null
+          price_list_id: tItem.price_list_id ?? null,
+          sku: tItem.sku ?? null,
+          name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null
         })),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -3464,24 +3463,36 @@ export default function DesktopPOS() {
               <button
                 type="button"
                 onClick={() => {
-                  let r = '==========================================\n';
-                  r += '          RE-PRINT RECEIPT COPY           \n';
-                  r += '==========================================\n';
-                  r += 'Invoice: ' + selectedInvoiceDetails.id + '\n';
-                  r += 'Date: ' + new Date(selectedInvoiceDetails.created_at).toLocaleString() + '\n';
-                  r += 'Customer ID: ' + selectedInvoiceDetails.client_id + '\n';
-                  r += '------------------------------------------\n';
-                  selectedInvoiceDetails.items.forEach(it => {
-                    r += `${it.product_id} x ${it.quantity} @ ${it.price.toFixed(2)}\n`;
-                  });
-                  r += '------------------------------------------\n';
-                  r += `Subtotal: ${(selectedInvoiceDetails.total - selectedInvoiceDetails.tax_amount + selectedInvoiceDetails.discount_amount).toFixed(2)}\n`;
-                  if (selectedInvoiceDetails.discount_amount > 0) {
-                    r += `Discount: -${selectedInvoiceDetails.discount_amount.toFixed(2)}\n`;
-                  }
-                  r += `Tax Amount: ${selectedInvoiceDetails.tax_amount.toFixed(2)}\n`;
-                  r += `Total: ${selectedInvoiceDetails.total.toFixed(2)}\n`;
-                  r += '==========================================\n';
+                  // Same builder as the till, so a reprint is the document the
+                  // customer was handed rather than a differently-shaped
+                  // summary printing product ids and its own arithmetic.
+                  const reprintClient = clients.find(c => c.id === selectedInvoiceDetails.client_id);
+                  const grossSubtotal = selectedInvoiceDetails.items.reduce(
+                    (sum, it) => sum + it.quantity * it.price, 0,
+                  );
+                  const r = buildReceiptText({
+                    store: activeStore,
+                    reference: selectedInvoiceDetails.invoice_number || selectedInvoiceDetails.id,
+                    issuedAt: new Date(selectedInvoiceDetails.created_at),
+                    locale: getLanguage() === 'es' ? 'es-HN' : 'en-US',
+                    clientName: reprintClient?.name,
+                    clientTaxId: reprintClient?.identification_number,
+                    lines: selectedInvoiceDetails.items.map(it => ({
+                      name: it.name || it.sku || it.product_id,
+                      sku: it.sku || null,
+                      quantity: it.quantity,
+                      unit_price: it.price,
+                      discount_amount: it.discount_amount ?? 0,
+                      tax_amount: it.tax_amount,
+                      tax_rate_value: it.tax_rate ?? null,
+                    })),
+                    grossSubtotal,
+                    discountAmount: selectedInvoiceDetails.discount_amount,
+                    taxAmount: selectedInvoiceDetails.tax_amount,
+                    total: selectedInvoiceDetails.total,
+                    sequence: selectedInvoiceDetails.sequence ?? null,
+                    isProvisional: selectedInvoiceDetails.is_synced === 0,
+                  }, receiptLabels());
 
                   if (isTauri() && invoke) {
                     const encoder = new TextEncoder();

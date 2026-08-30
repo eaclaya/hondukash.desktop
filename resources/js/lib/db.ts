@@ -127,6 +127,8 @@ export interface PendingInvoice {
     price_list_id?: string | null;
     total?: number;
     sku?: string | null;
+    /** Snapshot, so a reprint names the product the way the receipt did. */
+    name?: string | null;
   }>;
   created_at: string;
   is_synced: number; // 0 = False, 1 = True
@@ -161,6 +163,8 @@ export interface LocalQuote {
     price_list_id?: string | null;
     total?: number;
     sku?: string | null;
+    /** Snapshot, so a reprint names the product the way the receipt did. */
+    name?: string | null;
   }>;
   created_at: string;
   updated_at: string;
