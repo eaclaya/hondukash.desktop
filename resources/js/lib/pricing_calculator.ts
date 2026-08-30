@@ -105,7 +105,18 @@ function dataGet(obj: any, path: string): any {
   }, obj);
 }
 
+/**
+ * A line that opted out of every price list ("Detalle" in the UI).
+ *
+ * The backend spells this the same way — a line carrying it is priced from the
+ * product rather than from the invoice or client list, so the two must agree on
+ * the literal. See TenantInvoiceService::preview().
+ */
+export const ITEM_PRICE_LIST_NONE = '__none__';
+
 export class OfflinePricingCalculator {
+  private static overrideIndex = new WeakMap<CachedPriceList, Map<string, PriceListOverride[]>>();
+
   constructor(
     private products: Map<string, CachedProduct>,
     private clients: Map<string, CachedClient>,
@@ -157,19 +168,32 @@ export class OfflinePricingCalculator {
 
     for (const item of items) {
       const product = item.product_id ? this.products.get(item.product_id) || null : null;
-      const itemPriceList = item.price_list_id ? this.priceLists.get(item.price_list_id) || null : null;
+      const itemPriceListId = item.price_list_id || null;
+      const itemPriceList = itemPriceListId && itemPriceListId !== ITEM_PRICE_LIST_NONE
+        ? this.priceLists.get(itemPriceListId) || null
+        : null;
 
-      let preResolved = this.resolveProductPrice(product, client, invoicePriceList, skipClientPriceList);
+      let preResolved: { unit_price: number; price_list_price: number | null; has_list_price: boolean };
 
-      if (itemPriceList && product) {
-        const itemPlPrice = this.resolvePriceListPrice(product, itemPriceList);
-        if (itemPlPrice !== null) {
-          const basePrice = product.base_price;
-          preResolved = {
-            unit_price: itemPlPrice,
-            price_list_price: itemPlPrice,
-            has_list_price: Math.abs(itemPlPrice - basePrice) > 0.001,
-          };
+      if (itemPriceListId === ITEM_PRICE_LIST_NONE && product) {
+        preResolved = {
+          unit_price: this.storeOrBasePrice(product),
+          price_list_price: null,
+          has_list_price: false,
+        };
+      } else {
+        preResolved = this.resolveProductPrice(product, client, invoicePriceList, skipClientPriceList);
+
+        if (itemPriceList && product) {
+          const itemPlPrice = this.resolvePriceListPrice(product, itemPriceList);
+          if (itemPlPrice !== null) {
+            const basePrice = product.base_price;
+            preResolved = {
+              unit_price: itemPlPrice,
+              price_list_price: itemPlPrice,
+              has_list_price: Math.abs(itemPlPrice - basePrice) > 0.001,
+            };
+          }
         }
       }
 
@@ -217,6 +241,7 @@ export class OfflinePricingCalculator {
         total: lineResult.line_total,
         applied_rules: lineResult.applied_rules,
         list_price: lineResult.price_list_price,
+        price_list_id: lineResult.price_list_id,
         tax_rate_id: lineResult.tax_rate_id,
         tax_rate_type: lineResult.tax_rate_type,
         tax_rate_value: lineResult.tax_rate_value,
@@ -288,25 +313,62 @@ export class OfflinePricingCalculator {
     }
 
     if (priceListPrice === null && this.settings.current_store_id) {
-      const storeOverride = product.stores?.find(s => s.id === this.settings.current_store_id);
-      if (storeOverride && storeOverride.price !== null) {
-        unitPrice = storeOverride.price;
-      }
+      unitPrice = this.storeOrBasePrice(product);
     }
 
     return { unit_price: unitPrice, price_list_price: priceListPrice, has_list_price: hasListPrice };
   }
 
-  private resolvePriceListPrice(product: CachedProduct, priceList: CachedPriceList): number | null {
+  /**
+   * The product's own price at the current store, falling back to its base.
+   *
+   * What a line is worth once every price list is out of the picture — either
+   * because none matched, or because the line opted out with
+   * ITEM_PRICE_LIST_NONE.
+   */
+  private storeOrBasePrice(product: CachedProduct): number {
     if (this.settings.current_store_id) {
-      const override = priceList.overrides.find(
-        o => o.product_id === product.id && o.store_id === this.settings.current_store_id
-      );
+      const storeOverride = product.stores?.find(s => s.id === this.settings.current_store_id);
+      if (storeOverride && storeOverride.price !== null && storeOverride.price !== undefined) {
+        return storeOverride.price;
+      }
+    }
+    return product.base_price;
+  }
+
+  /**
+   * Overrides for one product, indexed by product on first use.
+   *
+   * A tenant's override table runs to one row per product per list — 216k rows
+   * on the catalogue this was profiled against — and resolving a price scanned
+   * the whole array twice per product. Pricing a hundred-card grid meant tens of
+   * millions of comparisons. The index is keyed on the price-list object itself
+   * so it survives across calculator instances, which are built per product;
+   * replacing the object (a resync, a changed list) drops the stale entry.
+   */
+  private overridesFor(priceList: CachedPriceList, productId: string): PriceListOverride[] {
+    let index = OfflinePricingCalculator.overrideIndex.get(priceList);
+    if (!index) {
+      index = new Map();
+      for (const override of priceList.overrides) {
+        const bucket = index.get(override.product_id);
+        if (bucket) bucket.push(override);
+        else index.set(override.product_id, [override]);
+      }
+      OfflinePricingCalculator.overrideIndex.set(priceList, index);
+    }
+    return index.get(productId) || [];
+  }
+
+  private resolvePriceListPrice(product: CachedProduct, priceList: CachedPriceList): number | null {
+    const candidates = this.overridesFor(priceList, product.id);
+    if (candidates.length === 0) return null;
+
+    if (this.settings.current_store_id) {
+      const override = candidates.find(o => o.store_id === this.settings.current_store_id);
       if (override && override.price !== null) return override.price;
     }
-    const globalOverride = priceList.overrides.find(
-      o => o.product_id === product.id && o.store_id === null
-    );
+    const globalOverride = candidates.find(o => o.store_id === null);
     if (globalOverride && globalOverride.price !== null) return globalOverride.price;
 
     return null;
@@ -472,6 +534,7 @@ export class OfflinePricingCalculator {
       line_total: this.round(lineSubtotal + taxDetails.amount, 4),
       applied_rules: appliedRules,
       price_list_price: hasListPrice ? priceListPrice : null,
+      price_list_id: item.price_list_id || null,
       tax_rate_id: taxDetails.id,
       tax_rate_type: taxDetails.type,
       tax_rate_value: taxDetails.value,
@@ -778,10 +841,32 @@ export class OfflinePricingCalculator {
     return isNaN(parsed) ? fallback : parsed;
   }
 
+  /**
+   * Round half away from zero over the shortest round-trip decimal
+   * representation, which is what PHP 8.4's round() does.
+   *
+   * Scaling by Math.pow(10, decimals) is not usable here: the multiplication
+   * carries its own representation error and can invent a .5 boundary that the
+   * value never sat on. 99.999 * 0.15 is 14.999849999999999 on both sides, but
+   * multiplying by 1e4 gives exactly 149998.5, so the client stored 14.9999
+   * where the server stored 14.9998. Number.prototype.toString() yields the
+   * same shortest decimal PHP rounds against, so cutting that string keeps the
+   * two in step. Verified against PHP over 5000 randomised money values.
+   */
   private round(val: number, decimals: number): number {
-    const factor = Math.pow(10, decimals);
-    const scaled = Math.abs(val) * factor;
-    const rounded = Math.round(scaled + Number.EPSILON) / factor;
-    return val < 0 ? -rounded : rounded;
+    if (!Number.isFinite(val)) return val;
+    const sign = val < 0 ? -1 : 1;
+    const abs = Math.abs(val);
+    const digits = abs.toString();
+    if (digits.indexOf('e') !== -1) return sign * Number(abs.toFixed(decimals));
+
+    const point = digits.indexOf('.');
+    if (point === -1 || digits.length - point - 1 <= decimals) return val;
+
+    const cut = point + decimals;
+    let rounded = Number(digits.slice(0, cut + 1));
+    if (digits.charCodeAt(cut + 1) - 48 >= 5) rounded += Math.pow(10, -decimals);
+
+    return sign * Number(rounded.toFixed(decimals));
   }
 }

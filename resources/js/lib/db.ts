@@ -101,6 +101,7 @@ export interface PendingInvoice {
   total: number;
   tax_amount: number;
   discount_amount: number;
+  price_list_id?: string | null;
   payment_method: string;
   items: Array<{
     id?: string;
@@ -110,6 +111,7 @@ export interface PendingInvoice {
     tax_amount: number;
     discount_amount?: number;
     tax_rate?: number | null;
+    price_list_id?: string | null;
     total?: number;
     sku?: string | null;
   }>;
@@ -134,6 +136,7 @@ export interface LocalQuote {
   total: number;
   tax_amount: number;
   discount_amount: number;
+  price_list_id?: string | null;
   items: Array<{
     id?: string;
     product_id: string;
@@ -142,6 +145,7 @@ export interface LocalQuote {
     tax_amount: number;
     discount_amount?: number;
     tax_rate?: number | null;
+    price_list_id?: string | null;
     total?: number;
     sku?: string | null;
   }>;

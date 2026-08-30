@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { 
@@ -12,7 +12,7 @@ import { db, type LocalProduct, type LocalClient, type PendingInvoice, type Loca
 import { useSync } from '../../hooks/useSync';
 import { t, getLanguage, setLanguage } from '../../lib/i18n';
 import { getTheme, setTheme, type Theme } from '../../lib/theme';
-import { OfflinePricingCalculator } from '../../lib/pricing_calculator';
+import { ITEM_PRICE_LIST_NONE, OfflinePricingCalculator } from '../../lib/pricing_calculator';
 
 const InvoiceItemRow = ({ item, t }: { item: any, t: any }) => {
   const [name, setName] = useState(item.product_id);
@@ -92,11 +92,12 @@ export default function DesktopPOS() {
   // discountValue's unit (percentage vs fixed amount) is a tenant-wide
   // setting (invoicesSettings.discount_type below), matching the web app —
   // the user picks the value, not the unit, per line.
-  const [cart, setCart] = useState<Array<{ product: LocalProduct, quantity: number, discountValue?: number }>>([]);
+  const [cart, setCart] = useState<Array<{ product: LocalProduct, quantity: number, discountValue?: number, priceListId?: string | null }>>([]);
   const [selectedClientId, setSelectedClientId] = useState('c-1');
   const [billingSearchQuery, setBillingSearchQuery] = useState('');
   const [isBillingDropdownOpen, setIsBillingDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const priceListTouchedRef = useRef(false);
   const billingInputRef = useRef<HTMLInputElement>(null);
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD'>('CASH');
 
@@ -467,22 +468,119 @@ export default function DesktopPOS() {
   }, [navigate]);
 
   // Auto-resolve Client Price List
+  //
+  // A list the cashier picked for this sale outranks the one the client is
+  // linked to: switching to a client with no list used to blank their choice,
+  // silently repricing the whole cart back to base.
   useEffect(() => {
-    if (selectedClientId) {
-      db.clients.get(selectedClientId).then(client => {
-        if (client && client.price_list_id) {
-          setSelectedPriceListId(client.price_list_id);
-        } else {
-          setSelectedPriceListId('');
-        }
-      });
-    }
+    if (!selectedClientId || priceListTouchedRef.current) return;
+    db.clients.get(selectedClientId).then(client => {
+      setSelectedPriceListId(client?.price_list_id || '');
+    });
   }, [selectedClientId]);
 
   // Pricing Helpers
+  //
+  // Everything a calculator needs except the products themselves is the same
+  // for every line on the screen, so it is built once here rather than inside
+  // getPricingCalculatorForProducts. That factory runs per product card, and
+  // rebuilding these meant re-deriving the price-list overrides — a table with
+  // one row per product per list — a hundred times over to price one grid.
+  const categoriesMap = useMemo(
+    () => new Map(categories.map(c => [c.id, c])),
+    [categories],
+  );
+
+  // Grouped in a single pass. Filtering the whole override table once per price
+  // list turned a 200k-row table into 1.2M comparisons for every calculator.
+  const overridesByPriceList = useMemo(() => {
+    const grouped = new Map<string, Array<{ product_id: string; store_id: string | null; price: number }>>();
+    priceListProducts.forEach(plp => {
+      const bucket = grouped.get(plp.price_list_id);
+      const override = {
+        product_id: plp.product_id,
+        store_id: plp.store_id || null,
+        price: plp.price,
+      };
+      if (bucket) bucket.push(override);
+      else grouped.set(plp.price_list_id, [override]);
+    });
+    return grouped;
+  }, [priceListProducts]);
+
+  const priceListsMap = useMemo(() => {
+    const map = new Map();
+    priceLists.forEach(pl => {
+      map.set(pl.id, {
+        id: pl.id,
+        name: pl.name,
+        is_active: pl.is_active === 1 || pl.is_active === true,
+        is_default: pl.is_default === 1 || pl.is_default === true,
+        overrides: overridesByPriceList.get(pl.id) || [],
+      });
+    });
+    return map;
+  }, [priceLists, overridesByPriceList]);
+
+  const clientsMap = useMemo(() => {
+    const map = new Map();
+    clients.forEach(c => {
+      map.set(c.id, {
+        id: c.id,
+        name: c.name,
+        type: c.type || null,
+        tags: c.tags || [],
+        price_list_id: c.price_list_id,
+      });
+    });
+    return map;
+  }, [clients]);
+
+  const taxRatesMap = useMemo(() => {
+    const map = new Map();
+    taxRates.forEach(tr => {
+      map.set(tr.id, {
+        id: tr.id,
+        name: tr.name,
+        calculation_type: tr.calculation_type || 'percentage',
+        tax_rate: tr.tax_rate ?? tr.rate ?? 0,
+        compound: tr.compound === 1 || tr.compound === true,
+        is_default: tr.is_default === 1 || tr.is_default === true,
+        rules: tr.rules || null,
+      });
+    });
+    return map;
+  }, [taxRates]);
+
+  const mappedRules = useMemo(
+    () => pricingRules.map(r => ({
+      id: r.id,
+      name: r.name,
+      rule_type: r.rule_type,
+      value: r.value,
+      conditions: r.conditions || null,
+      priority: r.priority || 0,
+      is_stackable: r.is_stackable === 1 || r.is_stackable === true,
+      valid_from: r.valid_from || null,
+      valid_to: r.valid_to || null,
+      is_active: r.is_active === 1 || r.is_active === true,
+    })),
+    [pricingRules],
+  );
+
+  const calculatorSettings = useMemo(() => {
+    const invoicesSettings = appConfig?.module_settings?.invoices || appConfig?.invoices || {};
+    return {
+      tax_inclusive_pricing: appConfig?.accounting?.tax_inclusive_pricing ?? false,
+      discount_enabled: invoicesSettings.discount_enabled ?? true,
+      discount_applies_to: invoicesSettings.discount_applies_to ?? 'listing_price',
+      current_store_id: activeStore?.id || null,
+      can_deep_discount: hasDeepDiscountPermission(currentUser),
+    };
+  }, [appConfig, activeStore, currentUser]);
+
   const getPricingCalculatorForProducts = (productsList: LocalProduct[]) => {
     const productsMap = new Map();
-    const categoriesMap = new Map(categories.map(c => [c.id, c]));
     productsList.forEach(p => {
       const cat = p.category_id ? categoriesMap.get(p.category_id) : null;
       productsMap.set(p.id, {
@@ -498,79 +596,13 @@ export default function DesktopPOS() {
       });
     });
 
-    const clientsMap = new Map();
-    clients.forEach(c => {
-      clientsMap.set(c.id, {
-        id: c.id,
-        name: c.name,
-        type: c.type || null,
-        tags: c.tags || [],
-        price_list_id: c.price_list_id,
-      });
-    });
-
-    const priceListsMap = new Map();
-    priceLists.forEach(pl => {
-      const overrides = priceListProducts
-        .filter(plp => plp.price_list_id === pl.id)
-        .map(plp => ({
-          product_id: plp.product_id,
-          store_id: plp.store_id || null,
-          price: plp.price,
-        }));
-      priceListsMap.set(pl.id, {
-        id: pl.id,
-        name: pl.name,
-        is_active: pl.is_active === 1 || pl.is_active === true,
-        is_default: pl.is_default === 1 || pl.is_default === true,
-        overrides: overrides,
-      });
-    });
-
-    const taxRatesMap = new Map();
-    taxRates.forEach(tr => {
-      taxRatesMap.set(tr.id, {
-        id: tr.id,
-        name: tr.name,
-        calculation_type: tr.calculation_type || 'percentage',
-        tax_rate: tr.tax_rate ?? tr.rate ?? 0,
-        compound: tr.compound === 1 || tr.compound === true,
-        is_default: tr.is_default === 1 || tr.is_default === true,
-        rules: tr.rules || null,
-      });
-    });
-
-    const invoicesSettings = appConfig?.module_settings?.invoices || appConfig?.invoices || {};
-    const canDeepDiscount = hasDeepDiscountPermission(currentUser);
-
-    const settings = {
-      tax_inclusive_pricing: appConfig?.accounting?.tax_inclusive_pricing ?? false,
-      discount_enabled: invoicesSettings.discount_enabled ?? true,
-      discount_applies_to: invoicesSettings.discount_applies_to ?? 'listing_price',
-      current_store_id: activeStore?.id || null,
-      can_deep_discount: canDeepDiscount,
-    };
-
-    const mappedRules = pricingRules.map(r => ({
-      id: r.id,
-      name: r.name,
-      rule_type: r.rule_type,
-      value: r.value,
-      conditions: r.conditions || null,
-      priority: r.priority || 0,
-      is_stackable: r.is_stackable === 1 || r.is_stackable === true,
-      valid_from: r.valid_from || null,
-      valid_to: r.valid_to || null,
-      is_active: r.is_active === 1 || r.is_active === true,
-    }));
-
     return new OfflinePricingCalculator(
       productsMap,
       clientsMap,
       priceListsMap,
       mappedRules as any,
       taxRatesMap,
-      settings
+      calculatorSettings
     );
   };
 
@@ -643,33 +675,22 @@ export default function DesktopPOS() {
     const defaultPrice = product.base_price * (defaultTaxInclusive ? (1 + defaultRate / 100) : 1);
     listPrices.push({ id: 'base', name: t('basePriceLabel') || 'Precio Venta', price: defaultPrice, basePrice: product.base_price });
 
+    const calc = getPricingCalculatorForProducts([product]);
+    const cat = product.category_id ? categoriesMap.get(product.category_id) : null;
+    const cachedProd = {
+      id: product.id,
+      sku: product.sku || '',
+      name: product.name,
+      base_price: product.base_price,
+      base_cost: product.base_cost || 0,
+      tax_rate_id: product.tax_rate_id,
+      category: cat ? { id: cat.id, name: cat.name } : null,
+      attributes: product.attributes || {},
+      stores: product.stores || [],
+    };
+
     priceLists.forEach(pl => {
-      const calc = getPricingCalculatorForProducts([product]);
-      const cat = product.category_id ? categories.find(c => c.id === product.category_id) : null;
-      const cachedProd = {
-        id: product.id,
-        sku: product.sku || '',
-        name: product.name,
-        base_price: product.base_price,
-        base_cost: product.base_cost || 0,
-        tax_rate_id: product.tax_rate_id,
-        category: cat ? { id: cat.id, name: cat.name } : null,
-        attributes: product.attributes || {},
-        stores: product.stores || [],
-      };
-      const cachedPL = {
-        id: pl.id,
-        name: pl.name,
-        is_active: pl.is_active === 1 || pl.is_active === true,
-        is_default: pl.is_default === 1 || pl.is_default === true,
-        overrides: priceListProducts
-          .filter(plp => plp.price_list_id === pl.id)
-          .map(plp => ({
-            product_id: plp.product_id,
-            store_id: plp.store_id || null,
-            price: plp.price,
-          })),
-      };
+      const cachedPL = priceListsMap.get(pl.id);
 
       const resolved = calc.resolveProductPrice(cachedProd, null, cachedPL, true);
       const price = resolved.unit_price;
@@ -721,6 +742,21 @@ export default function DesktopPOS() {
     ? predefinedDiscountRates
     : predefinedDiscountRates.filter(rate => rate <= discountApprovalThreshold);
 
+  // Which of the three price-list layers the tenant has turned on. A server old
+  // enough not to send these keeps both, since that was the behaviour before
+  // the flags existed. The client layer is not switchable — it follows whatever
+  // the client record is linked to.
+  const pricingSettings = appConfig?.pricing || {};
+  const invoicePriceListLayerEnabled = pricingSettings.invoice_layer_enabled !== false;
+  const linePriceListLayerEnabled = pricingSettings.line_item_layer_enabled !== false;
+
+  const activePriceLists = useMemo(
+    () => priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || (pl.is_active as any) === '1' || pl.is_active === undefined),
+    [priceLists],
+  );
+
+  const showLinePriceList = linePriceListLayerEnabled && activePriceLists.length > 0;
+
   const calculateTotals = () => {
     if (cart.length === 0) {
       return {
@@ -744,7 +780,8 @@ export default function DesktopPOS() {
         sku: item.product.sku,
         quantity: item.quantity,
         manual_discount_type: discountUiEnabled && (item.discountValue ?? 0) > 0 ? discountType : 'none',
-        manual_discount_value: item.discountValue ?? 0
+        manual_discount_value: item.discountValue ?? 0,
+        price_list_id: item.priceListId ?? null
       }))
     };
 
@@ -798,6 +835,12 @@ export default function DesktopPOS() {
     ));
   };
 
+  const setLinePriceList = (productId: string, value: string) => {
+    setCart(prev => prev.map(item =>
+      item.product.id === productId ? { ...item, priceListId: value || null } : item
+    ));
+  };
+
   // Cart-only reset, used after a sale/quote completes — does NOT touch the
   // selected client. The previous version always reset selectedClientId back
   // to the walk-in customer here, so every consecutive sale to the same
@@ -805,6 +848,7 @@ export default function DesktopPOS() {
   // Customer" unless the cashier remembered to re-pick them every time.
   const resetCart = () => {
     setCart([]);
+    priceListTouchedRef.current = false;
   };
 
   // Full reset — cart, discounts, AND client — reserved for the explicit
@@ -1054,6 +1098,7 @@ export default function DesktopPOS() {
         total: totals.total,
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
+        price_list_id: selectedPriceListId || null,
         payment_method: paymentMethod,
         items: totals.items.map((tItem: any) => ({
           product_id: tItem.product_id,
@@ -1061,7 +1106,8 @@ export default function DesktopPOS() {
           price: tItem.unit_price,
           tax_amount: tItem.tax_amount,
           tax_rate: tItem.tax_rate_value,
-          discount_amount: tItem.discount_amount
+          discount_amount: tItem.discount_amount,
+          price_list_id: tItem.price_list_id ?? null
         })),
         created_at: existingInvoice?.created_at || new Date().toISOString(),
         is_synced: 0,
@@ -1143,13 +1189,15 @@ export default function DesktopPOS() {
         total: totals.total,
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
+        price_list_id: selectedPriceListId || null,
         items: totals.items.map((tItem: any) => ({
           product_id: tItem.product_id,
           quantity: tItem.quantity,
           price: tItem.unit_price,
           tax_amount: tItem.tax_amount,
           tax_rate: tItem.tax_rate_value,
-          discount_amount: tItem.discount_amount
+          discount_amount: tItem.discount_amount,
+          price_list_id: tItem.price_list_id ?? null
         })),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -1711,16 +1759,16 @@ export default function DesktopPOS() {
                     >
                       <UserPlus className="w-4 h-4" />
                     </button>
-                  {priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || pl.is_active === '1' || pl.is_active === undefined).length > 0 && (
+                  {invoicePriceListLayerEnabled && activePriceLists.length > 0 && (
                     <div className="min-w-0 flex flex-col gap-1 col-start-2 row-start-1">
                       <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('priceListLabel') || 'Lista de Precios'}</label>
                       <select
                         value={selectedPriceListId}
-                        onChange={(e) => setSelectedPriceListId(e.target.value)}
+                        onChange={(e) => { priceListTouchedRef.current = true; setSelectedPriceListId(e.target.value); }}
                         className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg py-2 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
                       >
                         <option value="">{t('defaultPriceListOption') || 'Precio General'}</option>
-                        {priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || pl.is_active === '1' || pl.is_active === undefined).map(pl => (
+                        {activePriceLists.map(pl => (
                           <option key={pl.id} value={pl.id}>
                             {pl.name} {pl.is_default ? ' (Predeterminada)' : ''}
                           </option>
@@ -1731,7 +1779,7 @@ export default function DesktopPOS() {
                 </div>
 
                 {/* Cart list panel */}
-                <div className="flex-1 overflow-y-auto p-3 space-y-2.5 scrollbar">
+                <div className="flex-1 min-h-[min(13rem,30vh)] overflow-y-auto p-3 space-y-2.5 scrollbar">
                   {cart.length === 0 ? (
                     <div className="h-full flex flex-col items-center justify-center py-20 text-center">
                       <div className="w-12 h-12 rounded-full bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 flex items-center justify-center mb-3">
@@ -1800,46 +1848,67 @@ export default function DesktopPOS() {
                         </div>
                       </div>
 
-                      {discountUiEnabled && (
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
-                            {t('discountLabel')}
-                          </span>
-                          <div className="flex items-center gap-2">
-                            {discountType === 'percentage' ? (
+                      {(showLinePriceList || discountUiEnabled) && (
+                        <div className="flex items-end gap-2 pt-0.5">
+                          {showLinePriceList && (
+                            <label className="flex-1 min-w-0 flex flex-col gap-1">
+                              <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
+                                {t('linePriceListLabel')}
+                              </span>
                               <select
-                                value={item.discountValue || 0}
-                                onChange={(e) => setLineDiscount(item.product.id, Number(e.target.value))}
-                                className="px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
+                                value={item.priceListId ?? ''}
+                                onChange={(e) => setLinePriceList(item.product.id, e.target.value)}
+                                className="w-full min-w-0 px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
                               >
-                                <option value={0}>{t('discountNone')}</option>
-                                {allowedDiscountRates.map(rate => (
-                                  <option key={rate} value={rate}>{rate}%</option>
+                                <option value="">{t('linePriceListInherit')}</option>
+                                <option value={ITEM_PRICE_LIST_NONE}>{t('linePriceListDetail')}</option>
+                                {activePriceLists.map(pl => (
+                                  <option key={pl.id} value={pl.id}>{pl.name}</option>
                                 ))}
                               </select>
-                            ) : (
-                              <input
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                value={item.discountValue || ''}
-                                onChange={(e) => setLineDiscount(item.product.id, Math.max(0, parseFloat(e.target.value) || 0))}
-                                placeholder="0.00"
-                                className="w-20 px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-right text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
-                              />
-                            )}
-                            {(() => {
-                              const computedItem = totals.items?.find((ti: any) => ti.product_id === item.product.id);
-                              if (computedItem?.discount_amount > 0) {
-                                return (
-                                  <span className="text-[10px] font-bold text-red-500 dark:text-red-400 w-14 text-right">
-                                    -{computedItem.discount_amount.toFixed(2)}
-                                  </span>
-                                );
-                              }
-                              return null;
-                            })()}
-                          </div>
+                            </label>
+                          )}
+
+                          {discountUiEnabled && (
+                            <label className="flex-1 min-w-0 flex flex-col gap-1">
+                              <span className="flex items-baseline justify-between gap-2 text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
+                                {t('discountLabel')}
+                                {(() => {
+                                  const computedItem = totals.items?.find((ti: any) => ti.product_id === item.product.id);
+                                  if (computedItem?.discount_amount > 0) {
+                                    return (
+                                      <span className="font-bold text-red-500 dark:text-red-400 tabular-nums">
+                                        -{computedItem.discount_amount.toFixed(2)}
+                                      </span>
+                                    );
+                                  }
+                                  return null;
+                                })()}
+                              </span>
+                              {discountType === 'percentage' ? (
+                                <select
+                                  value={item.discountValue || 0}
+                                  onChange={(e) => setLineDiscount(item.product.id, Number(e.target.value))}
+                                  className="w-full min-w-0 px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
+                                >
+                                  <option value={0}>{t('discountNone')}</option>
+                                  {allowedDiscountRates.map(rate => (
+                                    <option key={rate} value={rate}>{rate}%</option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={item.discountValue || ''}
+                                  onChange={(e) => setLineDiscount(item.product.id, Math.max(0, parseFloat(e.target.value) || 0))}
+                                  placeholder="0.00"
+                                  className="w-full min-w-0 px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-right text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
+                                />
+                              )}
+                            </label>
+                          )}
                         </div>
                       )}
                       </div>
@@ -1848,7 +1917,7 @@ export default function DesktopPOS() {
                 </div>
 
                 {/* Calculations Block */}
-                <div className="p-3 border-t border-zinc-200 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-950/80 flex flex-col gap-3">
+                <div className="p-3 border-t border-zinc-200 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-950/80 flex flex-col gap-3 min-h-0 overflow-y-auto scrollbar">
                   {/* Calculations breakdown */}
                   <div className="flex flex-col gap-1.5 border-t border-b border-zinc-200 dark:border-zinc-800/60 py-3 font-sans text-xs">
                     <div className="flex justify-between text-zinc-500 dark:text-zinc-400 font-medium">
@@ -1900,18 +1969,8 @@ export default function DesktopPOS() {
                     </div>
                   </div>
 
-                  <div className="flex flex-col gap-2 w-full">
-                    <button
-                      onClick={handleCheckoutSubmit}
-                      disabled={cart.length === 0}
-                      className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
-                    >
-                      <Receipt className="w-4 h-4" />
-                      {t('payPrintButton')} ({totals.total.toFixed(2)})
-                    </button>
-                    
-                    {cart.length > 0 && (
-                      <div className="mt-1 pt-2 border-t border-zinc-200 dark:border-zinc-800/60 flex flex-col gap-2">
+                  {cart.length > 0 && (
+                      <div className="flex flex-col gap-2">
                         <div className="flex gap-2">
                           <input
                             type="text"
@@ -1940,6 +1999,18 @@ export default function DesktopPOS() {
                         </button>
                       </div>
                     )}
+
+                  {/* Pinned so the amount due and the way to take it stay
+                      reachable however short the window is. */}
+                  <div className="sticky bottom-0 -mx-3 px-3 -mb-3 pb-3 pt-2 bg-zinc-50 dark:bg-zinc-950">
+                    <button
+                      onClick={handleCheckoutSubmit}
+                      disabled={cart.length === 0}
+                      className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
+                    >
+                      <Receipt className="w-4 h-4" />
+                      {t('payPrintButton')} ({totals.total.toFixed(2)})
+                    </button>
                   </div>
                 </div>
               </section>
