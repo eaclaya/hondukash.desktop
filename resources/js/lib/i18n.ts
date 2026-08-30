@@ -285,6 +285,7 @@ const translations: Record<LangType, Record<string, string>> = {
     defaultPriceListOption: 'Precio General',
     linePriceListLabel: 'Tipo Precio',
     cartActionsLabel: 'Más acciones',
+    documentSavedPendingSync: 'Guardado localmente. Se sincronizará cuando haya conexión.',
     linePriceListInherit: 'Según factura',
     linePriceListDetail: 'Detalle',
   },
@@ -559,6 +560,7 @@ const translations: Record<LangType, Record<string, string>> = {
     defaultPriceListOption: 'General Price',
     linePriceListLabel: 'Price Type',
     cartActionsLabel: 'More actions',
+    documentSavedPendingSync: 'Saved locally. It will sync once there is a connection.',
     linePriceListInherit: 'Follow invoice',
     linePriceListDetail: 'Retail',
   }

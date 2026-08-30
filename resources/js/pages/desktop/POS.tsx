@@ -1147,12 +1147,16 @@ export default function DesktopPOS() {
       if (editingInvoiceId) {
         resetCart();
         setEditingInvoiceId(null);
-        setActiveTab('sync');
         setToast({ message: t('invoiceUpdatedSuccess'), type: 'success' });
         return;
       }
 
+      // navigator.onLine only knows the interface is up, so an "online" push
+      // can still fail. Either way the sale is already saved locally and the
+      // customer gets a receipt; the document syncs on the next pass.
       let invoiceReference = invoiceData.id;
+      let awaitingSync = !isOnline;
+
       if (isOnline) {
         const syncResult = await pushLocalInvoices(invoiceId);
         const mapping = syncResult.mappings?.[invoiceId];
@@ -1160,19 +1164,13 @@ export default function DesktopPOS() {
         if (syncResult.success && mapping?.invoice_number) {
           invoiceReference = mapping.invoice_number;
         } else {
-          setToast({
-            message: syncResult.error || 'The invoice was saved, but the server did not return an official invoice number.',
-            type: 'error'
-          });
-          resetCart();
-          setEditingInvoiceId(null);
-          setActiveTab('sync');
-          return;
+          awaitingSync = true;
         }
       }
 
       const text = generateReceiptText(invoiceReference);
       setLastPrintedReceipt(text);
+      let printFailed = false;
 
       if (isTauri() && invoke) {
         const encoder = new TextEncoder();
@@ -1183,11 +1181,16 @@ export default function DesktopPOS() {
           setToast({ message: 'Printed receipt to printer successfully.', type: 'success' });
         } catch (printErr: any) {
           console.error(printErr);
+          printFailed = true;
           setToast({ 
             message: 'Tauri Print Error: ' + (printErr.message || printErr) + '. Saved invoice offline.', 
             type: 'error' 
           });
         }
+      }
+
+      if (awaitingSync && !printFailed) {
+        setToast({ message: t('documentSavedPendingSync'), type: isOnline ? 'error' : 'success' });
       }
 
       setShowSuccessModal(true);
@@ -1237,7 +1240,21 @@ export default function DesktopPOS() {
       };
 
       await db.quotes.put(quoteData);
-      setToast({ message: t('toastQuoteCreatedSuccess'), type: 'success' });
+
+      // Same contract as a sale: try the server when there is a connection,
+      // fall back to the local copy when there is not, and never leave the
+      // register to report either outcome.
+      let awaitingSync = !isOnline;
+      if (isOnline) {
+        const syncResult = await pushLocalQuotes();
+        awaitingSync = !syncResult.success;
+      }
+
+      setToast(
+        awaitingSync
+          ? { message: t('documentSavedPendingSync'), type: isOnline ? 'error' : 'success' }
+          : { message: t('toastQuoteCreatedSuccess'), type: 'success' },
+      );
       resetCart();
       setQuoteNotes('');
     } catch (err: any) {
