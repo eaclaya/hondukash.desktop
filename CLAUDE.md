@@ -1,0 +1,53 @@
+# Hondukash Desktop — Project Instructions
+
+Tauri + React + Dexie POS client. The Tauri shell is thin: it wraps ESC/POS
+printing and nothing else, so the app runs and can be tested entirely in a
+browser via `npm run desktop:dev`.
+
+## Comments
+
+Do not add explanatory comments inside function or method bodies. Code should
+read on its own; a running commentary on why a line exists is noise that goes
+stale and obscures the logic it wraps.
+
+Where context genuinely matters, it belongs somewhere durable instead:
+
+- **The commit message** — why a change was made, what broke before it, what
+  was rejected. This is the default home for rationale.
+- **A function or module docblock** — what the unit is for and any contract a
+  caller must honour.
+- **A test name** — behaviour worth stating is worth pinning.
+
+Narrow exceptions: a one-line note where the code is genuinely surprising and
+cannot be made clearer (a workaround for an external bug, a deliberate
+non-obvious ordering). Keep it to one line. If it needs a paragraph, it belongs
+in the commit message.
+
+## Pricing Must Match the Backend
+
+`resources/js/lib/pricing_calculator.ts` is a port of the Laravel pricing logic
+in `app/Modules/Invoices/Services/TenantInvoiceService.php` and its
+`ConditionEvaluator` / `TaxRate` collaborators.
+
+The sync endpoint stores whatever this client computes without recalculating
+it, so any divergence between the two is a data problem rather than a display
+one — the wrong number persists to the tenant database.
+
+When changing pricing, rule evaluation, or tax resolution here, read the PHP
+side first and change both together. Cover the behaviour in
+`pricing_calculator.test.ts`; the backend has matching coverage in
+`tests/Unit/Support/ConditionEvaluatorTest.php` and
+`tests/Feature/Pricing/PricingParityTest.php`.
+
+## Translations
+
+Always add both `en` and `es` entries to `resources/js/lib/i18n.ts`. A key that
+exists in one locale only will render as the raw key for the other.
+
+## Code Quality (Required Before Every Commit)
+
+1. **Types**: `npx tsc --noEmit`
+2. **Lint**: `npm run lint`
+3. **Tests**: `npm test`
+
+Fix anything these report before committing.

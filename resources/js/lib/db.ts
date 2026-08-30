@@ -109,6 +109,7 @@ export interface PendingInvoice {
     price: number;
     tax_amount: number;
     discount_amount?: number;
+    tax_rate?: number | null;
     total?: number;
     sku?: string | null;
   }>;
@@ -140,6 +141,7 @@ export interface LocalQuote {
     price: number;
     tax_amount: number;
     discount_amount?: number;
+    tax_rate?: number | null;
     total?: number;
     sku?: string | null;
   }>;

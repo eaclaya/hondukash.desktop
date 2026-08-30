@@ -123,7 +123,11 @@ export class OfflinePricingCalculator {
     
     const activeRules = this.pricingRules
       .filter(rule => this.isRuleValid(rule))
-      .sort((a, b) => b.priority - a.priority);
+      .sort((a, b) => {
+        if (b.priority !== a.priority) return b.priority - a.priority;
+        if (a.id === b.id) return 0;
+        return a.id < b.id ? -1 : 1;
+      });
 
     const skuQuantityTotals = this.calculateSkuQuantityTotals(items);
     
@@ -185,9 +189,9 @@ export class OfflinePricingCalculator {
       netDiscount += lineResult.discount_amount;
 
       for (const rule of lineResult.applied_rules) {
-        if (!rule.rule_id) continue;
-        if (!rulesSummary[rule.rule_id]) {
-          rulesSummary[rule.rule_id] = {
+        const summaryKey = rule.rule_id ?? '';
+        if (!rulesSummary[summaryKey]) {
+          rulesSummary[summaryKey] = {
             rule_id: rule.rule_id,
             rule_name: rule.rule_name,
             rule_type: rule.rule_type,
@@ -198,8 +202,8 @@ export class OfflinePricingCalculator {
             items_affected: 0,
           };
         }
-        rulesSummary[rule.rule_id].total_discount_amount += rule.discount_amount;
-        rulesSummary[rule.rule_id].items_affected++;
+        rulesSummary[summaryKey].total_discount_amount += rule.discount_amount;
+        rulesSummary[summaryKey].items_affected++;
       }
 
       results.push({
@@ -213,6 +217,9 @@ export class OfflinePricingCalculator {
         total: lineResult.line_total,
         applied_rules: lineResult.applied_rules,
         list_price: lineResult.price_list_price,
+        tax_rate_id: lineResult.tax_rate_id,
+        tax_rate_type: lineResult.tax_rate_type,
+        tax_rate_value: lineResult.tax_rate_value,
         cost_price: lineResult.cost_price,
         below_cost: lineResult.below_cost,
       });
@@ -336,7 +343,7 @@ export class OfflinePricingCalculator {
     };
 
     let effectivePrice = unitPrice;
-    const appliedRules: any[] = [];
+    let appliedRules: any[] = [];
     let rulesDiscount = 0;
 
     for (const rule of rules) {
@@ -383,7 +390,7 @@ export class OfflinePricingCalculator {
           continue;
         }
 
-        appliedRules.push(ruleEntry);
+        appliedRules = [ruleEntry];
         rulesDiscount = 0;
         break;
       }
@@ -393,7 +400,7 @@ export class OfflinePricingCalculator {
         rulesDiscount += lineDiscount;
         effectivePrice = candidatePrice;
       } else {
-        appliedRules.push(ruleEntry);
+        appliedRules = [ruleEntry];
         rulesDiscount = lineDiscount;
         effectivePrice = candidatePrice;
         break;
@@ -436,7 +443,8 @@ export class OfflinePricingCalculator {
       }
     }
 
-    let totalDiscount = Math.min(rulesDiscount + manualDiscount, quantity * unitPrice);
+    const existingDiscount = Math.max(item.discount_amount || 0, 0);
+    let totalDiscount = Math.min(existingDiscount + rulesDiscount + manualDiscount, quantity * unitPrice);
 
     const costPrice = product ? product.base_cost : null;
     let belowCost = false;
@@ -520,13 +528,24 @@ export class OfflinePricingCalculator {
     if (Array.isArray(contextValue)) {
       const haystack = contextValue.map(item => String(item).trim());
       if (['in', 'not_in'].includes(operator)) {
-        const needles = Array.isArray(value) ? value.map(i => String(i)) : [String(value)];
+        const needles = Array.isArray(value) ? value.map(i => String(i).trim()) : [String(value).trim()];
         const intersect = haystack.filter(val => needles.includes(val));
         return operator === 'in' ? intersect.length > 0 : intersect.length === 0;
       }
-      const needle = Array.isArray(value) ? String(value[0]) : String(value);
+      const needle = String(Array.isArray(value) ? value[0] : value).trim();
       const exists = haystack.includes(needle);
-      return ['equals', '=', 'contains'].includes(operator) ? exists : !exists;
+      switch (operator) {
+        case 'equals':
+        case '=':
+        case 'contains':
+          return exists;
+        case 'not_equals':
+        case '!=':
+        case 'not_contains':
+          return !exists;
+        default:
+          return false;
+      }
     }
 
     switch (operator) {
@@ -553,9 +572,9 @@ export class OfflinePricingCalculator {
       case 'not_contains':
         return typeof contextValue === 'string' && !contextValue.includes(String(value));
       case 'in':
-        return Array.isArray(value) && value.includes(contextValue);
+        return Array.isArray(value) && value.some(entry => entry == contextValue);
       case 'not_in':
-        return Array.isArray(value) && !value.includes(contextValue);
+        return Array.isArray(value) && !value.some(entry => entry == contextValue);
       default:
         return false;
     }
@@ -576,7 +595,7 @@ export class OfflinePricingCalculator {
 
   private resolveItemTax(product: CachedProduct | null, item: any, lineSubtotal: number, quantity: number): any {
     const taxRateId = item.tax_rate_id || null;
-    const taxRateType = item.tax_rate_type || null;
+    const taxRateType = this.normaliseTaxRateType(item.tax_rate_type);
     const taxRateValue = item.tax_rate_value !== undefined ? item.tax_rate_value : null;
     const taxRateCompound = item.tax_rate_compound !== undefined ? item.tax_rate_compound : false;
 
@@ -591,7 +610,8 @@ export class OfflinePricingCalculator {
     }
 
     if (product && product.tax_rate_id) {
-      const taxRate = this.taxRates.get(product.tax_rate_id);
+      const taxRate = this.taxRates.get(product.tax_rate_id)
+        ?? Array.from(this.taxRates.values()).find(rate => rate.is_default);
       if (taxRate) {
         return {
           amount: this.calculateProductTax(product, taxRate, lineSubtotal, quantity),
@@ -628,13 +648,15 @@ export class OfflinePricingCalculator {
 
   private hasTaxExemptions(taxRate: CachedTaxRate, context: any): boolean {
     const exemptions = taxRate.rules?.exemptions || [];
+    const str = (val: any) => (val === null || val === undefined ? '' : String(val));
     for (const rule of exemptions) {
       const type = rule.type;
       const value = rule.value;
       const match =
-        (type === 'customer_type' && context.customer_type === value) ||
-        (type === 'product_category' && context.product_category === value) ||
-        (type === 'amount_threshold' && context.amount >= parseFloat(value));
+        (type === 'customer_type' && str(context.customer_type) === str(value)) ||
+        (type === 'product_category' && str(context.product_category) === str(value)) ||
+        (type === 'amount_threshold' && (context.amount ?? 0) >= parseFloat(value)) ||
+        (type === 'location' && str(context.location) === str(value));
 
       if (match) return true;
     }
@@ -662,6 +684,16 @@ export class OfflinePricingCalculator {
     return 0;
   }
 
+  /**
+   * Lowercase and validate an item's tax type, as the backend normaliser does.
+   * Anything outside the accepted set resolves to null so the line falls back
+   * to the product's own rate.
+   */
+  private normaliseTaxRateType(value: any): 'percentage' | 'fixed_amount' | null {
+    const lowered = typeof value === 'string' ? value.toLowerCase() : null;
+    return lowered === 'percentage' || lowered === 'fixed_amount' ? lowered : null;
+  }
+
   private normalisePreviewItems(items: any[]): any[] {
     return items.map((item, index) => {
       const quantity = Math.max(1, Math.round(this.parseNum(item.quantity, 1)));
@@ -682,7 +714,7 @@ export class OfflinePricingCalculator {
         // could fire on the server and not offline, for the identical order.
         tax_amount: this.parseNum(item.tax_amount, 0),
         tax_rate_id: item.tax_rate_id || null,
-        tax_rate_type: ['percentage', 'fixed_amount'].includes(item.tax_rate_type) ? item.tax_rate_type : null,
+        tax_rate_type: this.normaliseTaxRateType(item.tax_rate_type),
         tax_rate_value: item.tax_rate_value !== undefined ? this.parseNum(item.tax_rate_value, null) : null,
         tax_rate_compound: !!item.tax_rate_compound,
         manual_discount_type: ['none', 'percentage', 'fixed'].includes(item.manual_discount_type) ? item.manual_discount_type : 'none',
@@ -748,6 +780,8 @@ export class OfflinePricingCalculator {
 
   private round(val: number, decimals: number): number {
     const factor = Math.pow(10, decimals);
-    return Math.round((val + Number.EPSILON) * factor) / factor;
+    const scaled = Math.abs(val) * factor;
+    const rounded = Math.round(scaled + Number.EPSILON) / factor;
+    return val < 0 ? -rounded : rounded;
   }
 }

@@ -21,7 +21,7 @@ let syncInFlight = false;
 // server-side invoices — and, if the invoice type deducts stock, real
 // double stock deduction — for what was a single local sale. Confirmed
 // live during a regression test.
-let pushInFlight = false;
+let pushInFlight: Promise<any> | null = null;
 let quotePushInFlight = false;
 
 function formatInvoiceSyncError(rawError: any): string {
@@ -39,6 +39,20 @@ function formatInvoiceSyncError(rawError: any): string {
 
   const message = rawError?.message ?? rawError?.errors;
   if (typeof message === 'string' && message.trim()) return message;
+
+  if (message && typeof message === 'object') {
+    const collectMessages = (value: unknown): string[] => {
+      if (typeof value === 'string' && value.trim()) return [value];
+      if (Array.isArray(value)) return value.flatMap(collectMessages);
+      if (value && typeof value === 'object') {
+        return Object.values(value).flatMap(collectMessages);
+      }
+      return [];
+    };
+    const messages = collectMessages(message);
+    if (messages.length > 0) return messages.join(' • ');
+  }
+
   return 'El servidor rechazó la factura. Revise sus datos e inténtelo nuevamente.';
 }
 
@@ -89,7 +103,13 @@ export function useSync() {
       if (sinceTimestamp) params.last_pulled_at = sinceTimestamp;
       if (cursor) params.cursor = cursor;
 
-      const response = await api.get(`/api/v1/sync/${entityName}`, { params });
+      const response = await api.get(`/api/v1/sync/${entityName}`, {
+        params,
+        // Computing current stock for a large catalog is substantially more
+        // expensive than the other sync resources and can exceed the shared
+        // 15-second Axios timeout.
+        timeout: entityName === 'product-stores' ? 60000 : undefined,
+      });
       const { changes, pagination, timestamp } = response.data;
 
       latestTimestamp = Math.max(latestTimestamp, timestamp);
@@ -190,10 +210,13 @@ export function useSync() {
                   currentStores.push({ id: targetStoreId, price: storePrice });
                 }
               }
-              await db.products.update(ps.product_id, { 
-                quantity: ps.quantity,
-                stores: currentStores
-              });
+              const rawStockQuantity = ps.current_stock_quantity ?? ps.quantity;
+              const stockQuantity = Number(rawStockQuantity);
+              const updates: Partial<typeof exists> = { stores: currentStores };
+              if (rawStockQuantity !== undefined && rawStockQuantity !== null && Number.isFinite(stockQuantity)) {
+                updates.quantity = stockQuantity;
+              }
+              await db.products.update(ps.product_id, updates);
             }
           }
         } else {
@@ -319,10 +342,11 @@ export function useSync() {
           const hasSyncedInvoiceItems = await db.syncState.get('last_sync_invoice_items');
           if (!hasSyncedInvoiceItems) entitySince = undefined;
         } else if (entity === 'product-stores') {
-          const hasSyncedStores = await db.syncState.get('last_sync_product_stores');
-          if (!hasSyncedStores) {
-            entitySince = undefined;
-          }
+          // Stock is computed from inventory movements. Those movements can
+          // change the current quantity without touching product_store's own
+          // updated_at value, so an incremental product-store pull can miss
+          // real stock changes. Always fetch the current store snapshot.
+          entitySince = undefined;
         } else if (entity === 'price-lists' || entity === 'price-list-products') {
           const hasSyncedPriceLists = await db.syncState.get('last_sync_price_lists');
           if (!hasSyncedPriceLists) {
@@ -395,22 +419,32 @@ export function useSync() {
     }
   };
 
-  const pushLocalInvoices = async () => {
+  const pushLocalInvoices = async (invoiceId?: string) => {
     if (pushInFlight) {
-      console.warn('[Sync] pushLocalInvoices already running, skipping overlapping call.');
-      return { success: false, error: 'Push already in progress', count: 0 };
+      const inFlightResult = await pushInFlight;
+
+      // A checkout can be saved while a background batch is already in flight.
+      // After that batch finishes, continue so the newly saved invoice is not
+      // left waiting for the next scheduled sync. If that batch already
+      // included it, return its official server mapping directly.
+      if (!invoiceId) return { success: true, count: 0, mappings: {} };
+      if (inFlightResult.mappings?.[invoiceId]) return inFlightResult;
     }
-    pushInFlight = true;
+
+    const operation = pushLocalInvoicesInternal(invoiceId);
+    pushInFlight = operation;
     try {
-      return await pushLocalInvoicesInternal();
+      return await operation;
     } finally {
-      pushInFlight = false;
+      if (pushInFlight === operation) pushInFlight = null;
     }
   };
 
-  const pushLocalInvoicesInternal = async () => {
-    const unsynced = await db.pendingInvoices.where('is_synced').equals(0).toArray();
-    if (unsynced.length === 0) return { success: true, count: 0 };
+  const pushLocalInvoicesInternal = async (invoiceId?: string) => {
+    const unsynced = invoiceId
+      ? [await db.pendingInvoices.get(invoiceId)].filter((invoice): invoice is NonNullable<typeof invoice> => Boolean(invoice && invoice.is_synced === 0))
+      : await db.pendingInvoices.where('is_synced').equals(0).toArray();
+    if (unsynced.length === 0) return { success: true, count: 0, mappings: {} };
 
     const attemptTime = new Date().toISOString();
     await db.transaction('rw', db.pendingInvoices, async () => {
@@ -451,15 +485,17 @@ export function useSync() {
         total: invoice.total,
         items: invoice.items.map(item => {
           const itemSubtotal = item.price * item.quantity;
-          const taxRate = (item as any).tax_rate ?? 15.0; 
+          const taxRate = (item as any).tax_rate ?? 0;
+          const itemDiscount = (item as any).discount_amount ?? 0;
           return {
             product_id: item.product_id,
             product_server_id: item.product_id,
             quantity: item.quantity,
             unit_price: item.price,
+            discount_amount: itemDiscount,
             tax_amount: item.tax_amount,
             tax_rate: taxRate,
-            total: itemSubtotal + item.tax_amount
+            total: itemSubtotal - itemDiscount + item.tax_amount
           };
         })
       };
@@ -477,6 +513,12 @@ export function useSync() {
       
       const idMappings = response.data.id_mappings || {};
       const errors = response.data.errors || [];
+      const errorForInvoice = (invoiceId: string) => {
+        if (Array.isArray(errors)) {
+          return errors.find((error: any) => error?.local_id === invoiceId) ?? errors[0];
+        }
+        return errors;
+      };
 
       if (response.status === 200 || response.status === 207) {
         await db.transaction('rw', db.pendingInvoices, async () => {
@@ -494,15 +536,8 @@ export function useSync() {
                 sync_status: 'synced',
                 sync_error: null
               });
-            } else if (response.status === 200) {
-              // Fallback
-              await db.pendingInvoices.update(invoice.id, {
-                is_synced: 1,
-                sync_status: 'synced',
-                sync_error: null
-              });
             } else {
-              const invoiceError = errors.find((error: any) => error.local_id === invoice.id);
+              const invoiceError = errorForInvoice(invoice.id);
               await db.pendingInvoices.update(invoice.id, {
                 sync_status: 'failed',
                 sync_error: formatInvoiceSyncError(invoiceError)
@@ -511,15 +546,25 @@ export function useSync() {
           }
         });
 
-        const successCount = Object.keys(idMappings).length;
-        if (response.status === 200 || successCount === unsynced.length) {
-          return { success: true, count: unsynced.length };
+        const successCount = unsynced.filter(invoice => idMappings[invoice.id]?.server_id).length;
+        if (successCount === unsynced.length) {
+          return { success: true, count: unsynced.length, mappings: idMappings };
         } else {
           const failureCount = unsynced.length - successCount;
+          const firstFailedInvoice = unsynced.find(invoice => !idMappings[invoice.id]?.server_id);
+          const firstError = firstFailedInvoice ? errorForInvoice(firstFailedInvoice.id) : undefined;
+          console.error('[Sync] Invoice push rejected:', JSON.stringify({
+            status: response.status,
+            id_mappings: idMappings,
+            errors,
+          }));
           return { 
             success: successCount > 0, 
             count: successCount, 
-            error: `${failureCount} ${failureCount === 1 ? 'factura no pudo' : 'facturas no pudieron'} sincronizarse. Revise la página de sincronización para ver los detalles.`
+            mappings: idMappings,
+            error: firstError
+              ? formatInvoiceSyncError(firstError)
+              : `${failureCount} ${failureCount === 1 ? 'factura no pudo' : 'facturas no pudieron'} sincronizarse. El servidor no devolvió un número de factura.`
           };
         }
       }
