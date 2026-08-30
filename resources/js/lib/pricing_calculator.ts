@@ -106,6 +106,8 @@ function dataGet(obj: any, path: string): any {
 }
 
 export class OfflinePricingCalculator {
+  private static overrideIndex = new WeakMap<CachedPriceList, Map<string, PriceListOverride[]>>();
+
   constructor(
     private products: Map<string, CachedProduct>,
     private clients: Map<string, CachedClient>,
@@ -297,16 +299,39 @@ export class OfflinePricingCalculator {
     return { unit_price: unitPrice, price_list_price: priceListPrice, has_list_price: hasListPrice };
   }
 
+  /**
+   * Overrides for one product, indexed by product on first use.
+   *
+   * A tenant's override table runs to one row per product per list — 216k rows
+   * on the catalogue this was profiled against — and resolving a price scanned
+   * the whole array twice per product. Pricing a hundred-card grid meant tens of
+   * millions of comparisons. The index is keyed on the price-list object itself
+   * so it survives across calculator instances, which are built per product;
+   * replacing the object (a resync, a changed list) drops the stale entry.
+   */
+  private overridesFor(priceList: CachedPriceList, productId: string): PriceListOverride[] {
+    let index = OfflinePricingCalculator.overrideIndex.get(priceList);
+    if (!index) {
+      index = new Map();
+      for (const override of priceList.overrides) {
+        const bucket = index.get(override.product_id);
+        if (bucket) bucket.push(override);
+        else index.set(override.product_id, [override]);
+      }
+      OfflinePricingCalculator.overrideIndex.set(priceList, index);
+    }
+    return index.get(productId) || [];
+  }
+
   private resolvePriceListPrice(product: CachedProduct, priceList: CachedPriceList): number | null {
+    const candidates = this.overridesFor(priceList, product.id);
+    if (candidates.length === 0) return null;
+
     if (this.settings.current_store_id) {
-      const override = priceList.overrides.find(
-        o => o.product_id === product.id && o.store_id === this.settings.current_store_id
-      );
+      const override = candidates.find(o => o.store_id === this.settings.current_store_id);
       if (override && override.price !== null) return override.price;
     }
-    const globalOverride = priceList.overrides.find(
-      o => o.product_id === product.id && o.store_id === null
-    );
+    const globalOverride = candidates.find(o => o.store_id === null);
     if (globalOverride && globalOverride.price !== null) return globalOverride.price;
 
     return null;

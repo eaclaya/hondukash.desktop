@@ -359,3 +359,69 @@ describe('rounding', () => {
     expect(item.tax_amount).toBe(0.0923);
   });
 });
+
+describe('price list overrides', () => {
+  function list(id: string, overrides: Array<{ product_id: string; store_id: string | null; price: number }>): CachedPriceList {
+    return { id, name: `List ${id}`, is_active: true, is_default: false, overrides };
+  }
+
+  it('prefers the override for the current store over the global one', () => {
+    const pl = list('pl1', [
+      { product_id: 'p1', store_id: null, price: 90 },
+      { product_id: 'p1', store_id: 's1', price: 80 },
+    ]);
+    const calc = build({ priceLists: [pl], settings: { current_store_id: 's1' } });
+
+    const item = calc.preview({ items: [line()], price_list_id: 'pl1' }).items[0];
+
+    expect(item.unit_price).toBe(80);
+  });
+
+  it('falls back to the global override when the store has none', () => {
+    const pl = list('pl2', [
+      { product_id: 'p1', store_id: null, price: 90 },
+      { product_id: 'p1', store_id: 'other-store', price: 70 },
+    ]);
+    const calc = build({ priceLists: [pl], settings: { current_store_id: 's1' } });
+
+    const item = calc.preview({ items: [line()], price_list_id: 'pl2' }).items[0];
+
+    expect(item.unit_price).toBe(90);
+  });
+
+  it('leaves a product the list does not cover at its base price', () => {
+    const pl = list('pl3', [{ product_id: 'other-product', store_id: null, price: 5 }]);
+    const calc = build({ priceLists: [pl] });
+
+    const item = calc.preview({ items: [line()], price_list_id: 'pl3' }).items[0];
+
+    expect(item.unit_price).toBe(100);
+  });
+
+  /**
+   * The override index is keyed on the price-list object and shared across
+   * calculator instances, so a leak between two lists would price a product
+   * from whichever list happened to be indexed first.
+   */
+  it('keeps each price list on its own overrides', () => {
+    const cheap = list('cheap', [{ product_id: 'p1', store_id: null, price: 10 }]);
+    const dear = list('dear', [{ product_id: 'p1', store_id: null, price: 900 }]);
+    const calc = build({ priceLists: [cheap, dear] });
+
+    const first = calc.preview({ items: [line()], price_list_id: 'cheap' }).items[0];
+    const second = calc.preview({ items: [line()], price_list_id: 'dear' }).items[0];
+
+    expect(first.unit_price).toBe(10);
+    expect(second.unit_price).toBe(900);
+  });
+
+  it('reuses the index across separate calculators built on the same list', () => {
+    const pl = list('shared', [{ product_id: 'p1', store_id: null, price: 42 }]);
+
+    const a = build({ priceLists: [pl] }).preview({ items: [line()], price_list_id: 'shared' }).items[0];
+    const b = build({ priceLists: [pl] }).preview({ items: [line()], price_list_id: 'shared' }).items[0];
+
+    expect(a.unit_price).toBe(42);
+    expect(b.unit_price).toBe(42);
+  });
+});

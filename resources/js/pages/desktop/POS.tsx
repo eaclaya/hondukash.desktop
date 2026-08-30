@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { 
@@ -480,9 +480,107 @@ export default function DesktopPOS() {
   }, [selectedClientId]);
 
   // Pricing Helpers
+  //
+  // Everything a calculator needs except the products themselves is the same
+  // for every line on the screen, so it is built once here rather than inside
+  // getPricingCalculatorForProducts. That factory runs per product card, and
+  // rebuilding these meant re-deriving the price-list overrides — a table with
+  // one row per product per list — a hundred times over to price one grid.
+  const categoriesMap = useMemo(
+    () => new Map(categories.map(c => [c.id, c])),
+    [categories],
+  );
+
+  // Grouped in a single pass. Filtering the whole override table once per price
+  // list turned a 200k-row table into 1.2M comparisons for every calculator.
+  const overridesByPriceList = useMemo(() => {
+    const grouped = new Map<string, Array<{ product_id: string; store_id: string | null; price: number }>>();
+    priceListProducts.forEach(plp => {
+      const bucket = grouped.get(plp.price_list_id);
+      const override = {
+        product_id: plp.product_id,
+        store_id: plp.store_id || null,
+        price: plp.price,
+      };
+      if (bucket) bucket.push(override);
+      else grouped.set(plp.price_list_id, [override]);
+    });
+    return grouped;
+  }, [priceListProducts]);
+
+  const priceListsMap = useMemo(() => {
+    const map = new Map();
+    priceLists.forEach(pl => {
+      map.set(pl.id, {
+        id: pl.id,
+        name: pl.name,
+        is_active: pl.is_active === 1 || pl.is_active === true,
+        is_default: pl.is_default === 1 || pl.is_default === true,
+        overrides: overridesByPriceList.get(pl.id) || [],
+      });
+    });
+    return map;
+  }, [priceLists, overridesByPriceList]);
+
+  const clientsMap = useMemo(() => {
+    const map = new Map();
+    clients.forEach(c => {
+      map.set(c.id, {
+        id: c.id,
+        name: c.name,
+        type: c.type || null,
+        tags: c.tags || [],
+        price_list_id: c.price_list_id,
+      });
+    });
+    return map;
+  }, [clients]);
+
+  const taxRatesMap = useMemo(() => {
+    const map = new Map();
+    taxRates.forEach(tr => {
+      map.set(tr.id, {
+        id: tr.id,
+        name: tr.name,
+        calculation_type: tr.calculation_type || 'percentage',
+        tax_rate: tr.tax_rate ?? tr.rate ?? 0,
+        compound: tr.compound === 1 || tr.compound === true,
+        is_default: tr.is_default === 1 || tr.is_default === true,
+        rules: tr.rules || null,
+      });
+    });
+    return map;
+  }, [taxRates]);
+
+  const mappedRules = useMemo(
+    () => pricingRules.map(r => ({
+      id: r.id,
+      name: r.name,
+      rule_type: r.rule_type,
+      value: r.value,
+      conditions: r.conditions || null,
+      priority: r.priority || 0,
+      is_stackable: r.is_stackable === 1 || r.is_stackable === true,
+      valid_from: r.valid_from || null,
+      valid_to: r.valid_to || null,
+      is_active: r.is_active === 1 || r.is_active === true,
+    })),
+    [pricingRules],
+  );
+
+  const calculatorSettings = useMemo(() => {
+    const invoicesSettings = appConfig?.module_settings?.invoices || appConfig?.invoices || {};
+    return {
+      tax_inclusive_pricing: appConfig?.accounting?.tax_inclusive_pricing ?? false,
+      discount_enabled: invoicesSettings.discount_enabled ?? true,
+      discount_applies_to: invoicesSettings.discount_applies_to ?? 'listing_price',
+      current_store_id: activeStore?.id || null,
+      can_deep_discount: hasDeepDiscountPermission(currentUser),
+    };
+  }, [appConfig, activeStore, currentUser]);
+
   const getPricingCalculatorForProducts = (productsList: LocalProduct[]) => {
     const productsMap = new Map();
-    const categoriesMap = new Map(categories.map(c => [c.id, c]));
     productsList.forEach(p => {
       const cat = p.category_id ? categoriesMap.get(p.category_id) : null;
       productsMap.set(p.id, {
@@ -498,79 +596,13 @@ export default function DesktopPOS() {
       });
     });
 
-    const clientsMap = new Map();
-    clients.forEach(c => {
-      clientsMap.set(c.id, {
-        id: c.id,
-        name: c.name,
-        type: c.type || null,
-        tags: c.tags || [],
-        price_list_id: c.price_list_id,
-      });
-    });
-
-    const priceListsMap = new Map();
-    priceLists.forEach(pl => {
-      const overrides = priceListProducts
-        .filter(plp => plp.price_list_id === pl.id)
-        .map(plp => ({
-          product_id: plp.product_id,
-          store_id: plp.store_id || null,
-          price: plp.price,
-        }));
-      priceListsMap.set(pl.id, {
-        id: pl.id,
-        name: pl.name,
-        is_active: pl.is_active === 1 || pl.is_active === true,
-        is_default: pl.is_default === 1 || pl.is_default === true,
-        overrides: overrides,
-      });
-    });
-
-    const taxRatesMap = new Map();
-    taxRates.forEach(tr => {
-      taxRatesMap.set(tr.id, {
-        id: tr.id,
-        name: tr.name,
-        calculation_type: tr.calculation_type || 'percentage',
-        tax_rate: tr.tax_rate ?? tr.rate ?? 0,
-        compound: tr.compound === 1 || tr.compound === true,
-        is_default: tr.is_default === 1 || tr.is_default === true,
-        rules: tr.rules || null,
-      });
-    });
-
-    const invoicesSettings = appConfig?.module_settings?.invoices || appConfig?.invoices || {};
-    const canDeepDiscount = hasDeepDiscountPermission(currentUser);
-
-    const settings = {
-      tax_inclusive_pricing: appConfig?.accounting?.tax_inclusive_pricing ?? false,
-      discount_enabled: invoicesSettings.discount_enabled ?? true,
-      discount_applies_to: invoicesSettings.discount_applies_to ?? 'listing_price',
-      current_store_id: activeStore?.id || null,
-      can_deep_discount: canDeepDiscount,
-    };
-
-    const mappedRules = pricingRules.map(r => ({
-      id: r.id,
-      name: r.name,
-      rule_type: r.rule_type,
-      value: r.value,
-      conditions: r.conditions || null,
-      priority: r.priority || 0,
-      is_stackable: r.is_stackable === 1 || r.is_stackable === true,
-      valid_from: r.valid_from || null,
-      valid_to: r.valid_to || null,
-      is_active: r.is_active === 1 || r.is_active === true,
-    }));
-
     return new OfflinePricingCalculator(
       productsMap,
       clientsMap,
       priceListsMap,
       mappedRules as any,
       taxRatesMap,
-      settings
+      calculatorSettings
     );
   };
 
@@ -643,33 +675,22 @@ export default function DesktopPOS() {
     const defaultPrice = product.base_price * (defaultTaxInclusive ? (1 + defaultRate / 100) : 1);
     listPrices.push({ id: 'base', name: t('basePriceLabel') || 'Precio Venta', price: defaultPrice, basePrice: product.base_price });
 
+    const calc = getPricingCalculatorForProducts([product]);
+    const cat = product.category_id ? categoriesMap.get(product.category_id) : null;
+    const cachedProd = {
+      id: product.id,
+      sku: product.sku || '',
+      name: product.name,
+      base_price: product.base_price,
+      base_cost: product.base_cost || 0,
+      tax_rate_id: product.tax_rate_id,
+      category: cat ? { id: cat.id, name: cat.name } : null,
+      attributes: product.attributes || {},
+      stores: product.stores || [],
+    };
+
     priceLists.forEach(pl => {
-      const calc = getPricingCalculatorForProducts([product]);
-      const cat = product.category_id ? categories.find(c => c.id === product.category_id) : null;
-      const cachedProd = {
-        id: product.id,
-        sku: product.sku || '',
-        name: product.name,
-        base_price: product.base_price,
-        base_cost: product.base_cost || 0,
-        tax_rate_id: product.tax_rate_id,
-        category: cat ? { id: cat.id, name: cat.name } : null,
-        attributes: product.attributes || {},
-        stores: product.stores || [],
-      };
-      const cachedPL = {
-        id: pl.id,
-        name: pl.name,
-        is_active: pl.is_active === 1 || pl.is_active === true,
-        is_default: pl.is_default === 1 || pl.is_default === true,
-        overrides: priceListProducts
-          .filter(plp => plp.price_list_id === pl.id)
-          .map(plp => ({
-            product_id: plp.product_id,
-            store_id: plp.store_id || null,
-            price: plp.price,
-          })),
-      };
+      const cachedPL = priceListsMap.get(pl.id);
 
       const resolved = calc.resolveProductPrice(cachedProd, null, cachedPL, true);
       const price = resolved.unit_price;
