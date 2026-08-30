@@ -1779,7 +1779,7 @@ export default function DesktopPOS() {
                 </div>
 
                 {/* Cart list panel */}
-                <div className="flex-1 overflow-y-auto p-3 space-y-2.5 scrollbar">
+                <div className="flex-1 min-h-[min(13rem,30vh)] overflow-y-auto p-3 space-y-2.5 scrollbar">
                   {cart.length === 0 ? (
                     <div className="h-full flex flex-col items-center justify-center py-20 text-center">
                       <div className="w-12 h-12 rounded-full bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 flex items-center justify-center mb-3">
@@ -1917,7 +1917,7 @@ export default function DesktopPOS() {
                 </div>
 
                 {/* Calculations Block */}
-                <div className="p-3 border-t border-zinc-200 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-950/80 flex flex-col gap-3">
+                <div className="p-3 border-t border-zinc-200 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-950/80 flex flex-col gap-3 min-h-0 overflow-y-auto scrollbar">
                   {/* Calculations breakdown */}
                   <div className="flex flex-col gap-1.5 border-t border-b border-zinc-200 dark:border-zinc-800/60 py-3 font-sans text-xs">
                     <div className="flex justify-between text-zinc-500 dark:text-zinc-400 font-medium">
@@ -1969,18 +1969,8 @@ export default function DesktopPOS() {
                     </div>
                   </div>
 
-                  <div className="flex flex-col gap-2 w-full">
-                    <button
-                      onClick={handleCheckoutSubmit}
-                      disabled={cart.length === 0}
-                      className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
-                    >
-                      <Receipt className="w-4 h-4" />
-                      {t('payPrintButton')} ({totals.total.toFixed(2)})
-                    </button>
-                    
-                    {cart.length > 0 && (
-                      <div className="mt-1 pt-2 border-t border-zinc-200 dark:border-zinc-800/60 flex flex-col gap-2">
+                  {cart.length > 0 && (
+                      <div className="flex flex-col gap-2">
                         <div className="flex gap-2">
                           <input
                             type="text"
@@ -2009,6 +1999,18 @@ export default function DesktopPOS() {
                         </button>
                       </div>
                     )}
+
+                  {/* Pinned so the amount due and the way to take it stay
+                      reachable however short the window is. */}
+                  <div className="sticky bottom-0 -mx-3 px-3 -mb-3 pb-3 pt-2 bg-zinc-50 dark:bg-zinc-950">
+                    <button
+                      onClick={handleCheckoutSubmit}
+                      disabled={cart.length === 0}
+                      className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
+                    >
+                      <Receipt className="w-4 h-4" />
+                      {t('payPrintButton')} ({totals.total.toFixed(2)})
+                    </button>
                   </div>
                 </div>
               </section>
