@@ -6,7 +6,7 @@ import {
   Receipt, CreditCard, DollarSign, Check, X,
   Store, BookOpen, Database, LogOut, Wifi, WifiOff, Sparkles, CheckCircle2, Globe,
   ShoppingBag, Package, Users, History, FileText, ArrowRight, Eye, ShieldCheck, Percent,
-  User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft
+  User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft, MoreVertical
 } from 'lucide-react';
 import { db, type LocalProduct, type LocalClient, type PendingInvoice, type LocalQuote } from '../../lib/db';
 import { useSync } from '../../hooks/useSync';
@@ -36,6 +36,13 @@ const InvoiceItemRow = ({ item, t }: { item: any, t: any }) => {
     </div>
   );
 };
+
+/**
+ * How long a quote raised from the till stays valid. The register no longer
+ * asks — the field was two taps on the checkout path for a value nobody
+ * changed — so it is stated here rather than defaulted in state.
+ */
+const QUOTE_VALIDITY_DAYS = 15;
 
 const hasDeepDiscountPermission = (user: any): boolean =>
   user?.permissions?.includes('invoices:apply_deep_discount') === true ||
@@ -97,6 +104,8 @@ export default function DesktopPOS() {
   const [billingSearchQuery, setBillingSearchQuery] = useState('');
   const [isBillingDropdownOpen, setIsBillingDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const cartMenuRef = useRef<HTMLDivElement>(null);
+  const [cartMenuOpen, setCartMenuOpen] = useState(false);
   const priceListTouchedRef = useRef(false);
   const billingInputRef = useRef<HTMLInputElement>(null);
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD'>('CASH');
@@ -155,6 +164,24 @@ export default function DesktopPOS() {
   }, [isBillingDropdownOpen]);
 
   useEffect(() => {
+    if (!cartMenuOpen) return;
+    function handlePointerDown(event: MouseEvent) {
+      if (cartMenuRef.current && !cartMenuRef.current.contains(event.target as Node)) {
+        setCartMenuOpen(false);
+      }
+    }
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape') setCartMenuOpen(false);
+    }
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [cartMenuOpen]);
+
+  useEffect(() => {
     if (isBillingDropdownOpen && billingInputRef.current) {
       const timer = setTimeout(() => {
         billingInputRef.current?.focus();
@@ -192,7 +219,6 @@ export default function DesktopPOS() {
 
   // Quote States
   const [quoteNotes, setQuoteNotes] = useState('');
-  const [quoteValidityDays, setQuoteValidityDays] = useState(15);
 
   // Edit Client States
   const [editClientName, setEditClientName] = useState('');
@@ -1180,7 +1206,7 @@ export default function DesktopPOS() {
     try {
       const quoteId = 'q-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
       const validUntilDate = new Date();
-      validUntilDate.setDate(validUntilDate.getDate() + quoteValidityDays);
+      validUntilDate.setDate(validUntilDate.getDate() + QUOTE_VALIDITY_DAYS);
 
       const quoteData: LocalQuote = {
         id: quoteId,
@@ -1655,6 +1681,35 @@ export default function DesktopPOS() {
                     <span className="text-[10px] uppercase font-bold text-zinc-750 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-700 font-sans">
                       {cart.reduce((sum, item) => sum + item.quantity, 0)} items
                     </span>
+                    <div className="relative" ref={cartMenuRef}>
+                      <button
+                        type="button"
+                        onClick={() => setCartMenuOpen(open => !open)}
+                        aria-haspopup="menu"
+                        aria-expanded={cartMenuOpen}
+                        aria-label={t('cartActionsLabel')}
+                        className="p-1.5 rounded-lg text-zinc-500 dark:text-zinc-400 hover:bg-zinc-150 dark:hover:bg-zinc-800 hover:text-zinc-800 dark:hover:text-zinc-100 transition cursor-pointer"
+                      >
+                        <MoreVertical className="w-4 h-4" />
+                      </button>
+                      {cartMenuOpen && (
+                        <div
+                          role="menu"
+                          className="absolute right-0 top-full mt-1 z-30 min-w-[190px] rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-lg overflow-hidden"
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={cart.length === 0}
+                            onClick={() => { setCartMenuOpen(false); handleCreateQuote(); }}
+                            className="w-full px-3 py-2.5 flex items-center gap-2 text-xs font-bold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer text-left"
+                          >
+                            <FileText className="w-3.5 h-3.5 shrink-0" />
+                            {t('saveQuoteButton')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -1969,36 +2024,6 @@ export default function DesktopPOS() {
                     </div>
                   </div>
 
-                  {cart.length > 0 && (
-                      <div className="flex flex-col gap-2">
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            placeholder={t('quoteNotesLabel')}
-                            value={quoteNotes}
-                            onChange={(e) => setQuoteNotes(e.target.value)}
-                            className="flex-1 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg px-3 py-1.5 text-xs text-zinc-800 dark:text-zinc-300 placeholder-zinc-400 dark:placeholder-zinc-600 outline-none focus:border-zinc-950 dark:focus:border-zinc-100 transition"
-                          />
-                          <select
-                            value={quoteValidityDays}
-                            onChange={(e) => setQuoteValidityDays(parseInt(e.target.value))}
-                            className="bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg px-2 py-1.5 text-xs text-zinc-700 dark:text-zinc-500 dark:text-zinc-400 outline-none cursor-pointer"
-                          >
-                            <option value={7}>7 {t('days') || 'days'}</option>
-                            <option value={15}>15 {t('days') || 'days'}</option>
-                            <option value={30}>30 {t('days') || 'days'}</option>
-                          </select>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleCreateQuote}
-                          className="w-full py-2 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                          {t('saveQuoteButton')}
-                        </button>
-                      </div>
-                    )}
 
                   {/* Pinned so the amount due and the way to take it stay
                       reachable however short the window is. */}

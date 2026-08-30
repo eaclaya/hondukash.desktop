@@ -284,6 +284,7 @@ const translations: Record<LangType, Record<string, string>> = {
     priceListLabel: 'Lista de Precios',
     defaultPriceListOption: 'Precio General',
     linePriceListLabel: 'Tipo Precio',
+    cartActionsLabel: 'Más acciones',
     linePriceListInherit: 'Según factura',
     linePriceListDetail: 'Detalle',
   },
@@ -557,6 +558,7 @@ const translations: Record<LangType, Record<string, string>> = {
     priceListLabel: 'Price List',
     defaultPriceListOption: 'General Price',
     linePriceListLabel: 'Price Type',
+    cartActionsLabel: 'More actions',
     linePriceListInherit: 'Follow invoice',
     linePriceListDetail: 'Retail',
   }
