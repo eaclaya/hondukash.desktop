@@ -755,6 +755,8 @@ export default function DesktopPOS() {
     [priceLists],
   );
 
+  const showLinePriceList = linePriceListLayerEnabled && activePriceLists.length > 0;
+
   const calculateTotals = () => {
     if (cart.length === 0) {
       return {
@@ -1846,65 +1848,67 @@ export default function DesktopPOS() {
                         </div>
                       </div>
 
-                      {linePriceListLayerEnabled && activePriceLists.length > 0 && (
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
-                            {t('linePriceListLabel')}
-                          </span>
-                          <select
-                            value={item.priceListId ?? ''}
-                            onChange={(e) => setLinePriceList(item.product.id, e.target.value)}
-                            className="px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
-                          >
-                            <option value="">{t('linePriceListInherit')}</option>
-                            <option value={ITEM_PRICE_LIST_NONE}>{t('linePriceListDetail')}</option>
-                            {activePriceLists.map(pl => (
-                              <option key={pl.id} value={pl.id}>{pl.name}</option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-
-                      {discountUiEnabled && (
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
-                            {t('discountLabel')}
-                          </span>
-                          <div className="flex items-center gap-2">
-                            {discountType === 'percentage' ? (
+                      {(showLinePriceList || discountUiEnabled) && (
+                        <div className="flex items-end gap-2 pt-0.5">
+                          {showLinePriceList && (
+                            <label className="flex-1 min-w-0 flex flex-col gap-1">
+                              <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
+                                {t('linePriceListLabel')}
+                              </span>
                               <select
-                                value={item.discountValue || 0}
-                                onChange={(e) => setLineDiscount(item.product.id, Number(e.target.value))}
-                                className="px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
+                                value={item.priceListId ?? ''}
+                                onChange={(e) => setLinePriceList(item.product.id, e.target.value)}
+                                className="w-full min-w-0 px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
                               >
-                                <option value={0}>{t('discountNone')}</option>
-                                {allowedDiscountRates.map(rate => (
-                                  <option key={rate} value={rate}>{rate}%</option>
+                                <option value="">{t('linePriceListInherit')}</option>
+                                <option value={ITEM_PRICE_LIST_NONE}>{t('linePriceListDetail')}</option>
+                                {activePriceLists.map(pl => (
+                                  <option key={pl.id} value={pl.id}>{pl.name}</option>
                                 ))}
                               </select>
-                            ) : (
-                              <input
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                value={item.discountValue || ''}
-                                onChange={(e) => setLineDiscount(item.product.id, Math.max(0, parseFloat(e.target.value) || 0))}
-                                placeholder="0.00"
-                                className="w-20 px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-right text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
-                              />
-                            )}
-                            {(() => {
-                              const computedItem = totals.items?.find((ti: any) => ti.product_id === item.product.id);
-                              if (computedItem?.discount_amount > 0) {
-                                return (
-                                  <span className="text-[10px] font-bold text-red-500 dark:text-red-400 w-14 text-right">
-                                    -{computedItem.discount_amount.toFixed(2)}
-                                  </span>
-                                );
-                              }
-                              return null;
-                            })()}
-                          </div>
+                            </label>
+                          )}
+
+                          {discountUiEnabled && (
+                            <label className="flex-1 min-w-0 flex flex-col gap-1">
+                              <span className="flex items-baseline justify-between gap-2 text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
+                                {t('discountLabel')}
+                                {(() => {
+                                  const computedItem = totals.items?.find((ti: any) => ti.product_id === item.product.id);
+                                  if (computedItem?.discount_amount > 0) {
+                                    return (
+                                      <span className="font-bold text-red-500 dark:text-red-400 tabular-nums">
+                                        -{computedItem.discount_amount.toFixed(2)}
+                                      </span>
+                                    );
+                                  }
+                                  return null;
+                                })()}
+                              </span>
+                              {discountType === 'percentage' ? (
+                                <select
+                                  value={item.discountValue || 0}
+                                  onChange={(e) => setLineDiscount(item.product.id, Number(e.target.value))}
+                                  className="w-full min-w-0 px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
+                                >
+                                  <option value={0}>{t('discountNone')}</option>
+                                  {allowedDiscountRates.map(rate => (
+                                    <option key={rate} value={rate}>{rate}%</option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={item.discountValue || ''}
+                                  onChange={(e) => setLineDiscount(item.product.id, Math.max(0, parseFloat(e.target.value) || 0))}
+                                  placeholder="0.00"
+                                  className="w-full min-w-0 px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-right text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
+                                />
+                              )}
+                            </label>
+                          )}
                         </div>
                       )}
                       </div>
