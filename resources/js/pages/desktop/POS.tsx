@@ -786,6 +786,7 @@ export default function DesktopPOS() {
   const calculateTotals = () => {
     if (cart.length === 0) {
       return {
+        grossSubtotal: 0,
         subtotal: 0,
         discountAmount: 0,
         taxAmount: 0,
@@ -814,6 +815,7 @@ export default function DesktopPOS() {
     const result = calc.preview(payload);
 
     return {
+      grossSubtotal: result.totals.gross_subtotal,
       subtotal: result.totals.subtotal,
       discountAmount: result.totals.discount,
       taxAmount: result.totals.tax_amount,
@@ -1049,22 +1051,31 @@ export default function DesktopPOS() {
     r += `${pad(t('receiptItem'), 23)}${padRight(t('receiptQty'), 4)} ${padRight(t('receiptRate'), 6)} ${padRight(t('receiptTotal'), 7)}\n`;
     r += '------------------------------------------\n';
 
-    cart.forEach(item => {
-      const itemTotal = (item.product.base_price * item.quantity).toFixed(2);
-      const namePart = pad(item.product.name, 23);
-      const qtyPart = padRight(item.quantity.toString(), 4);
-      const pricePart = padRight(item.product.base_price.toFixed(2), 6);
-      const totalPart = padRight(itemTotal, 7);
+    // Priced lines, not raw catalogue rows. Rendering item.product.base_price
+    // here printed the list price against a discounted total, so a receipt for
+    // any price-list or discounted sale could not be reconciled by the person
+    // holding it.
+    const nameByProductId = new Map(cart.map(item => [item.product.id, item.product.name]));
+
+    totals.items.forEach((line: any) => {
+      const lineGross = line.quantity * line.unit_price;
+      const namePart = pad(nameByProductId.get(line.product_id) || line.sku || '', 23);
+      const qtyPart = padRight(String(line.quantity), 4);
+      const pricePart = padRight(line.unit_price.toFixed(2), 6);
+      const totalPart = padRight(lineGross.toFixed(2), 7);
       r += `${namePart}\n`;
       r += `                         ${qtyPart} x${pricePart}  ${totalPart}\n`;
+      if (line.discount_amount > 0) {
+        r += `${padRight(`${t('receiptDiscount')}: -${line.discount_amount.toFixed(2)}`, 42)}\n`;
+      }
     });
 
     r += '------------------------------------------\n';
-    r += totalLine(t('subtotalLabel').toUpperCase(), totals.subtotal.toFixed(2));
+    // Gross, so the column reads subtotal - discount + tax = total the way the
+    // web receipt does. Printing the net subtotal here subtracted the discount
+    // twice on paper.
+    r += totalLine(t('subtotalLabel').toUpperCase(), totals.grossSubtotal.toFixed(2));
     if (totals.discountAmount > 0) {
-      // Discounts are per-line now (and can be a mix of raised by different
-      // values), so there's no single percentage to print — the line items
-      // above already show each one; this is just the aggregate.
       r += totalLine(t('receiptDiscount'), `-${totals.discountAmount.toFixed(2)}`);
     }
     r += totalLine(t('receiptTaxAmount'), totals.taxAmount.toFixed(2));
