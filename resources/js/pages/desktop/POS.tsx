@@ -12,7 +12,7 @@ import { db, type LocalProduct, type LocalClient, type PendingInvoice, type Loca
 import { useSync } from '../../hooks/useSync';
 import { t, getLanguage, setLanguage } from '../../lib/i18n';
 import { getTheme, setTheme, type Theme } from '../../lib/theme';
-import { OfflinePricingCalculator } from '../../lib/pricing_calculator';
+import { ITEM_PRICE_LIST_NONE, OfflinePricingCalculator } from '../../lib/pricing_calculator';
 
 const InvoiceItemRow = ({ item, t }: { item: any, t: any }) => {
   const [name, setName] = useState(item.product_id);
@@ -92,11 +92,12 @@ export default function DesktopPOS() {
   // discountValue's unit (percentage vs fixed amount) is a tenant-wide
   // setting (invoicesSettings.discount_type below), matching the web app —
   // the user picks the value, not the unit, per line.
-  const [cart, setCart] = useState<Array<{ product: LocalProduct, quantity: number, discountValue?: number }>>([]);
+  const [cart, setCart] = useState<Array<{ product: LocalProduct, quantity: number, discountValue?: number, priceListId?: string | null }>>([]);
   const [selectedClientId, setSelectedClientId] = useState('c-1');
   const [billingSearchQuery, setBillingSearchQuery] = useState('');
   const [isBillingDropdownOpen, setIsBillingDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const priceListTouchedRef = useRef(false);
   const billingInputRef = useRef<HTMLInputElement>(null);
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD'>('CASH');
 
@@ -467,16 +468,15 @@ export default function DesktopPOS() {
   }, [navigate]);
 
   // Auto-resolve Client Price List
+  //
+  // A list the cashier picked for this sale outranks the one the client is
+  // linked to: switching to a client with no list used to blank their choice,
+  // silently repricing the whole cart back to base.
   useEffect(() => {
-    if (selectedClientId) {
-      db.clients.get(selectedClientId).then(client => {
-        if (client && client.price_list_id) {
-          setSelectedPriceListId(client.price_list_id);
-        } else {
-          setSelectedPriceListId('');
-        }
-      });
-    }
+    if (!selectedClientId || priceListTouchedRef.current) return;
+    db.clients.get(selectedClientId).then(client => {
+      setSelectedPriceListId(client?.price_list_id || '');
+    });
   }, [selectedClientId]);
 
   // Pricing Helpers
@@ -742,6 +742,19 @@ export default function DesktopPOS() {
     ? predefinedDiscountRates
     : predefinedDiscountRates.filter(rate => rate <= discountApprovalThreshold);
 
+  // Which of the three price-list layers the tenant has turned on. A server old
+  // enough not to send these keeps both, since that was the behaviour before
+  // the flags existed. The client layer is not switchable — it follows whatever
+  // the client record is linked to.
+  const pricingSettings = appConfig?.pricing || {};
+  const invoicePriceListLayerEnabled = pricingSettings.invoice_layer_enabled !== false;
+  const linePriceListLayerEnabled = pricingSettings.line_item_layer_enabled !== false;
+
+  const activePriceLists = useMemo(
+    () => priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || (pl.is_active as any) === '1' || pl.is_active === undefined),
+    [priceLists],
+  );
+
   const calculateTotals = () => {
     if (cart.length === 0) {
       return {
@@ -765,7 +778,8 @@ export default function DesktopPOS() {
         sku: item.product.sku,
         quantity: item.quantity,
         manual_discount_type: discountUiEnabled && (item.discountValue ?? 0) > 0 ? discountType : 'none',
-        manual_discount_value: item.discountValue ?? 0
+        manual_discount_value: item.discountValue ?? 0,
+        price_list_id: item.priceListId ?? null
       }))
     };
 
@@ -819,6 +833,12 @@ export default function DesktopPOS() {
     ));
   };
 
+  const setLinePriceList = (productId: string, value: string) => {
+    setCart(prev => prev.map(item =>
+      item.product.id === productId ? { ...item, priceListId: value || null } : item
+    ));
+  };
+
   // Cart-only reset, used after a sale/quote completes — does NOT touch the
   // selected client. The previous version always reset selectedClientId back
   // to the walk-in customer here, so every consecutive sale to the same
@@ -826,6 +846,7 @@ export default function DesktopPOS() {
   // Customer" unless the cashier remembered to re-pick them every time.
   const resetCart = () => {
     setCart([]);
+    priceListTouchedRef.current = false;
   };
 
   // Full reset — cart, discounts, AND client — reserved for the explicit
@@ -1083,7 +1104,8 @@ export default function DesktopPOS() {
           price: tItem.unit_price,
           tax_amount: tItem.tax_amount,
           tax_rate: tItem.tax_rate_value,
-          discount_amount: tItem.discount_amount
+          discount_amount: tItem.discount_amount,
+          price_list_id: tItem.price_list_id ?? null
         })),
         created_at: existingInvoice?.created_at || new Date().toISOString(),
         is_synced: 0,
@@ -1172,7 +1194,8 @@ export default function DesktopPOS() {
           price: tItem.unit_price,
           tax_amount: tItem.tax_amount,
           tax_rate: tItem.tax_rate_value,
-          discount_amount: tItem.discount_amount
+          discount_amount: tItem.discount_amount,
+          price_list_id: tItem.price_list_id ?? null
         })),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -1734,16 +1757,16 @@ export default function DesktopPOS() {
                     >
                       <UserPlus className="w-4 h-4" />
                     </button>
-                  {priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || pl.is_active === '1' || pl.is_active === undefined).length > 0 && (
+                  {invoicePriceListLayerEnabled && activePriceLists.length > 0 && (
                     <div className="min-w-0 flex flex-col gap-1 col-start-2 row-start-1">
                       <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('priceListLabel') || 'Lista de Precios'}</label>
                       <select
                         value={selectedPriceListId}
-                        onChange={(e) => setSelectedPriceListId(e.target.value)}
+                        onChange={(e) => { priceListTouchedRef.current = true; setSelectedPriceListId(e.target.value); }}
                         className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg py-2 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
                       >
                         <option value="">{t('defaultPriceListOption') || 'Precio General'}</option>
-                        {priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || pl.is_active === '1' || pl.is_active === undefined).map(pl => (
+                        {activePriceLists.map(pl => (
                           <option key={pl.id} value={pl.id}>
                             {pl.name} {pl.is_default ? ' (Predeterminada)' : ''}
                           </option>
@@ -1822,6 +1845,25 @@ export default function DesktopPOS() {
                           </button>
                         </div>
                       </div>
+
+                      {linePriceListLayerEnabled && activePriceLists.length > 0 && (
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
+                            {t('linePriceListLabel')}
+                          </span>
+                          <select
+                            value={item.priceListId ?? ''}
+                            onChange={(e) => setLinePriceList(item.product.id, e.target.value)}
+                            className="px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-md text-[11px] font-bold text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition"
+                          >
+                            <option value="">{t('linePriceListInherit')}</option>
+                            <option value={ITEM_PRICE_LIST_NONE}>{t('linePriceListDetail')}</option>
+                            {activePriceLists.map(pl => (
+                              <option key={pl.id} value={pl.id}>{pl.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
 
                       {discountUiEnabled && (
                         <div className="flex items-center justify-between gap-2 pt-0.5">

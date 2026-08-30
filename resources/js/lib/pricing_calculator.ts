@@ -105,6 +105,15 @@ function dataGet(obj: any, path: string): any {
   }, obj);
 }
 
+/**
+ * A line that opted out of every price list ("Detalle" in the UI).
+ *
+ * The backend spells this the same way — a line carrying it is priced from the
+ * product rather than from the invoice or client list, so the two must agree on
+ * the literal. See TenantInvoiceService::preview().
+ */
+export const ITEM_PRICE_LIST_NONE = '__none__';
+
 export class OfflinePricingCalculator {
   private static overrideIndex = new WeakMap<CachedPriceList, Map<string, PriceListOverride[]>>();
 
@@ -159,19 +168,32 @@ export class OfflinePricingCalculator {
 
     for (const item of items) {
       const product = item.product_id ? this.products.get(item.product_id) || null : null;
-      const itemPriceList = item.price_list_id ? this.priceLists.get(item.price_list_id) || null : null;
+      const itemPriceListId = item.price_list_id || null;
+      const itemPriceList = itemPriceListId && itemPriceListId !== ITEM_PRICE_LIST_NONE
+        ? this.priceLists.get(itemPriceListId) || null
+        : null;
 
-      let preResolved = this.resolveProductPrice(product, client, invoicePriceList, skipClientPriceList);
+      let preResolved: { unit_price: number; price_list_price: number | null; has_list_price: boolean };
 
-      if (itemPriceList && product) {
-        const itemPlPrice = this.resolvePriceListPrice(product, itemPriceList);
-        if (itemPlPrice !== null) {
-          const basePrice = product.base_price;
-          preResolved = {
-            unit_price: itemPlPrice,
-            price_list_price: itemPlPrice,
-            has_list_price: Math.abs(itemPlPrice - basePrice) > 0.001,
-          };
+      if (itemPriceListId === ITEM_PRICE_LIST_NONE && product) {
+        preResolved = {
+          unit_price: this.storeOrBasePrice(product),
+          price_list_price: null,
+          has_list_price: false,
+        };
+      } else {
+        preResolved = this.resolveProductPrice(product, client, invoicePriceList, skipClientPriceList);
+
+        if (itemPriceList && product) {
+          const itemPlPrice = this.resolvePriceListPrice(product, itemPriceList);
+          if (itemPlPrice !== null) {
+            const basePrice = product.base_price;
+            preResolved = {
+              unit_price: itemPlPrice,
+              price_list_price: itemPlPrice,
+              has_list_price: Math.abs(itemPlPrice - basePrice) > 0.001,
+            };
+          }
         }
       }
 
@@ -219,6 +241,7 @@ export class OfflinePricingCalculator {
         total: lineResult.line_total,
         applied_rules: lineResult.applied_rules,
         list_price: lineResult.price_list_price,
+        price_list_id: lineResult.price_list_id,
         tax_rate_id: lineResult.tax_rate_id,
         tax_rate_type: lineResult.tax_rate_type,
         tax_rate_value: lineResult.tax_rate_value,
@@ -290,13 +313,27 @@ export class OfflinePricingCalculator {
     }
 
     if (priceListPrice === null && this.settings.current_store_id) {
-      const storeOverride = product.stores?.find(s => s.id === this.settings.current_store_id);
-      if (storeOverride && storeOverride.price !== null) {
-        unitPrice = storeOverride.price;
-      }
+      unitPrice = this.storeOrBasePrice(product);
     }
 
     return { unit_price: unitPrice, price_list_price: priceListPrice, has_list_price: hasListPrice };
+  }
+
+  /**
+   * The product's own price at the current store, falling back to its base.
+   *
+   * What a line is worth once every price list is out of the picture — either
+   * because none matched, or because the line opted out with
+   * ITEM_PRICE_LIST_NONE.
+   */
+  private storeOrBasePrice(product: CachedProduct): number {
+    if (this.settings.current_store_id) {
+      const storeOverride = product.stores?.find(s => s.id === this.settings.current_store_id);
+      if (storeOverride && storeOverride.price !== null && storeOverride.price !== undefined) {
+        return storeOverride.price;
+      }
+    }
+    return product.base_price;
   }
 
   /**
@@ -497,6 +534,7 @@ export class OfflinePricingCalculator {
       line_total: this.round(lineSubtotal + taxDetails.amount, 4),
       applied_rules: appliedRules,
       price_list_price: hasListPrice ? priceListPrice : null,
+      price_list_id: item.price_list_id || null,
       tax_rate_id: taxDetails.id,
       tax_rate_type: taxDetails.type,
       tax_rate_value: taxDetails.value,

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  ITEM_PRICE_LIST_NONE,
   OfflinePricingCalculator,
   type CachedProduct,
   type CachedClient,
@@ -423,5 +424,97 @@ describe('price list overrides', () => {
 
     expect(a.unit_price).toBe(42);
     expect(b.unit_price).toBe(42);
+  });
+});
+
+describe('line-item price list (layer 3)', () => {
+  function list(id: string, price: number): CachedPriceList {
+    return { id, name: `List ${id}`, is_active: true, is_default: false,
+      overrides: [{ product_id: 'p1', store_id: null, price }] };
+  }
+
+  it('lets the line override the invoice price list', () => {
+    const calc = build({ priceLists: [list('inv', 70), list('line', 55)] });
+
+    const item = calc.preview({
+      items: [line({ price_list_id: 'line' })],
+      price_list_id: 'inv',
+    }).items[0];
+
+    expect(item.unit_price).toBe(55);
+  });
+
+  it('falls back to the invoice list when the line names none', () => {
+    const calc = build({ priceLists: [list('inv', 70)] });
+
+    const item = calc.preview({ items: [line()], price_list_id: 'inv' }).items[0];
+
+    expect(item.unit_price).toBe(70);
+  });
+
+  it('keeps the invoice price when the line list does not cover the product', () => {
+    const bare: CachedPriceList = { id: 'bare', name: 'Bare', is_active: true, is_default: false, overrides: [] };
+    const calc = build({ priceLists: [list('inv', 70), bare] });
+
+    const item = calc.preview({
+      items: [line({ price_list_id: 'bare' })],
+      price_list_id: 'inv',
+    }).items[0];
+
+    expect(item.unit_price).toBe(70);
+  });
+
+  /**
+   * "Detalle" on a line means the product's own price, not the next list down.
+   * Treating the sentinel as an unknown id would silently fall through to the
+   * invoice list, and the sync endpoint stores that difference verbatim.
+   */
+  it('prices a line marked Detalle from the product, not the invoice list', () => {
+    const calc = build({ priceLists: [list('inv', 70)] });
+
+    const item = calc.preview({
+      items: [line({ price_list_id: ITEM_PRICE_LIST_NONE })],
+      price_list_id: 'inv',
+    }).items[0];
+
+    expect(item.unit_price).toBe(100);
+  });
+
+  it('ignores the client price list on a line marked Detalle', () => {
+    const clientList = list('client-pl', 60);
+    const calc = build({
+      priceLists: [clientList],
+      clients: [{ id: 'c1', name: 'Wholesale Co', type: null, tags: [], price_list_id: 'client-pl' }],
+    });
+
+    const item = calc.preview({
+      items: [line({ price_list_id: ITEM_PRICE_LIST_NONE })],
+      client_id: 'c1',
+    }).items[0];
+
+    expect(item.unit_price).toBe(100);
+  });
+
+  it('uses the store price for a Detalle line when the store sets one', () => {
+    const calc = build({
+      products: [product({ stores: [{ id: 's1', price: 88 }] })],
+      priceLists: [list('inv', 70)],
+      settings: { current_store_id: 's1' },
+    });
+
+    const item = calc.preview({
+      items: [line({ price_list_id: ITEM_PRICE_LIST_NONE })],
+      price_list_id: 'inv',
+    }).items[0];
+
+    expect(item.unit_price).toBe(88);
+  });
+
+  it('reports the line price list back to the caller so it can be stored', () => {
+    const calc = build({ priceLists: [list('line', 55)] });
+
+    const item = calc.preview({ items: [line({ price_list_id: 'line' })] }).items[0];
+
+    expect(item.price_list_id).toBe('line');
   });
 });

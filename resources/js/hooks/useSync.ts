@@ -563,6 +563,7 @@ export function useSync() {
             discount_amount: itemDiscount,
             tax_amount: item.tax_amount,
             tax_rate: taxRate,
+            price_list_id: (item as any).price_list_id ?? null,
             total: itemSubtotal - itemDiscount + item.tax_amount
           };
         })
@@ -702,6 +703,7 @@ export function useSync() {
             discount_amount: item.discount_amount || 0,
             tax_amount: item.tax_amount,
             tax_rate: item.tax_rate,
+            price_list_id: item.price_list_id ?? null,
             total: item.total ?? (item.price * item.quantity + item.tax_amount - (item.discount_amount || 0)),
           })),
         };

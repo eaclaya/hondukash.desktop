@@ -283,6 +283,9 @@ const translations: Record<LangType, Record<string, string>> = {
     registerCheckoutHeader: 'Registrar Venta',
     priceListLabel: 'Lista de Precios',
     defaultPriceListOption: 'Precio General',
+    linePriceListLabel: 'Tipo Precio',
+    linePriceListInherit: 'Según factura',
+    linePriceListDetail: 'Detalle',
   },
   en: {
     // Top Bar & Sync
@@ -553,6 +556,9 @@ const translations: Record<LangType, Record<string, string>> = {
     registerCheckoutHeader: 'Register Sale / Checkout',
     priceListLabel: 'Price List',
     defaultPriceListOption: 'General Price',
+    linePriceListLabel: 'Price Type',
+    linePriceListInherit: 'Follow invoice',
+    linePriceListDetail: 'Retail',
   }
 };
 
