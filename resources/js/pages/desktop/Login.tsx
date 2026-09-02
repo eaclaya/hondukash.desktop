@@ -58,7 +58,18 @@ export default function DesktopLogin() {
   };
   
   // Step navigation: 'tenant' | 'credentials'
-  const [step, setStep] = useState<'tenant' | 'credentials'>('tenant');
+  const [step, setStep] = useState<'tenant' | 'credentials' | 'terminal'>('tenant');
+
+  // The terminal binding. A register is tied to one store and one account per
+  // payment method for the life of the session — changing either mid-shift
+  // would post takings to the wrong place with nothing on the sale recording
+  // which was in force at the time.
+  const [availableStores, setAvailableStores] = useState<any[]>([]);
+  const [availableAccounts, setAvailableAccounts] = useState<any[]>([]);
+  const [selectedStoreId, setSelectedStoreId] = useState('');
+  const [cashAccountId, setCashAccountId] = useState('');
+  const [cardAccountId, setCardAccountId] = useState('');
+  const [transferAccountId, setTransferAccountId] = useState('');
   const [tenantCode, setTenantCode] = useState('merchant');
   
   // Credentials States
@@ -95,6 +106,82 @@ export default function DesktopLogin() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
+  }, []);
+
+  /**
+   * Move to the binding step, loading the accounts it offers.
+   *
+   * The account list rides on the app config rather than the auth response, so
+   * it is read from what the last sync stored and only fetched when that is
+   * missing — a terminal completing this step after an update should not need
+   * to be online again just to name its drawer.
+   */
+  const enterTerminalSetup = async (stores: any[], primaryStore: any) => {
+    setAvailableStores(stores || []);
+    setSelectedStoreId(primaryStore?.id || (stores?.length === 1 ? stores[0].id : ''));
+
+    let accounts: any[] = [];
+    try {
+      const cached = await db.syncState.get('config');
+      accounts = cached?.value?.payments?.accounts || [];
+      if (accounts.length === 0) {
+        const response = await api.get('/api/v1/config');
+        await db.syncState.put({ key: 'config', value: response.data });
+        accounts = response.data?.payments?.accounts || [];
+      }
+    } catch (err) {
+      console.error('Could not load payment accounts', err);
+    }
+    setAvailableAccounts(accounts);
+
+    const existing = await db.syncState.get('paymentAccounts');
+    if (existing?.value) {
+      setCashAccountId(existing.value.cash || '');
+      setCardAccountId(existing.value.credit_card || '');
+      setTransferAccountId(existing.value.bank_transfer || '');
+    }
+
+    setStep('terminal');
+  };
+
+  const handleTerminalConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const store = availableStores.find(s => s.id === selectedStoreId);
+    if (!store || !cashAccountId || !cardAccountId) return;
+
+    setLoading(true);
+    try {
+      await db.syncState.put({ key: 'store', value: store });
+      await db.syncState.put({
+        key: 'paymentAccounts',
+        value: {
+          cash: cashAccountId,
+          credit_card: cardAccountId,
+          bank_transfer: transferAccountId || null,
+        },
+      });
+      navigate('/pos');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // A session that predates the binding lands straight on this step: the token
+  // is still good, so there is nothing to gain from making the cashier type
+  // their password again to name an account.
+  useEffect(() => {
+    (async () => {
+      const [token, bound, storesRow, storeRow] = await Promise.all([
+        db.syncState.get('token'),
+        db.syncState.get('paymentAccounts'),
+        db.syncState.get('stores'),
+        db.syncState.get('store'),
+      ]);
+      if (token?.value && !bound?.value) {
+        await enterTerminalSetup(storesRow?.value || [], storeRow?.value || null);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Handle Tenant Code Verification step
@@ -153,7 +240,7 @@ export default function DesktopLogin() {
         await db.syncState.put({ key: 'tenant', value: tenant });
       }
 
-      navigate('/pos');
+      await enterTerminalSetup(stores, store);
     } catch (err: unknown) {
       console.error(err);
       setError(getLoginErrorMessage(err, apiUrl));
@@ -186,7 +273,7 @@ export default function DesktopLogin() {
         await db.syncState.put({ key: 'tenant', value: tenant });
       }
 
-      navigate('/pos');
+      await enterTerminalSetup(stores, store);
     } catch (err: unknown) {
       console.error(err);
       setError(getLoginErrorMessage(err, apiUrl, true));
@@ -339,7 +426,100 @@ export default function DesktopLogin() {
             </div>
           )}
 
-          {step === 'tenant' ? (
+          {step === 'terminal' ? (
+            /* STEP 3: Bind this terminal to a store and its accounts */
+            <form onSubmit={handleTerminalConfirm} className="flex flex-col gap-5">
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                  <Server className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
+                  <span>{t('terminalBindingHeader')}</span>
+                </div>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-normal">
+                  {t('terminalBindingDescription')}
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <label className="text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">
+                  {t('assignedStoreLabel')}
+                </label>
+                <select
+                  required
+                  value={selectedStoreId}
+                  onChange={(e) => setSelectedStoreId(e.target.value)}
+                  className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-800 dark:text-zinc-300 text-xs focus:border-zinc-900 dark:focus:border-zinc-100 outline-none transition"
+                >
+                  <option value="">{t('selectStorePlaceholder')}</option>
+                  {availableStores.map(st => (
+                    <option key={st.id} value={st.id}>{st.name} ({st.code})</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <label className="text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">
+                  {t('cashAccountLabel')}
+                </label>
+                <select
+                  required
+                  value={cashAccountId}
+                  onChange={(e) => setCashAccountId(e.target.value)}
+                  className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-800 dark:text-zinc-300 text-xs focus:border-zinc-900 dark:focus:border-zinc-100 outline-none transition"
+                >
+                  <option value="">{t('selectAccountPlaceholder')}</option>
+                  {availableAccounts.filter(a => a.is_cash_account).map(a => (
+                    <option key={a.id} value={a.id}>{a.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <label className="text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">
+                  {t('cardAccountLabel')}
+                </label>
+                <select
+                  required
+                  value={cardAccountId}
+                  onChange={(e) => setCardAccountId(e.target.value)}
+                  className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-800 dark:text-zinc-300 text-xs focus:border-zinc-900 dark:focus:border-zinc-100 outline-none transition"
+                >
+                  <option value="">{t('selectAccountPlaceholder')}</option>
+                  {availableAccounts.filter(a => a.is_bank_account).map(a => (
+                    <option key={a.id} value={a.id}>{a.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <label className="text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">
+                  {t('transferAccountLabel')} <span className="normal-case font-normal text-zinc-400">({t('optionalLabel')})</span>
+                </label>
+                <select
+                  value={transferAccountId}
+                  onChange={(e) => setTransferAccountId(e.target.value)}
+                  className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-800 dark:text-zinc-300 text-xs focus:border-zinc-900 dark:focus:border-zinc-100 outline-none transition"
+                >
+                  <option value="">{t('transferAccountNone')}</option>
+                  {availableAccounts.filter(a => a.is_bank_account).map(a => (
+                    <option key={a.id} value={a.id}>{a.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading || !selectedStoreId || !cashAccountId || !cardAccountId}
+                className="w-full mt-2 bg-zinc-950 hover:bg-zinc-900 disabled:bg-zinc-800 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 dark:disabled:bg-zinc-200 disabled:opacity-50 font-semibold py-3 px-4 rounded-xl text-sm flex items-center justify-center gap-2 hover:shadow-md active:scale-[0.98] transition cursor-pointer"
+              >
+                {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : (
+                  <>
+                    {t('confirmLaunchRegister')}
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+            </form>
+          ) : step === 'tenant' ? (
             /* STEP 1: Tenant Code Form */
             <form onSubmit={handleTenantNext} className="flex flex-col gap-5">
               <div className="flex flex-col gap-2">

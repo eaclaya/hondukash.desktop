@@ -87,6 +87,16 @@ function formatQuoteSyncError(rawError: any): string {
  */
 const SYNC_PAGE_SIZE = 2000;
 
+/**
+ * The till's payment buttons, in the vocabulary the payment service expects.
+ * Sending the button's own label would fail the method validation.
+ */
+const SERVER_PAYMENT_METHOD: Record<string, string> = {
+  CASH: 'cash',
+  CARD: 'credit_card',
+  TRANSFER: 'bank_transfer',
+};
+
 export function useSync() {
   const [syncing, setSyncing] = useState(false);
 
@@ -552,6 +562,17 @@ export function useSync() {
         discount_amount: invoice.discount_amount,
         price_list_id: invoice.price_list_id ?? null,
         total: invoice.total,
+        // Without this the server records the sale and no payment against it,
+        // so every till sale sat in receivables as unpaid. Omitted rather than
+        // sent half-filled when the terminal has no account for the method —
+        // the server only creates a payment when both are present.
+        payment: invoice.payment_account_id
+          ? {
+              method: SERVER_PAYMENT_METHOD[invoice.payment_method] ?? 'cash',
+              account_id: invoice.payment_account_id,
+              amount: invoice.total,
+            }
+          : undefined,
         items: invoice.items.map(item => {
           const itemSubtotal = item.price * item.quantity;
           const taxRate = (item as any).tax_rate ?? 0;

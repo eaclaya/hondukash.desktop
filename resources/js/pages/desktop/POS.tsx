@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { 
   Search, Plus, Minus, Trash2, Settings, RefreshCw, UserPlus, 
-  Receipt, CreditCard, DollarSign, Check, X,
+  Receipt, CreditCard, DollarSign, Check, X, Landmark,
   Store, BookOpen, Database, LogOut, Wifi, WifiOff, Sparkles, CheckCircle2, Globe,
   ShoppingBag, Package, Users, History, FileText, ArrowRight, Eye, ShieldCheck, Percent,
   User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft, MoreVertical
@@ -109,7 +109,12 @@ export default function DesktopPOS() {
   const [cartMenuOpen, setCartMenuOpen] = useState(false);
   const priceListTouchedRef = useRef(false);
   const billingInputRef = useRef<HTMLInputElement>(null);
-  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD'>('CASH');
+  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'TRANSFER'>('CASH');
+
+  // The accounts this terminal posts takings to, fixed at login. A register
+  // that could repoint its drawer mid-shift would split one day's takings
+  // across accounts with nothing on the sale saying which was in force.
+  const [paymentAccounts, setPaymentAccounts] = useState<{ cash?: string; credit_card?: string; bank_transfer?: string | null } | null>(null);
 
   // App Configurations & Price Lists
   const [appConfig, setAppConfig] = useState<any>(null);
@@ -472,6 +477,15 @@ export default function DesktopPOS() {
       const apiUrlRecord = await db.syncState.get('apiUrl');
       const printerPortRecord = await db.syncState.get('printerPort');
       const configRecord = await db.syncState.get('config');
+      const accountsRecord = await db.syncState.get('paymentAccounts');
+
+      // A terminal that predates the binding, or was never bound, has nowhere
+      // to post a payment — it finishes setup before it can sell.
+      if (!accountsRecord?.value?.cash || !accountsRecord?.value?.credit_card) {
+        navigate('/');
+        return;
+      }
+      setPaymentAccounts(accountsRecord.value);
 
       if (userRecord?.value) setCurrentUser(userRecord.value);
       if (storeRecord?.value) setActiveStore(storeRecord.value);
@@ -909,7 +923,7 @@ export default function DesktopPOS() {
     })));
     setSelectedClientId(invoice.client_id);
     setPaymentMethod(['CASH', 'CARD'].includes(invoice.payment_method)
-      ? invoice.payment_method as 'CASH' | 'CARD'
+      ? invoice.payment_method as 'CASH' | 'CARD' | 'TRANSFER'
       : 'CASH');
     setEditingInvoiceId(invoice.id);
     setSelectedInvoiceDetails(null);
@@ -1128,6 +1142,13 @@ export default function DesktopPOS() {
         discount_amount: totals.discountAmount,
         price_list_id: selectedPriceListId || null,
         payment_method: paymentMethod,
+        payment_account_id: paymentAccounts
+          ? (paymentMethod === 'CASH'
+              ? paymentAccounts.cash
+              : paymentMethod === 'CARD'
+                ? paymentAccounts.credit_card
+                : paymentAccounts.bank_transfer) || null
+          : null,
         items: totals.items.map((tItem: any) => ({
           product_id: tItem.product_id,
           quantity: tItem.quantity,
@@ -2048,6 +2069,21 @@ export default function DesktopPOS() {
                         <CreditCard className="w-3.5 h-3.5" />
                         {t('cardLabel')}
                       </button>
+                      {/* Only offered when the terminal has somewhere to post
+                          it — an unlinked method would fail at the till. */}
+                      {paymentAccounts?.bank_transfer && (
+                        <button
+                          onClick={() => setPaymentMethod('TRANSFER')}
+                          className={`py-2 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 border transition cursor-pointer ${
+                            paymentMethod === 'TRANSFER'
+                              ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
+                              : 'bg-white border-zinc-200 text-zinc-500 hover:text-zinc-800 dark:bg-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+                          }`}
+                        >
+                          <Landmark className="w-3.5 h-3.5" />
+                          {t('transferLabel')}
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -2899,21 +2935,15 @@ export default function DesktopPOS() {
                 {/* Active Store */}
                 <div className="flex flex-col gap-1.5">
                   <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('activeStoreLabel')}</label>
-                  <select
-                    value={activeStore ? JSON.stringify(activeStore) : ''}
-                    onChange={(e) => {
-                      if (e.target.value) {
-                        setActiveStore(JSON.parse(e.target.value));
-                      }
-                    }}
-                    className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
-                  >
-                    {assignedStores.map(st => (
-                      <option key={st.id} value={JSON.stringify(st)}>
-                        {st.name} ({st.code})
-                      </option>
-                    ))}
-                  </select>
+                  {/* Read-only: the store is fixed for the session. Switching it
+                      here used to re-point stock and pricing under a cart that
+                      had already been priced against the old one. */}
+                  <div className="w-full bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold">
+                    {activeStore ? `${activeStore.name} (${activeStore.code})` : '—'}
+                  </div>
+                  <p className="text-[10px] text-zinc-500 dark:text-zinc-400 leading-normal">
+                    {t('storeLockedHint')}
+                  </p>
                 </div>
 
                 {/* API URL Config */}

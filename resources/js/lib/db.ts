@@ -103,6 +103,12 @@ export interface PendingInvoice {
   discount_amount: number;
   price_list_id?: string | null;
   /**
+   * The account this sale's takings post to, chosen when the terminal was
+   * bound at login. Recorded on the sale because a register can be rebound
+   * between a sale being rung and it reaching the server.
+   */
+  payment_account_id?: string | null;
+  /**
    * The authorisation that numbered this invoice, as the server reported it.
    *
    * Null means no sequence issued the number — a decision only the server can
