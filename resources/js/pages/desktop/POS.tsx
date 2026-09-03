@@ -294,6 +294,7 @@ export default function DesktopPOS() {
   const [selectedInvoiceDetails, setSelectedInvoiceDetails] = useState<PendingInvoice | null>(null);
   const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
   const [retryingInvoiceId, setRetryingInvoiceId] = useState<string | null>(null);
+  const [invoiceSearchQuery, setInvoiceSearchQuery] = useState('');
   const [invoicePendingDelete, setInvoicePendingDelete] = useState<PendingInvoice | null>(null);
   const [selectedQuoteDetails, setSelectedQuoteDetails] = useState<LocalQuote | null>(null);
   const [editingQuote, setEditingQuote] = useState<LocalQuote | null>(null);
@@ -316,6 +317,7 @@ export default function DesktopPOS() {
   const categories = useLiveQuery(() => db.categories.toArray()) || [];
   const taxRates = useLiveQuery(() => db['tax-rates'].toArray()) || [];
   const clients = useLiveQuery(() => db.clients.toArray()) || [];
+  const clientsById = useMemo(() => new Map(clients.map(c => [c.id, c])), [clients]);
   const filteredBillingClients = useLiveQuery(async () => {
     const list = await searchClients(billingSearchQuery, 50);
     const selectedClient = selectedClientId ? await db.clients.get(selectedClientId) : null;
@@ -366,7 +368,22 @@ export default function DesktopPOS() {
     };
   }, [isOnline, activeStore?.id]);
 
-  const completedInvoices = useLiveQuery(() => recentInvoices(100)) || [];
+  const completedInvoices = useLiveQuery(async () => {
+    const term = invoiceSearchQuery.trim().toLowerCase();
+    if (!term) return recentInvoices(100);
+
+    const matches: PendingInvoice[] = [];
+    await db.pendingInvoices.orderBy('created_at').reverse()
+      .until(() => matches.length >= 100)
+      .each(invoice => {
+        const reference = (invoice.invoice_number || invoice.id).toLowerCase();
+        const client = clientsById.get(invoice.client_id)?.name?.toLowerCase() ?? '';
+        if (reference.includes(term) || client.includes(term) || invoice.total.toFixed(2).includes(term)) {
+          matches.push(invoice);
+        }
+      });
+    return matches;
+  }, [invoiceSearchQuery, clientsById]) || [];
 
   const syncDocuments = useLiveQuery(() => recentInvoices(200)) || [];
   const syncQuotes = useLiveQuery(() => recentQuotes(200)) || [];
@@ -832,7 +849,22 @@ export default function DesktopPOS() {
   const totals = calculateTotals();
 
   // Cart operations
+  /**
+   * Put a product in the cart, asking first if the terminal thinks it has none.
+   *
+   * Selling past zero is rejected by the server on push, which is the worst
+   * moment to find out: the receipt has printed and the money is in the
+   * drawer. The stock figure here is only as fresh as the last sync, so this
+   * asks rather than refuses — a service has no stock at all, and a shop that
+   * knows better should not be blocked by a stale number.
+   */
   const addToCart = (product: LocalProduct) => {
+    const alreadyInCart = cart.some(item => item.product.id === product.id);
+    const tracksStock = !product.is_service;
+    if (tracksStock && !alreadyInCart && Number(product.quantity ?? 0) <= 0) {
+      if (!window.confirm(t('outOfStockConfirm', { name: product.name }))) return;
+    }
+
     setCart(prev => {
       const existing = prev.find(item => item.product.id === product.id);
       if (existing) {
@@ -910,6 +942,8 @@ export default function DesktopPOS() {
     setCart(invoice.items.map((item, index) => ({
       product: products[index]!,
       quantity: item.quantity,
+      priceListId: item.price_list_id ?? undefined,
+      discountValue: item.manual_discount_value ?? undefined,
     })));
     setSelectedClientId(invoice.client_id);
     setPaymentMethod(['CASH', 'CARD'].includes(invoice.payment_method)
@@ -958,6 +992,95 @@ export default function DesktopPOS() {
     await handleEditInvoice(invoice);
     await db.pendingInvoices.delete(invoice.id);
     setEditingInvoiceId(null);
+  };
+
+  /**
+   * Print a stored sale again, through the same builder the till used.
+   *
+   * A reprint has to be the document the customer was handed, not a
+   * differently-shaped summary printing product ids and its own arithmetic,
+   * so it reads the line snapshots rather than the catalogue.
+   */
+  const reprintInvoice = (invoice: PendingInvoice) => {
+    const client = clientsById.get(invoice.client_id);
+    const grossSubtotal = invoice.items.reduce((sum, it) => sum + it.quantity * it.price, 0);
+    const receipt = buildReceiptText({
+      store: activeStore,
+      reference: invoice.invoice_number || invoice.id,
+      issuedAt: new Date(invoice.created_at),
+      locale: getLanguage() === 'es' ? 'es-HN' : 'en-US',
+      clientName: client?.name,
+      clientTaxId: client?.identification_number,
+      lines: invoice.items.map(it => ({
+        name: it.name || it.sku || it.product_id,
+        sku: it.sku || null,
+        quantity: it.quantity,
+        unit_price: it.price,
+        discount_amount: it.discount_amount ?? 0,
+        tax_amount: it.tax_amount,
+        tax_rate_value: it.tax_rate ?? null,
+      })),
+      grossSubtotal,
+      discountAmount: invoice.discount_amount,
+      taxAmount: invoice.tax_amount,
+      total: invoice.total,
+      sequence: invoice.sequence ?? null,
+      isProvisional: invoice.is_synced === 0,
+    }, receiptLabels());
+
+    if (isTauri() && invoke) {
+      const payload = Array.from(new TextEncoder().encode(receipt));
+      invoke('print_raw_escpos', { portPath: printerPort, payload })
+        .then(() => setToast({ message: t('toastPrintSuccess'), type: 'success' }))
+        .catch((e: any) => setToast({ message: t('toastPrintFail', { error: e.message || e }), type: 'error' }));
+    } else {
+      setToast({ message: t('toastRePrintTrigger'), type: 'success' });
+    }
+  };
+
+  /**
+   * Load an accepted quote into the cart at the prices it quoted.
+   *
+   * Converting used to mean reading the quote and re-ringing every line by
+   * hand, which re-prices against today's rules and can produce a total the
+   * customer was never quoted. The stored quote carries its price list and,
+   * per line, the list price and the discount that were applied, so the cart
+   * can be rebuilt from it exactly.
+   *
+   * Lines whose product has since left the catalogue are dropped rather than
+   * silently priced from nothing, and the cashier is told how many.
+   */
+  const handleConvertQuoteToInvoice = async (quote: LocalQuote) => {
+    if (!window.confirm(t('convertQuoteConfirm'))) return;
+
+    const products = await db.products.bulkGet(quote.items.map(item => item.product_id));
+    const lines = quote.items
+      .map((item, index) => ({ item, product: products[index] }))
+      .filter((line): line is { item: typeof quote.items[number]; product: LocalProduct } => Boolean(line.product));
+
+    if (lines.length === 0) {
+      setToast({ message: t('invoiceEditMissingProducts', { count: quote.items.length }), type: 'error' });
+      return;
+    }
+
+    setCart(lines.map(({ item, product }) => ({
+      product,
+      quantity: item.quantity,
+      priceListId: item.price_list_id ?? undefined,
+      discountValue: item.manual_discount_value ?? undefined,
+    })));
+    setSelectedClientId(quote.client_id);
+    setSelectedPriceListId(quote.price_list_id ?? '');
+    setSelectedQuoteDetails(null);
+    setActiveTab('checkout');
+
+    const dropped = quote.items.length - lines.length;
+    setToast({
+      message: dropped > 0
+        ? t('invoiceEditMissingProducts', { count: dropped })
+        : t('quoteConverted'),
+      type: dropped > 0 ? 'error' : 'success',
+    });
   };
 
   const handleDeleteInvoice = async () => {
@@ -1190,7 +1313,8 @@ export default function DesktopPOS() {
           sku: tItem.sku ?? null,
           name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null,
           list_price: tItem.list_price ?? null,
-          base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null
+          base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null,
+          manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
         })),
         created_at: existingInvoice?.created_at || new Date().toISOString(),
         is_synced: 0,
@@ -1293,7 +1417,8 @@ export default function DesktopPOS() {
           sku: tItem.sku ?? null,
           name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null,
           list_price: tItem.list_price ?? null,
-          base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null
+          base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null,
+          manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
         })),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -1673,7 +1798,7 @@ export default function DesktopPOS() {
                   </div>
                 </div>
 
-                {(checkoutProducts.length >= 100 || !checkoutSearch) && (
+                {(checkoutSearchResult?.truncated || !checkoutSearch) && (
                   <div className="px-4 pt-2 -mb-2">
                     <p className="text-[10px] text-zinc-500 dark:text-zinc-400 italic">
                       {checkoutSearch ? t('showingFirst100Products') : t('showingStockedProducts')}
@@ -2211,7 +2336,7 @@ export default function DesktopPOS() {
                     ))}
                   </select>
                 </div>
-                {(productsList.length >= 100 || !prodSearchQuery) && (
+                {(productsSearchResult?.truncated || !prodSearchQuery) && (
                   <div className="px-6 pt-2">
                     <p className="text-[10px] text-zinc-500 dark:text-zinc-400 italic">
                       {prodSearchQuery ? t('showingFirst100Products') : t('showingStockedProducts')}
@@ -2517,7 +2642,7 @@ export default function DesktopPOS() {
               {clientsList.length >= 100 && (
                 <div className="px-6 pt-2">
                   <p className="text-[10px] text-zinc-500 dark:text-zinc-400 italic">
-                    {t('showingFirst100Products')}
+                    {t('showingFirst100Clients')}
                   </p>
                 </div>
               )}
@@ -2534,6 +2659,17 @@ export default function DesktopPOS() {
                     {t('completedInvoicesHeader')}
                   </h2>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">{t('completedInvoicesDescription')}</p>
+                </div>
+                <div className="relative w-72">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={invoiceSearchQuery}
+                    onChange={(e) => setInvoiceSearchQuery(e.target.value)}
+                    placeholder={t('searchInvoices')}
+                    aria-label={t('searchInvoices')}
+                    className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl pl-9 pr-3 py-2 text-xs text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600"
+                  />
                 </div>
               </div>
               {completedInvoices.length >= 100 && (
@@ -2587,27 +2723,53 @@ export default function DesktopPOS() {
                             {inv.total.toFixed(2)}
                           </td>
                           <td className="py-3.5 px-4 text-center font-bold">
-                            {inv.is_synced === 1 ? (
-                              <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-500/10">
-                                <ShieldCheck className="w-3 h-3" /> {t('statusSynced')}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-500/10 px-2 py-0.5 rounded border border-orange-200 dark:border-orange-500/10">
-                                <RefreshCw className="w-3 h-3 text-orange-500 dark:text-orange-400 animate-spin" /> {t('statusPending')}
-                              </span>
-                            )}
+                            {(() => {
+                              const status = documentStatus(inv);
+                              if (status === 'synced') return (
+                                <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-500/10">
+                                  <ShieldCheck className="w-3 h-3" /> {t('statusSynced')}
+                                </span>
+                              );
+                              if (status === 'blocked') return (
+                                <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10 px-2 py-0.5 rounded border border-red-200 dark:border-red-500/10" title={inv.sync_error || ''}>
+                                  <AlertCircle className="w-3 h-3" /> {t('syncStatusBlocked')}
+                                </span>
+                              );
+                              if (status === 'failed') return (
+                                <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 px-2 py-0.5 rounded border border-amber-200 dark:border-amber-500/10" title={inv.sync_error || ''}>
+                                  <AlertCircle className="w-3 h-3" /> {t('statusFailed')}
+                                </span>
+                              );
+                              return (
+                                <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-500/10 px-2 py-0.5 rounded border border-orange-200 dark:border-orange-500/10">
+                                  <RefreshCw className={`w-3 h-3 text-orange-500 dark:text-orange-400 ${status === 'syncing' ? 'animate-spin' : ''}`} />
+                                  {status === 'syncing' ? t('statusSyncing') : t('statusPending')}
+                                </span>
+                              );
+                            })()}
                           </td>
                           <td className="py-3.5 px-4 text-zinc-500 dark:text-zinc-400 dark:text-zinc-450 font-medium">
                             {new Date(inv.created_at).toLocaleString()}
                           </td>
                           <td className="py-3.5 px-4 text-center">
-                            <button
-                              onClick={() => setSelectedInvoiceDetails(inv)}
-                              className="p-1.5 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 hover:text-zinc-850 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
-                              title="Show Details"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                onClick={() => setSelectedInvoiceDetails(inv)}
+                                className="p-1.5 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 hover:text-zinc-850 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
+                                title={t('viewDetailsLabel')}
+                                aria-label={t('viewDetailsLabel')}
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => reprintInvoice(inv)}
+                                className="p-1.5 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 hover:text-zinc-850 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
+                                title={t('reprintReceipt')}
+                                aria-label={t('reprintReceipt')}
+                              >
+                                <Receipt className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -3573,48 +3735,7 @@ export default function DesktopPOS() {
               )}
               <button
                 type="button"
-                onClick={() => {
-                  // Same builder as the till, so a reprint is the document the
-                  // customer was handed rather than a differently-shaped
-                  // summary printing product ids and its own arithmetic.
-                  const reprintClient = clients.find(c => c.id === selectedInvoiceDetails.client_id);
-                  const grossSubtotal = selectedInvoiceDetails.items.reduce(
-                    (sum, it) => sum + it.quantity * it.price, 0,
-                  );
-                  const r = buildReceiptText({
-                    store: activeStore,
-                    reference: selectedInvoiceDetails.invoice_number || selectedInvoiceDetails.id,
-                    issuedAt: new Date(selectedInvoiceDetails.created_at),
-                    locale: getLanguage() === 'es' ? 'es-HN' : 'en-US',
-                    clientName: reprintClient?.name,
-                    clientTaxId: reprintClient?.identification_number,
-                    lines: selectedInvoiceDetails.items.map(it => ({
-                      name: it.name || it.sku || it.product_id,
-                      sku: it.sku || null,
-                      quantity: it.quantity,
-                      unit_price: it.price,
-                      discount_amount: it.discount_amount ?? 0,
-                      tax_amount: it.tax_amount,
-                      tax_rate_value: it.tax_rate ?? null,
-                    })),
-                    grossSubtotal,
-                    discountAmount: selectedInvoiceDetails.discount_amount,
-                    taxAmount: selectedInvoiceDetails.tax_amount,
-                    total: selectedInvoiceDetails.total,
-                    sequence: selectedInvoiceDetails.sequence ?? null,
-                    isProvisional: selectedInvoiceDetails.is_synced === 0,
-                  }, receiptLabels());
-
-                  if (isTauri() && invoke) {
-                    const encoder = new TextEncoder();
-                    const payload = Array.from(encoder.encode(r));
-                    invoke('print_raw_escpos', { portPath: printerPort, payload })
-                      .then(() => setToast({ message: t('toastPrintSuccess'), type: 'success' }))
-                      .catch((e: any) => setToast({ message: t('toastPrintFail', { error: e.message || e }), type: 'error' }));
-                  } else {
-                    setToast({ message: t('toastRePrintTrigger'), type: 'success' });
-                  }
-                }}
+                onClick={() => reprintInvoice(selectedInvoiceDetails)}
                 className="flex-1 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition active:scale-95 glow-neutral"
               >
                 <Receipt className="w-4 h-4" /> {t('reprintReceiptButton')}
@@ -3747,6 +3868,13 @@ export default function DesktopPOS() {
             </div>
 
             <div className="flex gap-3 pt-6 border-t border-zinc-200 dark:border-zinc-900">
+              <button
+                type="button"
+                onClick={() => handleConvertQuoteToInvoice(selectedQuoteDetails)}
+                className="flex-1 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 active:scale-95 transition cursor-pointer"
+              >
+                <Receipt className="w-4 h-4" /> {t('convertToInvoice')}
+              </button>
               {selectedQuoteDetails.is_synced !== 1 && selectedQuoteDetails.sync_status !== 'syncing' && (
                 <button
                   type="button"

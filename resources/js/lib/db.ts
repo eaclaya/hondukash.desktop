@@ -166,6 +166,16 @@ export interface PendingInvoice {
     list_price?: number | null;
     /** The product's own price when the line was rung. */
     base_price?: number | null;
+    /**
+     * The discount the cashier typed, in whatever unit the tenant configures —
+     * not the resulting money off.
+     *
+     * discount_amount above is the total, which also contains whatever the
+     * pricing rules took off. Replaying that as a manual discount when the
+     * document is re-rung would double-count it, because the rules apply
+     * again; this is the only part that belongs to the person.
+     */
+    manual_discount_value?: number | null;
   }>;
   created_at: string;
   is_synced: number; // 0 = False, 1 = True
@@ -213,6 +223,16 @@ export interface LocalQuote {
     list_price?: number | null;
     /** The product's own price when the line was rung. */
     base_price?: number | null;
+    /**
+     * The discount the cashier typed, in whatever unit the tenant configures —
+     * not the resulting money off.
+     *
+     * discount_amount above is the total, which also contains whatever the
+     * pricing rules took off. Replaying that as a manual discount when the
+     * document is re-rung would double-count it, because the rules apply
+     * again; this is the only part that belongs to the person.
+     */
+    manual_discount_value?: number | null;
   }>;
   created_at: string;
   updated_at: string;
@@ -457,6 +477,38 @@ class HondukashLocalDB extends Dexie {
       });
       await transaction.table('priceListProducts').toCollection().modify(override => {
         override.store_key = priceListProductStoreKey(override.store_id);
+      });
+    });
+    /**
+     * Repairs a store_key that v6 may have left unset.
+     *
+     * Dexie runs a version's upgrade function once. A terminal that reached
+     * v6 while store_key was still being introduced keeps that version number
+     * and never revisits it, so the column stays undefined — and IndexedDB
+     * omits records whose indexed property is undefined, which would make
+     * every global price-list override invisible to the query that prices a
+     * sale. Cheap and idempotent, so it runs for everyone rather than trying
+     * to detect who needs it.
+     */
+    this.version(7).stores({
+      products: 'id, name, sku, barcode, category_id, *search_tokens',
+      clients: 'id, name, phone, price_list_id',
+      'tax-rates': 'id, name',
+      categories: 'id, name',
+      pendingInvoices: 'id, client_id, is_synced, sync_status, created_at',
+      syncState: 'key',
+      quotes: 'id, client_id, is_synced, sync_status, created_at',
+      priceLists: 'id, is_default, is_active',
+      priceListProducts: 'id, price_list_id, product_id, store_id, store_key',
+      pricingRules: 'id, name, rule_type, is_active',
+    }).upgrade(async transaction => {
+      await transaction.table('priceListProducts').toCollection().modify(override => {
+        if (override.store_key === undefined) {
+          override.store_key = priceListProductStoreKey(override.store_id);
+        }
+      });
+      await transaction.table('products').toCollection().modify(product => {
+        if (!product.search_tokens?.length) product.search_tokens = searchTokens(product);
       });
     });
   }
