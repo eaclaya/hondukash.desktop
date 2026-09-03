@@ -8,7 +8,7 @@ import {
   ShoppingBag, Package, Users, FileText, Eye, ShieldCheck,
   User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft, MoreVertical
 } from 'lucide-react';
-import { db, type LocalProduct, type LocalClient, type LocalPriceList, type PendingInvoice, type LocalQuote } from '../../lib/db';
+import { db, overridesForStore, recentInvoices, recentQuotes, searchClients, searchProducts, type LocalProduct, type LocalClient, type LocalPriceList, type PendingInvoice, type LocalQuote } from '../../lib/db';
 import { useSync } from '../../hooks/useSync';
 import { t, getLanguage, setLanguage } from '../../lib/i18n';
 import { getTheme, setTheme, type Theme } from '../../lib/theme';
@@ -183,7 +183,10 @@ export default function DesktopPOS() {
   const [appConfig, setAppConfig] = useState<any>(null);
   const [selectedPriceListId, setSelectedPriceListId] = useState<string>('');
   const priceLists = useLiveQuery(() => db.priceLists.toArray()) || [];
-  const priceListProducts = useLiveQuery(() => db.priceListProducts.toArray()) || [];
+  const priceListProducts = useLiveQuery(
+    () => overridesForStore(activeStore?.id ?? null),
+    [activeStore?.id],
+  ) || [];
   const pricingRules = useLiveQuery(() => db.pricingRules.toArray()) || [];
 
   // Products View States
@@ -304,35 +307,14 @@ export default function DesktopPOS() {
   const taxRates = useLiveQuery(() => db['tax-rates'].toArray()) || [];
   const clients = useLiveQuery(() => db.clients.toArray()) || [];
   const filteredBillingClients = useLiveQuery(async () => {
+    const list = await searchClients(billingSearchQuery, 50);
     const selectedClient = selectedClientId ? await db.clients.get(selectedClientId) : null;
-    let list: LocalClient[] = [];
-    if (!billingSearchQuery) {
-      list = await db.clients.limit(50).toArray();
-    } else {
-      const searchLower = billingSearchQuery.toLowerCase();
-      const allClients = await db.clients.toArray();
-      const filtered: LocalClient[] = [];
-      for (const c of allClients) {
-        const match = c.name.toLowerCase().includes(searchLower) ||
-          (c.email && c.email.toLowerCase().includes(searchLower)) ||
-          (c.phone && c.phone.includes(billingSearchQuery)) ||
-          (c.identification_number && c.identification_number.includes(billingSearchQuery));
-        if (match) {
-          filtered.push(c);
-          if (filtered.length >= 50) break;
-        }
-      }
-      list = filtered;
-    }
     if (selectedClient && !list.some(c => c.id === selectedClient.id)) {
       list.unshift(selectedClient);
     }
     return list;
   }, [billingSearchQuery, selectedClientId]) || [];
-  const quotesList = useLiveQuery(async () => {
-    const qs = await db.quotes.toArray();
-    return qs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  }) || [];
+  const quotesList = useLiveQuery(() => recentQuotes(100)) || [];
 
   useEffect(() => {
     if (clients.length > 0) {
@@ -374,99 +356,33 @@ export default function DesktopPOS() {
     };
   }, [isOnline, activeStore?.id]);
 
-  // Live Query for Completed Invoices (Optimized to return top 100 recent invoices)
-  const completedInvoices = useLiveQuery(async () => {
-    const invs = await db.pendingInvoices.toArray();
-    const sorted = invs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-    return sorted.slice(0, 100);
-  }) || [];
+  const completedInvoices = useLiveQuery(() => recentInvoices(100)) || [];
 
-  const syncDocuments = useLiveQuery(async () => {
-    const invoices = await db.pendingInvoices.toArray();
-    return invoices
-      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-      .slice(0, 200);
-  }) || [];
-  const syncQuotes = useLiveQuery(async () => {
-    const quotes = await db.quotes.toArray();
-    return quotes.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()).slice(0, 200);
-  }) || [];
+  const syncDocuments = useLiveQuery(() => recentInvoices(200)) || [];
+  const syncQuotes = useLiveQuery(() => recentQuotes(200)) || [];
 
   // Reactive clients query (Optimized for 10k+ registry cards)
-  const clientsList = useLiveQuery(async () => {
-    if (!clientSearchQuery) {
-      return await db.clients.limit(100).toArray();
-    }
+  const clientsList = useLiveQuery(
+    () => searchClients(clientSearchQuery, 100),
+    [clientSearchQuery],
+  ) || [];
 
-    const allClients = await db.clients.toArray();
-    const filtered: LocalClient[] = [];
-    const searchLower = clientSearchQuery.toLowerCase();
 
-    for (const c of allClients) {
-      const match = c.name.toLowerCase().includes(searchLower) ||
-        (c.phone && c.phone.includes(clientSearchQuery)) ||
-        (c.identification_number && c.identification_number.includes(clientSearchQuery));
+  const checkoutSearchResult = useLiveQuery(
+    () => searchProducts({ term: checkoutSearch, activeOnly: true, limit: 100 }),
+    [checkoutSearch],
+  );
+  const checkoutProducts = checkoutSearchResult?.products || [];
 
-      if (match) {
-        filtered.push(c);
-        if (filtered.length >= 100) break; // Early stop
-      }
-    }
-    return filtered;
-  }, [clientSearchQuery]) || [];
-
-  const byStockThenName = (a: LocalProduct, b: LocalProduct) => {
-    const aInStock = Number(a.quantity ?? 0) > 0;
-    const bInStock = Number(b.quantity ?? 0) > 0;
-    if (aInStock !== bInStock) return aInStock ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  };
-
-  // Reactive product search for Checkout view (Optimized for 8k+ items)
-  const checkoutProducts = useLiveQuery(async () => {
-    const allProducts = await db.products.toArray();
-    const filtered: LocalProduct[] = [];
-    const searchLower = checkoutSearch.toLowerCase();
-    
-    for (const p of allProducts) {
-      if (!p.is_active) continue;
-      
-      const matchSearch = checkoutSearch ? (
-        p.name.toLowerCase().includes(searchLower) ||
-        p.sku.toLowerCase().includes(searchLower) ||
-        (p.barcode && p.barcode.includes(checkoutSearch))
-      ) : true;
-
-      if (matchSearch) {
-        filtered.push(p);
-      }
-    }
-
-    return filtered.sort(byStockThenName).slice(0, 100);
-  }, [checkoutSearch]) || [];
-
-  // Reactive product search for Products view (Optimized for 8k+ items)
-  const productsList = useLiveQuery(async () => {
-    const allProducts = await db.products.toArray();
-    const filtered: LocalProduct[] = [];
-    const searchLower = prodSearchQuery.toLowerCase();
-    
-    for (const p of allProducts) {
-      const matchSearch = prodSearchQuery ? (
-        p.name.toLowerCase().includes(searchLower) ||
-        p.sku.toLowerCase().includes(searchLower) ||
-        (p.barcode && p.barcode.includes(prodSearchQuery))
-      ) : true;
-      
-      const matchCategory = prodSelectedCategory ? p.category_id === prodSelectedCategory : true;
-      
-      if (matchSearch && matchCategory) {
-        filtered.push(p);
-      }
-    }
-
-    return filtered.sort(byStockThenName).slice(0, 100);
-  }, [prodSearchQuery, prodSelectedCategory]) || [];
+  const productsSearchResult = useLiveQuery(
+    () => searchProducts({
+      term: prodSearchQuery,
+      categoryId: prodSelectedCategory || null,
+      limit: 100,
+    }),
+    [prodSearchQuery, prodSelectedCategory],
+  );
+  const productsList = productsSearchResult?.products || [];
 
   // Keep an open product detail panel in sync with background inventory
   // updates instead of retaining the snapshot captured when it was opened.
