@@ -30,6 +30,15 @@ import { buildReceiptText, type ReceiptLabels } from '../../lib/receipt';
  * Absent counts as active: withholding a price list the shop configured is the
  * worse failure of the two.
  */
+/**
+ * The state a queued document is in, for display.
+ *
+ * Older rows predate sync_status and only carry is_synced, so both have to be
+ * consulted. Seven call sites were each spelling this out.
+ */
+const documentStatus = (doc: { sync_status?: string; is_synced?: number }): string =>
+  doc.sync_status || (doc.is_synced ? 'synced' : 'pending');
+
 const isActivePriceList = (pl: LocalPriceList): boolean =>
   pl.is_active === undefined || Boolean(Number(pl.is_active));
 
@@ -284,6 +293,7 @@ export default function DesktopPOS() {
   const [editingClient, setEditingClient] = useState<LocalClient | null>(null);
   const [selectedInvoiceDetails, setSelectedInvoiceDetails] = useState<PendingInvoice | null>(null);
   const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
+  const [retryingInvoiceId, setRetryingInvoiceId] = useState<string | null>(null);
   const [invoicePendingDelete, setInvoicePendingDelete] = useState<PendingInvoice | null>(null);
   const [selectedQuoteDetails, setSelectedQuoteDetails] = useState<LocalQuote | null>(null);
   const [editingQuote, setEditingQuote] = useState<LocalQuote | null>(null);
@@ -360,6 +370,13 @@ export default function DesktopPOS() {
 
   const syncDocuments = useLiveQuery(() => recentInvoices(200)) || [];
   const syncQuotes = useLiveQuery(() => recentQuotes(200)) || [];
+
+  const queueSummary = useMemo(() => {
+    const all = [...syncDocuments, ...syncQuotes];
+    const unsent = all.filter(d => documentStatus(d) !== 'synced').length;
+    const blocked = all.filter(d => documentStatus(d) === 'blocked').length;
+    return { unsent, blocked };
+  }, [syncDocuments, syncQuotes]);
 
   // Reactive clients query (Optimized for 10k+ registry cards)
   const clientsList = useLiveQuery(
@@ -772,7 +789,8 @@ export default function DesktopPOS() {
         discountAmount: 0,
         taxAmount: 0,
         total: 0,
-        items: []
+        items: [],
+        failed: false,
       };
     }
 
@@ -793,16 +811,22 @@ export default function DesktopPOS() {
       }))
     };
 
-    const result = calc.preview(payload);
+    try {
+      const result = calc.preview(payload);
 
-    return {
-      grossSubtotal: result.totals.gross_subtotal,
-      subtotal: result.totals.subtotal,
-      discountAmount: result.totals.discount,
-      taxAmount: result.totals.tax_amount,
-      total: result.totals.total,
-      items: result.items
-    };
+      return {
+        grossSubtotal: result.totals.gross_subtotal,
+        subtotal: result.totals.subtotal,
+        discountAmount: result.totals.discount,
+        taxAmount: result.totals.tax_amount,
+        total: result.totals.total,
+        items: result.items,
+        failed: false,
+      };
+    } catch (error) {
+      console.error('[Pricing] preview failed', error);
+      return { grossSubtotal: 0, subtotal: 0, discountAmount: 0, taxAmount: 0, total: 0, items: [], failed: true };
+    }
   };
 
   const totals = calculateTotals();
@@ -869,8 +893,8 @@ export default function DesktopPOS() {
   };
 
   const canModifyInvoice = (invoice: PendingInvoice) => {
-    const status = invoice.sync_status || (invoice.is_synced ? 'synced' : 'pending');
-    return status === 'pending' || status === 'failed';
+    const status = documentStatus(invoice);
+    return status === 'pending' || status === 'failed' || status === 'blocked';
   };
 
   const handleEditInvoice = async (invoice: PendingInvoice) => {
@@ -895,6 +919,45 @@ export default function DesktopPOS() {
     setSelectedInvoiceDetails(null);
     setActiveTab('checkout');
     setToast({ message: t('invoiceLoadedForEditing'), type: 'success' });
+  };
+
+  /**
+   * Push one rejected sale again, now, at the cashier's request.
+   *
+   * Naming the invoice bypasses the backoff and the 'blocked' gate — the point
+   * of the button is that a person has reason to believe the cause is fixed,
+   * such as the product being restored on the server.
+   */
+  const handleRetryInvoice = async (invoice: PendingInvoice) => {
+    setRetryingInvoiceId(invoice.id);
+    try {
+      const result = await pushLocalInvoices(invoice.id);
+      const refreshed = await db.pendingInvoices.get(invoice.id);
+      if (!refreshed || refreshed.is_synced === 1) {
+        setSelectedInvoiceDetails(null);
+        setToast({ message: t('syncSuccess'), type: 'success' });
+      } else {
+        setSelectedInvoiceDetails(refreshed);
+        setToast({ message: result.error || refreshed.sync_error || t('statusFailed'), type: 'error' });
+      }
+    } finally {
+      setRetryingInvoiceId(null);
+    }
+  };
+
+  /**
+   * Give a rejected sale a way out.
+   *
+   * The money is already in the drawer and the receipt already printed, so the
+   * sale cannot simply be discarded — its items go back into the cart to be
+   * rung again against whatever the server will now accept, and the original
+   * is removed so the same sale cannot reach the server twice.
+   */
+  const handleVoidAndRering = async (invoice: PendingInvoice) => {
+    if (!window.confirm(t('syncVoidConfirm'))) return;
+    await handleEditInvoice(invoice);
+    await db.pendingInvoices.delete(invoice.id);
+    setEditingInvoiceId(null);
   };
 
   const handleDeleteInvoice = async () => {
@@ -1553,8 +1616,14 @@ export default function DesktopPOS() {
               title={t('syncDocumentsTitle')}
             >
               <CloudCog className="w-5.5 h-5.5" />
-              {[...syncDocuments, ...syncQuotes].some(document => (document.sync_status || (document.is_synced ? 'synced' : 'pending')) === 'failed') && (
-                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-500" />
+              {queueSummary.unsent > 0 && (
+                <span
+                  className={`absolute top-0.5 right-0.5 min-w-4.5 h-4.5 px-1 rounded-full text-[9px] font-black leading-[18px] text-white ${
+                    queueSummary.blocked > 0 ? 'bg-red-500' : 'bg-amber-500'
+                  }`}
+                >
+                  {queueSummary.unsent > 99 ? '99+' : queueSummary.unsent}
+                </span>
               )}
               <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
                 {t('syncDocumentsTitle')}
@@ -2063,9 +2132,15 @@ export default function DesktopPOS() {
                   {/* Pinned so the amount due and the way to take it stay
                       reachable however short the window is. */}
                   <div className="sticky bottom-0 -mx-3 px-3 -mb-3 pb-3 pt-2 bg-zinc-50 dark:bg-zinc-950">
+                    {totals.failed && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-[11px] font-bold text-red-700 dark:text-red-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('priceCheckFailed')}</span>
+                      </div>
+                    )}
                     <button
                       onClick={handleCheckoutSubmit}
-                      disabled={cart.length === 0}
+                      disabled={cart.length === 0 || totals.failed}
                       className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
                     >
                       <Receipt className="w-4 h-4" />
@@ -2254,18 +2329,18 @@ export default function DesktopPOS() {
                           <span className="font-mono text-zinc-750 dark:text-zinc-300 font-bold">{selectedProductDetails.barcode || 'N/A'}</span>
                         </div>
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Service Item</span>
+                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('serviceItem')}</span>
                           <span className="text-zinc-750 dark:text-zinc-300 font-semibold">{selectedProductDetails.is_service === 1 ? 'Yes' : 'No'}</span>
                         </div>
                       </div>
 
                       <div className="grid grid-cols-2 gap-3 bg-zinc-50 dark:bg-zinc-50/50 dark:bg-zinc-950/40 p-3 rounded-xl border border-zinc-200 dark:border-zinc-800/60">
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Base Cost</span>
+                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('baseCost')}</span>
                           <span className="font-mono text-zinc-750 dark:text-zinc-300 font-bold">{selectedProductDetails.base_cost.toFixed(2)}</span>
                         </div>
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Base Price</span>
+                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('basePrice')}</span>
                           <span className="font-mono text-zinc-900 dark:text-white font-black">{getProductGeneralDisplayPrice(selectedProductDetails).toFixed(2)}</span>
                         </div>
                       </div>
@@ -2552,7 +2627,21 @@ export default function DesktopPOS() {
                     <CloudCog className="w-5.5 h-5.5 text-zinc-700 dark:text-zinc-300" />
                     {t('syncDocumentsTitle')}
                   </h2>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">{t('syncDocumentsDescription')}</p>
+                  <p className="text-sm font-bold mt-1.5">
+                    {queueSummary.unsent === 0 ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">{t('everythingSent')}</span>
+                    ) : (
+                      <span className="text-amber-600 dark:text-amber-400">
+                        {t(queueSummary.unsent === 1 ? 'unsentSales' : 'unsentSalesPlural', { count: queueSummary.unsent })}
+                        {queueSummary.blocked > 0 && (
+                          <span className="text-red-600 dark:text-red-400">
+                            {' · '}
+                            {t(queueSummary.blocked === 1 ? 'stuckSales' : 'stuckSalesPlural', { count: queueSummary.blocked })}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </p>
                 </div>
                 <button
                   onClick={handleSyncNow}
@@ -2564,17 +2653,18 @@ export default function DesktopPOS() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-4 gap-3">
+              <div className="grid grid-cols-5 gap-3">
                 {([
                   ['pending', t('statusPending'), 'text-orange-600 dark:text-orange-400'],
                   ['syncing', t('statusSyncing'), 'text-blue-600 dark:text-blue-400'],
-                  ['failed', t('statusFailed'), 'text-red-600 dark:text-red-400'],
+                  ['failed', t('statusFailed'), 'text-amber-600 dark:text-amber-400'],
+                  ['blocked', t('syncStatusBlocked'), 'text-red-600 dark:text-red-400'],
                   ['synced', t('statusSynced'), 'text-emerald-600 dark:text-emerald-400'],
                 ] as const).map(([status, label, color]) => (
                   <div key={status} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/40 p-3">
                     <p className="text-[10px] uppercase font-bold text-zinc-500 dark:text-zinc-400">{label}</p>
                     <p className={`text-2xl font-black mt-1 ${color}`}>
-                      {[...syncDocuments, ...syncQuotes].filter(document => (document.sync_status || (document.is_synced ? 'synced' : 'pending')) === status).length}
+                      {[...syncDocuments, ...syncQuotes].filter(document => documentStatus(document) === status).length}
                     </p>
                   </div>
                 ))}
@@ -2600,7 +2690,7 @@ export default function DesktopPOS() {
                     </thead>
                     <tbody>
                       {syncDocuments.map(invoice => {
-                        const status = invoice.sync_status || (invoice.is_synced ? 'synced' : 'pending');
+                        const status = documentStatus(invoice);
                         const statusStyles = status === 'synced'
                           ? 'text-emerald-600 bg-emerald-50 border-emerald-200 dark:text-emerald-400 dark:bg-emerald-500/10 dark:border-emerald-500/20'
                           : status === 'failed'
@@ -2646,7 +2736,7 @@ export default function DesktopPOS() {
                         );
                       })}
                       {syncQuotes.map(quote => {
-                        const status = quote.sync_status || (quote.is_synced ? 'synced' : 'pending');
+                        const status = documentStatus(quote);
                         const statusStyles = status === 'synced'
                           ? 'text-emerald-600 bg-emerald-50 border-emerald-200 dark:text-emerald-400 dark:bg-emerald-500/10 dark:border-emerald-500/20'
                           : status === 'failed'
@@ -2706,7 +2796,7 @@ export default function DesktopPOS() {
                 {quotesList.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center py-20 text-center gap-3">
                     <FileText className="w-8 h-8 text-zinc-450 dark:text-zinc-650 animate-pulse" />
-                    <h4 className="text-zinc-700 dark:text-zinc-500 dark:text-zinc-400 font-bold text-xs">No local quotes compiled</h4>
+                    <h4 className="text-zinc-700 dark:text-zinc-500 dark:text-zinc-400 font-bold text-xs">{t('noLocalQuotes')}</h4>
                     <p className="text-zinc-500 dark:text-zinc-400 text-[11px] max-w-[280px]">Compile quotes offline or pull quote context from the backend using the main sync loop.</p>
                   </div>
                 ) : (
@@ -2757,10 +2847,10 @@ export default function DesktopPOS() {
                               )}
                             </td>
                             <td className="py-3.5 px-4 text-center font-bold">
-                              {(quote.sync_status || (quote.is_synced ? 'synced' : 'pending')) === 'synced' && (
+                              {documentStatus(quote) === 'synced' && (
                                 <span className="text-[9px] uppercase font-bold text-emerald-600 dark:text-emerald-400">{t('statusSynced')}</span>
                               )}
-                              {(quote.sync_status || (quote.is_synced ? 'synced' : 'pending')) === 'pending' && (
+                              {documentStatus(quote) === 'pending' && (
                                 <span className="text-[9px] uppercase font-bold text-orange-600 dark:text-orange-400">{t('statusPending')}</span>
                               )}
                               {quote.sync_status === 'syncing' && <span className="text-[9px] uppercase font-bold text-blue-600 dark:text-blue-400">{t('statusSyncing')}</span>}
@@ -2918,7 +3008,7 @@ export default function DesktopPOS() {
 
                 {/* API URL Config */}
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">Laravel REST Endpoint</label>
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('apiEndpoint')}</label>
                   <input
                     type="url"
                     value={apiUrl}
@@ -2985,7 +3075,7 @@ export default function DesktopPOS() {
                         <span className="text-red-400 font-bold flex items-center gap-1">Failed</span>
                       )}
                       {!dbCounts.lastSyncStatus && (
-                        <span className="text-zinc-500 dark:text-zinc-400 font-bold flex items-center gap-1 flex-row">Never Synced</span>
+                        <span className="text-zinc-500 dark:text-zinc-400 font-bold flex items-center gap-1 flex-row">{t('neverSynced')}</span>
                       )}
                     </div>
                     <div className="flex justify-between items-center">
@@ -3202,7 +3292,7 @@ export default function DesktopPOS() {
                   </span>
                 </div>
                 <div className="flex flex-col gap-1">
-                  <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Last Updated</span>
+                  <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('lastUpdated')}</span>
                   <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">
                     {new Date(selectedClientDetails.updated_at).toLocaleString()}
                   </span>
@@ -3365,10 +3455,10 @@ export default function DesktopPOS() {
                   <div className="flex flex-col gap-0.5">
                     <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('syncStatusHeader')}</span>
                     <span>
-                      {(selectedInvoiceDetails.sync_status || (selectedInvoiceDetails.is_synced ? 'synced' : 'pending')) === 'synced' && (
+                      {documentStatus(selectedInvoiceDetails) === 'synced' && (
                         <span className="text-emerald-600 dark:text-emerald-400 font-bold">{t('statusSynced')}</span>
                       )}
-                      {(selectedInvoiceDetails.sync_status || (selectedInvoiceDetails.is_synced ? 'synced' : 'pending')) === 'pending' && (
+                      {documentStatus(selectedInvoiceDetails) === 'pending' && (
                         <span className="text-orange-600 dark:text-orange-400 font-bold">{t('statusPending')}</span>
                       )}
                       {selectedInvoiceDetails.sync_status === 'syncing' && (
@@ -3381,16 +3471,37 @@ export default function DesktopPOS() {
                   </div>
                 </div>
 
-                {selectedInvoiceDetails.sync_status === 'failed' && selectedInvoiceDetails.sync_error && (
+                {['failed', 'blocked'].includes(documentStatus(selectedInvoiceDetails)) && selectedInvoiceDetails.sync_error && (
                   <div role="alert" className="p-4 rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/20 flex gap-3">
                     <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <h3 className="text-xs font-black text-red-700 dark:text-red-300">{t('syncErrorDetailTitle')}</h3>
                       <p className="text-xs leading-relaxed text-red-600 dark:text-red-400 mt-1 whitespace-pre-wrap">{selectedInvoiceDetails.sync_error}</p>
+                      {documentStatus(selectedInvoiceDetails) === 'blocked' && (
+                        <p className="text-[11px] font-bold text-red-700 dark:text-red-300 mt-2">{t('syncBlockedExplain')}</p>
+                      )}
                       <p className="text-[10px] text-red-500 dark:text-red-500 mt-2">
                         {t('syncAttemptsLabel')}: {selectedInvoiceDetails.sync_attempts || 0}
                         {selectedInvoiceDetails.last_sync_attempt_at ? ` · ${new Date(selectedInvoiceDetails.last_sync_attempt_at).toLocaleString()}` : ''}
                       </p>
+                      <div className="flex flex-wrap gap-2 mt-3">
+                        <button
+                          type="button"
+                          onClick={() => handleRetryInvoice(selectedInvoiceDetails)}
+                          disabled={!isOnline || retryingInvoiceId === selectedInvoiceDetails.id}
+                          className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${retryingInvoiceId === selectedInvoiceDetails.id ? 'animate-spin' : ''}`} />
+                          {t('syncRetryNow')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleVoidAndRering(selectedInvoiceDetails)}
+                          className="px-3 py-1.5 rounded-lg border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/30 text-[11px] font-bold transition cursor-pointer"
+                        >
+                          {t('syncVoidDocument')}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -3557,11 +3668,11 @@ export default function DesktopPOS() {
                 {/* Meta details */}
                 <div className="grid grid-cols-2 gap-4 bg-zinc-50/50 dark:bg-zinc-950/40 p-4 rounded-2xl border border-zinc-200 dark:border-zinc-800/60">
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">Quote Reference</span>
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('quoteReference')}</span>
                     <span className="font-mono font-bold text-zinc-800 dark:text-zinc-200 break-all">{selectedQuoteDetails.id}</span>
                   </div>
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">Date Compiled</span>
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('dateCompiled')}</span>
                     <span className="text-zinc-700 dark:text-zinc-300 font-semibold">{new Date(selectedQuoteDetails.created_at).toLocaleString()}</span>
                   </div>
                   <div className="flex flex-col gap-0.5">
@@ -3569,7 +3680,7 @@ export default function DesktopPOS() {
                     <span className="font-bold text-orange-400">{new Date(selectedQuoteDetails.valid_until).toLocaleDateString()}</span>
                   </div>
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">Last Updated</span>
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('lastUpdated')}</span>
                     <span className="text-zinc-700 dark:text-zinc-300 font-semibold">{new Date(selectedQuoteDetails.updated_at).toLocaleString()}</span>
                   </div>
                 </div>
@@ -3700,9 +3811,9 @@ export default function DesktopPOS() {
                   onChange={(e) => setEditQuoteValidityDays(parseInt(e.target.value))}
                   className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-700 dark:text-zinc-300 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer"
                 >
-                  <option value={7}>7 {t('days') || 'días'}</option>
-                  <option value={15}>15 {t('days') || 'días'}</option>
-                  <option value={30}>30 {t('days') || 'días'}</option>
+                  <option value={7}>7 {t('days')}</option>
+                  <option value={15}>15 {t('days')}</option>
+                  <option value={30}>30 {t('days')}</option>
                 </select>
               </div>
 
