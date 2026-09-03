@@ -53,6 +53,7 @@ export interface LocalTaxRate {
   updated_at: string;
   calculation_type?: 'percentage' | 'fixed_amount';
   compound?: number | boolean;
+  is_default?: number | boolean;
   rules?: {
     exemptions?: Array<{
       type: 'customer_type' | 'product_category' | 'amount_threshold' | 'location';
@@ -75,11 +76,17 @@ export interface LocalPricingRule {
   updated_at: string;
 }
 
+/**
+ * Sync writes the server's JSON into these tables verbatim, so booleans arrive
+ * as `true`/`false` or as `1`/`0` depending on how the endpoint serialised
+ * them. The flags are typed for both rather than for whichever one was seen
+ * first; every read normalises.
+ */
 export interface LocalPriceList {
   id: string;
   name: string;
-  is_default: number;
-  is_active: number;
+  is_default: number | boolean;
+  is_active: number | boolean;
   default_discount: number;
   discount_type: 'percentage' | 'fixed';
   updated_at: string;
@@ -135,6 +142,10 @@ export interface PendingInvoice {
     sku?: string | null;
     /** Snapshot, so a reprint names the product the way the receipt did. */
     name?: string | null;
+    /** What the price list gave, before any discount. Null when none applied. */
+    list_price?: number | null;
+    /** The product's own price when the line was rung. */
+    base_price?: number | null;
   }>;
   created_at: string;
   is_synced: number; // 0 = False, 1 = True
@@ -171,6 +182,10 @@ export interface LocalQuote {
     sku?: string | null;
     /** Snapshot, so a reprint names the product the way the receipt did. */
     name?: string | null;
+    /** What the price list gave, before any discount. Null when none applied. */
+    list_price?: number | null;
+    /** The product's own price when the line was rung. */
+    base_price?: number | null;
   }>;
   created_at: string;
   updated_at: string;

@@ -62,10 +62,27 @@ function formatRequestError(error: any): string {
       ? 'No se pudo conectar con el servidor. Verifique la conexión e inténtelo nuevamente.'
       : 'No hay conexión a internet. La factura permanece guardada para sincronizarla después.';
   }
-  if (error.response.status >= 500) {
-    return `El servidor encontró un error interno (HTTP ${error.response.status}). Inténtelo nuevamente más tarde.`;
+
+  const status = error.response.status;
+  const responseData = error.response.data;
+  const responseMessage = typeof responseData === 'string'
+    ? responseData.trim()
+    : responseData
+      ? formatInvoiceSyncError(responseData)
+      : '';
+
+  if (status === 401) {
+    return 'La sesión de la terminal venció o ya no es válida. Inicie sesión nuevamente antes de sincronizar.';
   }
-  return `No se pudo sincronizar la factura (HTTP ${error.response.status}). Inténtelo nuevamente.`;
+  if (status === 403) {
+    return `La terminal no tiene permiso para sincronizar facturas.${responseMessage ? ` ${responseMessage}` : ''}`;
+  }
+  if (status >= 500) {
+    return `El servidor encontró un error interno (HTTP ${status}).${responseMessage ? ` ${responseMessage}` : ' Inténtelo nuevamente más tarde.'}`;
+  }
+  return responseMessage
+    ? `La API rechazó la factura (HTTP ${status}): ${responseMessage}`
+    : `La API rechazó la factura (HTTP ${status}) sin indicar el motivo.`;
 }
 
 function formatQuoteSyncError(rawError: any): string {
@@ -670,11 +687,14 @@ export function useSync() {
     } catch (e: any) {
       console.error('Failed to sync offline invoices', e);
       const errMsg = formatRequestError(e);
+      const connectionError = !e?.response;
       await db.pendingInvoices.bulkUpdate(unsynced.map(invoice => ({
         key: invoice.id,
-        changes: { sync_status: 'failed', sync_error: errMsg }
+        changes: connectionError
+          ? { sync_status: 'pending', sync_error: null }
+          : { sync_status: 'failed', sync_error: errMsg }
       })));
-      return { success: false, error: errMsg };
+      return { success: false, error: errMsg, connectionError };
     }
   };
 

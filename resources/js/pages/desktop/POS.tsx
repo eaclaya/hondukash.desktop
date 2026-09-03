@@ -4,36 +4,101 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { 
   Search, Plus, Minus, Trash2, Settings, RefreshCw, UserPlus, 
   Receipt, CreditCard, DollarSign, Check, X, Landmark,
-  Store, BookOpen, Database, LogOut, Wifi, WifiOff, Sparkles, CheckCircle2, Globe,
-  ShoppingBag, Package, Users, History, FileText, ArrowRight, Eye, ShieldCheck, Percent,
+  Store, BookOpen, Database, LogOut, Wifi, WifiOff, CheckCircle2, Globe,
+  ShoppingBag, Package, Users, FileText, Eye, ShieldCheck,
   User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft, MoreVertical
 } from 'lucide-react';
-import { db, type LocalProduct, type LocalClient, type PendingInvoice, type LocalQuote } from '../../lib/db';
+import { db, type LocalProduct, type LocalClient, type LocalPriceList, type PendingInvoice, type LocalQuote } from '../../lib/db';
 import { useSync } from '../../hooks/useSync';
 import { t, getLanguage, setLanguage } from '../../lib/i18n';
 import { getTheme, setTheme, type Theme } from '../../lib/theme';
 import { ITEM_PRICE_LIST_NONE, OfflinePricingCalculator } from '../../lib/pricing_calculator';
 import { buildReceiptText, type ReceiptLabels } from '../../lib/receipt';
 
+/**
+ * One line of a stored document, showing what was actually charged for it.
+ *
+ * Reads the line's own snapshots first and the catalogue only as a fallback:
+ * a document opened months after the sale should show the price, tax and
+ * discount that applied then, not whatever the product carries now.
+ */
+/**
+ * Whether a price list should be offered at the till.
+ *
+ * The flag arrives from sync as the server serialised it, so it may be a
+ * boolean, a 0/1 integer, or absent on rows written before the column existed.
+ * Absent counts as active: withholding a price list the shop configured is the
+ * worse failure of the two.
+ */
+const isActivePriceList = (pl: LocalPriceList): boolean =>
+  pl.is_active === undefined || Boolean(Number(pl.is_active));
+
 const InvoiceItemRow = ({ item, t }: { item: any, t: any }) => {
-  const [name, setName] = useState(item.product_id);
+  const [name, setName] = useState<string>(item.name || item.sku || item.product_id);
+  const [sku, setSku] = useState<string | null>(item.sku ?? null);
+  const [priceListName, setPriceListName] = useState<string | null>(null);
+
   useEffect(() => {
+    if (item.name && item.sku) return;
     db.products.get(item.product_id).then(p => {
-      if (p) setName(p.name);
+      if (!p) return;
+      if (!item.name) setName(p.name);
+      if (!item.sku) setSku(p.sku);
     });
-  }, [item.product_id]);
+  }, [item.product_id, item.name, item.sku]);
+
+  useEffect(() => {
+    const id = item.price_list_id;
+    if (!id) return setPriceListName(null);
+    if (id === ITEM_PRICE_LIST_NONE) return setPriceListName(t('linePriceListDetail'));
+    db.priceLists.get(id).then(pl => setPriceListName(pl?.name ?? null));
+  }, [item.price_list_id, t]);
+
+  const quantity = Number(item.quantity) || 0;
+  const unitPrice = Number(item.price) || 0;
+  const discount = Number(item.discount_amount) || 0;
+  const tax = Number(item.tax_amount) || 0;
+  const gross = quantity * unitPrice;
+  const lineTotal = Number.isFinite(item.total) ? Number(item.total) : gross - discount + tax;
+
+  const listPrice = [item.list_price, item.base_price]
+    .map(v => (v === null || v === undefined ? null : Number(v)))
+    .find(v => v !== null && Number.isFinite(v) && Math.abs(v - unitPrice) > 0.0001) ?? null;
+
+  const detail = (label: string, value: string, tone = 'text-zinc-500 dark:text-zinc-400') => (
+    <span className={`text-[10px] font-sans ${tone}`}>{label}: {value}</span>
+  );
 
   return (
-    <div className="p-3.5 flex justify-between items-center text-xs">
-      <div className="flex flex-col gap-0.5 text-left">
+    <div className="p-3.5 flex justify-between items-start gap-3 text-xs">
+      <div className="flex flex-col gap-1 text-left min-w-0">
         <span className="font-bold text-zinc-800 dark:text-zinc-200">{name}</span>
+        {sku && (
+          <span className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400">{sku}</span>
+        )}
         <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-sans">
-          {item.quantity} x {item.price.toFixed(2)}
+          {quantity} x {unitPrice.toFixed(2)}
         </span>
+        <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+          {listPrice !== null && detail(t('listPriceLabel'), listPrice.toFixed(2))}
+          {priceListName && detail(t('priceListLabel'), priceListName)}
+          {discount > 0 && detail(t('discountLabel'), `-${discount.toFixed(2)}`, 'text-red-500 dark:text-red-400')}
+          {tax > 0 && detail(
+            item.tax_rate ? `ISV ${Number(item.tax_rate)}%` : t('taxLabel'),
+            tax.toFixed(2),
+          )}
+        </div>
       </div>
-      <span className="font-mono font-bold text-zinc-700 dark:text-zinc-300">
-        {(item.price * item.quantity).toFixed(2)}
-      </span>
+      <div className="flex flex-col items-end gap-0.5 shrink-0">
+        <span className="font-mono font-bold text-zinc-700 dark:text-zinc-300">
+          {lineTotal.toFixed(2)}
+        </span>
+        {(discount > 0 || tax > 0) && (
+          <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">
+            {gross.toFixed(2)}
+          </span>
+        )}
+      </div>
     </div>
   );
 };
@@ -77,7 +142,6 @@ export default function DesktopPOS() {
   // Route protection & auth load
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [activeStore, setActiveStore] = useState<any>(null);
-  const [assignedStores, setAssignedStores] = useState<any[]>([]);
   const [apiUrl, setApiUrl] = useState('http://localhost:8000');
   const [printerPort, setPrinterPort] = useState('');
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -96,7 +160,6 @@ export default function DesktopPOS() {
   // Checkout View States
   const [checkoutSearchInput, setCheckoutSearchInput] = useState('');
   const [checkoutSearch, setCheckoutSearch] = useState('');
-  const [checkoutCategory, setCheckoutCategory] = useState('');
   // discountValue's unit (percentage vs fixed amount) is a tenant-wide
   // setting (invoicesSettings.discount_type below), matching the web app —
   // the user picks the value, not the unit, per line.
@@ -199,7 +262,6 @@ export default function DesktopPOS() {
   // Modals & Panels
   const [showNewClientModal, setShowNewClientModal] = useState(false);
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
-  const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [lastPrintedReceipt, setLastPrintedReceipt] = useState('');
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
@@ -231,7 +293,7 @@ export default function DesktopPOS() {
   const [editClientPhone, setEditClientPhone] = useState('');
   const [editClientEmail, setEditClientEmail] = useState('');
   const [editClientIdent, setEditClientIdent] = useState('');
-  const [editClientPriceListId, setEditClientPriceListId] = useState<string | undefined>(undefined);
+  const [editClientPriceListId, setEditClientPriceListId] = useState<string | null>(null);
 
   // Edit Quote States
   const [editQuoteNotes, setEditQuoteNotes] = useState('');
@@ -374,16 +436,14 @@ export default function DesktopPOS() {
         p.sku.toLowerCase().includes(searchLower) ||
         (p.barcode && p.barcode.includes(checkoutSearch))
       ) : true;
-      
-      const matchCategory = checkoutCategory ? p.category_id === checkoutCategory : true;
-      
-      if (matchSearch && matchCategory) {
+
+      if (matchSearch) {
         filtered.push(p);
       }
     }
 
     return filtered.sort(byStockThenName).slice(0, 100);
-  }, [checkoutSearch, checkoutCategory]) || [];
+  }, [checkoutSearch]) || [];
 
   // Reactive product search for Products view (Optimized for 8k+ items)
   const productsList = useLiveQuery(async () => {
@@ -473,7 +533,6 @@ export default function DesktopPOS() {
 
       const userRecord = await db.syncState.get('user');
       const storeRecord = await db.syncState.get('store');
-      const storesRecord = await db.syncState.get('stores');
       const apiUrlRecord = await db.syncState.get('apiUrl');
       const printerPortRecord = await db.syncState.get('printerPort');
       const configRecord = await db.syncState.get('config');
@@ -489,7 +548,6 @@ export default function DesktopPOS() {
 
       if (userRecord?.value) setCurrentUser(userRecord.value);
       if (storeRecord?.value) setActiveStore(storeRecord.value);
-      if (storesRecord?.value) setAssignedStores(storesRecord.value);
       if (apiUrlRecord?.value) setApiUrl(apiUrlRecord.value);
       if (printerPortRecord?.value) setPrinterPort(printerPortRecord.value);
       if (configRecord?.value) setAppConfig(configRecord.value);
@@ -749,11 +807,6 @@ export default function DesktopPOS() {
     return rate ? (rate.tax_rate ?? rate.rate ?? 0) : 0;
   };
 
-  const getTaxRateName = (taxRateId: string | null) => {
-    if (!taxRateId) return 'Tax Exempt (0%)';
-    const rate = taxRates.find(r => r.id === taxRateId);
-    return rate ? `${rate.name} (${rate.tax_rate ?? rate.rate ?? 0}%)` : 'Unknown';
-  };
 
   const getCategoryName = (categoryId: string | null) => {
     if (!categoryId) return 'Uncategorized';
@@ -791,10 +844,7 @@ export default function DesktopPOS() {
   const invoicePriceListLayerEnabled = pricingSettings.invoice_layer_enabled !== false;
   const linePriceListLayerEnabled = pricingSettings.line_item_layer_enabled !== false;
 
-  const activePriceLists = useMemo(
-    () => priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || (pl.is_active as any) === '1' || pl.is_active === undefined),
-    [priceLists],
-  );
+  const activePriceLists = useMemo(() => priceLists.filter(isActivePriceList), [priceLists]);
 
   const showLinePriceList = linePriceListLayerEnabled && activePriceLists.length > 0;
 
@@ -953,6 +1003,7 @@ export default function DesktopPOS() {
         phone: clientPhone || null,
         email: clientEmail || null,
         identification_number: clientIdent || null,
+        price_list_id: null,
         updated_at: new Date().toISOString()
       };
 
@@ -1158,7 +1209,9 @@ export default function DesktopPOS() {
           discount_amount: tItem.discount_amount,
           price_list_id: tItem.price_list_id ?? null,
           sku: tItem.sku ?? null,
-          name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null
+          name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null,
+          list_price: tItem.list_price ?? null,
+          base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null
         })),
         created_at: existingInvoice?.created_at || new Date().toISOString(),
         is_synced: 0,
@@ -1181,6 +1234,7 @@ export default function DesktopPOS() {
       // customer gets a receipt; the document syncs on the next pass.
       let invoiceReference = invoiceData.id;
       let awaitingSync = !isOnline;
+      let syncError: string | undefined;
       let sequence: any = null;
 
       if (isOnline) {
@@ -1192,6 +1246,7 @@ export default function DesktopPOS() {
           sequence = mapping.sequence ?? null;
         } else {
           awaitingSync = true;
+          if (!syncResult.connectionError) syncError = syncResult.error;
         }
       }
 
@@ -1218,8 +1273,8 @@ export default function DesktopPOS() {
         }
       }
 
-      if (awaitingSync && !printFailed) {
-        setToast({ message: t('documentSavedPendingSync'), type: isOnline ? 'error' : 'success' });
+      if (awaitingSync && syncError && !printFailed) {
+        setToast({ message: syncError, type: 'error' });
       }
 
       setShowSuccessModal(true);
@@ -1257,7 +1312,9 @@ export default function DesktopPOS() {
           discount_amount: tItem.discount_amount,
           price_list_id: tItem.price_list_id ?? null,
           sku: tItem.sku ?? null,
-          name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null
+          name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null,
+          list_price: tItem.list_price ?? null,
+          base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null
         })),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -1655,7 +1712,6 @@ export default function DesktopPOS() {
                   ) : (
                     <div className="grid grid-cols-2 xl:grid-cols-3 gap-5">
                       {checkoutProducts.map((product) => {
-                        const rate = getTaxRate(product.tax_rate_id);
                         return (
                           <button
                             key={product.id}
@@ -2194,8 +2250,6 @@ export default function DesktopPOS() {
                       </thead>
                       <tbody>
                         {productsList.map((product) => {
-                          const margin = product.base_price - product.base_cost;
-                          const marginPercentage = product.base_cost > 0 ? (margin / product.base_cost) * 100 : 0;
                           return (
                             <tr key={product.id} className="border-b border-zinc-200 dark:border-zinc-900 hover:bg-zinc-900/20 transition">                              <td className="py-3.5 px-4 font-mono font-bold text-zinc-650 dark:text-zinc-500 dark:text-zinc-400">
                                 <button
@@ -3336,11 +3390,11 @@ export default function DesktopPOS() {
                 <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('priceListLabel') || 'Lista de Precios'}</label>
                 <select
                   value={editClientPriceListId || ''}
-                  onChange={(e) => setEditClientPriceListId(e.target.value || undefined)}
+                  onChange={(e) => setEditClientPriceListId(e.target.value || null)}
                   className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
                 >
                   <option value="">{t('defaultPriceListOption') || 'Precio General'}</option>
-                  {priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || pl.is_active === '1' || pl.is_active === undefined).map(pl => (
+                  {priceLists.filter(isActivePriceList).map(pl => (
                     <option key={pl.id} value={pl.id}>
                       {pl.name}
                     </option>
