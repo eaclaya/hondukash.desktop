@@ -39,6 +39,14 @@ import { buildReceiptText, type ReceiptLabels } from '../../lib/receipt';
 const documentStatus = (doc: { sync_status?: string; is_synced?: number }): string =>
   doc.sync_status || (doc.is_synced ? 'synced' : 'pending');
 
+/** One line of the sale being rung, before it becomes a document. */
+interface CartItem {
+  product: LocalProduct;
+  quantity: number;
+  discountValue?: number;
+  priceListId?: string | null;
+}
+
 const isActivePriceList = (pl: LocalPriceList): boolean =>
   pl.is_active === undefined || Boolean(Number(pl.is_active));
 
@@ -150,6 +158,7 @@ export default function DesktopPOS() {
 
   // Route protection & auth load
   const [currentUser, setCurrentUser] = useState<any>(null);
+  const [assignedStores, setAssignedStores] = useState<any[]>([]);
   const [activeStore, setActiveStore] = useState<any>(null);
   const [apiUrl, setApiUrl] = useState('http://localhost:8000');
   const [printerPort, setPrinterPort] = useState('');
@@ -168,11 +177,13 @@ export default function DesktopPOS() {
 
   // Checkout View States
   const [checkoutSearchInput, setCheckoutSearchInput] = useState('');
+  const checkoutSearchRef = useRef<HTMLInputElement>(null);
+  const [lastRemovedLine, setLastRemovedLine] = useState<CartItem | null>(null);
   const [checkoutSearch, setCheckoutSearch] = useState('');
   // discountValue's unit (percentage vs fixed amount) is a tenant-wide
   // setting (invoicesSettings.discount_type below), matching the web app —
   // the user picks the value, not the unit, per line.
-  const [cart, setCart] = useState<Array<{ product: LocalProduct, quantity: number, discountValue?: number, priceListId?: string | null }>>([]);
+  const [cart, setCart] = useState<CartItem[]>([]);
   const [selectedClientId, setSelectedClientId] = useState('c-1');
   const [billingSearchQuery, setBillingSearchQuery] = useState('');
   const [isBillingDropdownOpen, setIsBillingDropdownOpen] = useState(false);
@@ -274,6 +285,11 @@ export default function DesktopPOS() {
   // Modals & Panels
   const [showNewClientModal, setShowNewClientModal] = useState(false);
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
+  const [showRebindPanel, setShowRebindPanel] = useState(false);
+  const [rebindStoreId, setRebindStoreId] = useState('');
+  const [rebindCash, setRebindCash] = useState('');
+  const [rebindCard, setRebindCard] = useState('');
+  const [rebindTransfer, setRebindTransfer] = useState('');
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [lastPrintedReceipt, setLastPrintedReceipt] = useState('');
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
@@ -318,6 +334,7 @@ export default function DesktopPOS() {
   const taxRates = useLiveQuery(() => db['tax-rates'].toArray()) || [];
   const clients = useLiveQuery(() => db.clients.toArray()) || [];
   const clientsById = useMemo(() => new Map(clients.map(c => [c.id, c])), [clients]);
+  const heldCarts = useLiveQuery(async () => (await db.syncState.get('heldCarts'))?.value ?? [], [], []) as any[];
   const filteredBillingClients = useLiveQuery(async () => {
     const list = await searchClients(billingSearchQuery, 50);
     const selectedClient = selectedClientId ? await db.clients.get(selectedClientId) : null;
@@ -481,6 +498,7 @@ export default function DesktopPOS() {
         return;
       }
 
+      const storesRecord = await db.syncState.get('stores');
       const userRecord = await db.syncState.get('user');
       const storeRecord = await db.syncState.get('store');
       const apiUrlRecord = await db.syncState.get('apiUrl');
@@ -496,6 +514,7 @@ export default function DesktopPOS() {
       }
       setPaymentAccounts(accountsRecord.value);
 
+      if (storesRecord?.value) setAssignedStores(storesRecord.value);
       if (userRecord?.value) setCurrentUser(userRecord.value);
       if (storeRecord?.value) setActiveStore(storeRecord.value);
       if (apiUrlRecord?.value) setApiUrl(apiUrlRecord.value);
@@ -796,6 +815,10 @@ export default function DesktopPOS() {
 
   const activePriceLists = useMemo(() => priceLists.filter(isActivePriceList), [priceLists]);
 
+  const paymentAccountOptions = appConfig?.payments?.accounts ?? [];
+  const cashAccountOptions = paymentAccountOptions.filter((a: any) => a.is_cash_account);
+  const bankAccountOptions = paymentAccountOptions.filter((a: any) => a.is_bank_account);
+
   const showLinePriceList = linePriceListLayerEnabled && activePriceLists.length > 0;
 
   const calculateTotals = () => {
@@ -891,7 +914,19 @@ export default function DesktopPOS() {
   };
 
   const removeFromCart = (productId: string) => {
-    setCart(prev => prev.filter(item => item.product.id !== productId));
+    setCart(prev => {
+      const removed = prev.find(item => item.product.id === productId);
+      if (removed) setLastRemovedLine(removed);
+      return prev.filter(item => item.product.id !== productId);
+    });
+  };
+
+  const undoRemoveLine = () => {
+    if (!lastRemovedLine) return;
+    setCart(prev => prev.some(item => item.product.id === lastRemovedLine.product.id)
+      ? prev
+      : [...prev, lastRemovedLine]);
+    setLastRemovedLine(null);
   };
 
   const setLineDiscount = (productId: string, value: number) => {
@@ -1081,6 +1116,151 @@ export default function DesktopPOS() {
         : t('quoteConverted'),
       type: dropped > 0 ? 'error' : 'success',
     });
+  };
+
+  /**
+   * Take what was typed or scanned into the search box and act on it.
+   *
+   * A barcode scanner types the code and presses Enter, and nothing was
+   * listening — so scanning fell back to reading the grid and clicking the
+   * right card, which is slower than the keyboard it was meant to replace.
+   *
+   * An exact code goes straight into the cart and clears the box, ready for
+   * the next scan. Anything else is left as a search, because guessing at a
+   * partial match would put the wrong product in the cart.
+   */
+  const handleCheckoutSearchEnter = async () => {
+    const term = checkoutSearchInput.trim();
+    if (!term) return;
+
+    const exact = await db.products.where('barcode').equals(term).first()
+      ?? await db.products.where('sku').equalsIgnoreCase(term).first();
+
+    if (!exact) {
+      setCheckoutSearch(term);
+      return;
+    }
+
+    addToCart(exact);
+    setCheckoutSearchInput('');
+    setCheckoutSearch('');
+  };
+
+  /**
+   * Function-key accelerators for the till.
+   *
+   * Everything on the checkout screen was a mouse or touch target, so a busy
+   * counter had no way to work without leaving the keyboard the scanner is
+   * already driving. F2 focuses the search, F4 the client, F12 charges.
+   *
+   * They are deliberately function keys: a cashier scanning barcodes is
+   * typing into a field most of the time, so a letter accelerator would
+   * either need a modifier or would fight the scanner.
+   */
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (activeTab !== 'checkout') return;
+
+      if (event.key === 'F2') {
+        event.preventDefault();
+        checkoutSearchRef.current?.focus();
+        checkoutSearchRef.current?.select();
+      } else if (event.key === 'F4') {
+        event.preventDefault();
+        setIsBillingDropdownOpen(true);
+      } else if (event.key === 'F12') {
+        event.preventDefault();
+        if (cart.length > 0 && !totals.failed) handleCheckoutSubmit();
+      }
+    };
+
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeTab, cart.length, totals.failed]);
+
+  /**
+   * Park the current sale so the till is free for the next customer.
+   *
+   * The customer who has gone back for something else is a routine event at a
+   * counter with a queue, and the only way to serve anyone behind them was to
+   * lose the cart. Held sales live in Dexie rather than in React state, so a
+   * reload, a crash or a shift change does not take them with it.
+   */
+  const holdCurrentCart = async () => {
+    if (cart.length === 0) return;
+    const held = {
+      id: 'held-' + Math.random().toString(36).slice(2, 9),
+      heldAt: new Date().toISOString(),
+      clientId: selectedClientId,
+      clientName: clientsById.get(selectedClientId)?.name ?? null,
+      priceListId: selectedPriceListId,
+      total: totals.total,
+      items: cart.map(item => ({
+        product_id: item.product.id,
+        quantity: item.quantity,
+        priceListId: item.priceListId ?? null,
+        discountValue: item.discountValue ?? null,
+      })),
+    };
+    await db.syncState.put({ key: 'heldCarts', value: [...heldCarts, held] });
+    resetCart();
+    setToast({ message: t('holdCart'), type: 'success' });
+  };
+
+  const resumeHeldCart = async (heldId: string) => {
+    const held = heldCarts.find((h: any) => h.id === heldId);
+    if (!held) return;
+
+    const products = await db.products.bulkGet(held.items.map((i: any) => i.product_id));
+    const lines = held.items
+      .map((item: any, index: number) => ({ item, product: products[index] }))
+      .filter((line: any) => Boolean(line.product));
+
+    setCart(lines.map(({ item, product }: any) => ({
+      product,
+      quantity: item.quantity,
+      priceListId: item.priceListId ?? undefined,
+      discountValue: item.discountValue ?? undefined,
+    })));
+    setSelectedClientId(held.clientId);
+    setSelectedPriceListId(held.priceListId || '');
+    await db.syncState.put({ key: 'heldCarts', value: heldCarts.filter((h: any) => h.id !== heldId) });
+
+    const dropped = held.items.length - lines.length;
+    if (dropped > 0) setToast({ message: t('invoiceEditMissingProducts', { count: dropped }), type: 'error' });
+  };
+
+  const discardHeldCart = async (heldId: string) => {
+    await db.syncState.put({ key: 'heldCarts', value: heldCarts.filter((h: any) => h.id !== heldId) });
+  };
+
+  /**
+   * Repoint this terminal at a different store or set of accounts.
+   *
+   * The binding is fixed for the session so a register cannot repoint its
+   * drawer mid-shift and split one day's takings across accounts. But the only
+   * way to change it was to log out, and logging back in needs the network —
+   * so a cashier who bound the wrong drawer at 08:00 and lost connectivity at
+   * 09:00 was stuck with it, and every sale posted to the wrong account.
+   *
+   * The stores and accounts are already cached locally, so this works offline.
+   * What still must not happen is a rebind under a cart that was priced
+   * against the old store, which is why it refuses while one is open.
+   */
+  const handleRebindTerminal = async (storeId: string, accounts: { cash: string; credit_card: string; bank_transfer: string | null }) => {
+    const store = assignedStores.find((s: any) => s.id === storeId);
+    if (!store || !accounts.cash || !accounts.credit_card) return;
+    if (cart.length > 0) {
+      setToast({ message: t('rebindBlockedByCart'), type: 'error' });
+      return;
+    }
+    if (!window.confirm(t('rebindConfirm'))) return;
+
+    await db.syncState.put({ key: 'store', value: store });
+    await db.syncState.put({ key: 'paymentAccounts', value: accounts });
+    setActiveStore(store);
+    setPaymentAccounts(accounts);
+    setToast({ message: t('rebindDone'), type: 'success' });
   };
 
   const handleDeleteInvoice = async () => {
@@ -1658,7 +1838,7 @@ export default function DesktopPOS() {
                   ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
                   : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
               }`}
-              title={t('posRegister')}
+              aria-label={t('posRegister')} title={t('posRegister')}
             >
               <ShoppingBag className="w-5.5 h-5.5" />
               <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
@@ -1674,7 +1854,7 @@ export default function DesktopPOS() {
                   ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
                   : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
               }`}
-              title={t('productsCatalog')}
+              aria-label={t('productsCatalog')} title={t('productsCatalog')}
             >
               <Package className="w-5.5 h-5.5" />
               <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
@@ -1690,7 +1870,7 @@ export default function DesktopPOS() {
                   ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
                   : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
               }`}
-              title={t('clientsDirectory')}
+              aria-label={t('clientsDirectory')} title={t('clientsDirectory')}
             >
               <Users className="w-5.5 h-5.5" />
               <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
@@ -1706,7 +1886,7 @@ export default function DesktopPOS() {
                   ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
                   : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
               }`}
-              title={t('completedInvoices')}
+              aria-label={t('completedInvoices')} title={t('completedInvoices')}
             >
               <Receipt className="w-5.5 h-5.5" />
               <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
@@ -1722,7 +1902,7 @@ export default function DesktopPOS() {
                   ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
                   : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
               }`}
-              title={t('quotesCache')}
+              aria-label={t('quotesCache')} title={t('quotesCache')}
             >
               <FileText className="w-5.5 h-5.5" />
               <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
@@ -1738,7 +1918,7 @@ export default function DesktopPOS() {
                   ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
                   : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
               }`}
-              title={t('syncDocumentsTitle')}
+              aria-label={t('syncDocumentsTitle')} title={t('syncDocumentsTitle')}
             >
               <CloudCog className="w-5.5 h-5.5" />
               {queueSummary.unsent > 0 && (
@@ -1781,6 +1961,14 @@ export default function DesktopPOS() {
                       type="text"
                       value={checkoutSearchInput}
                       onChange={(e) => setCheckoutSearchInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleCheckoutSearchEnter();
+                        }
+                      }}
+                      ref={checkoutSearchRef}
+                      aria-label={t('scanBarcodePlaceholder')}
                       className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl text-zinc-800 dark:text-zinc-200 text-sm placeholder-zinc-400 dark:placeholder-zinc-500 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
                       placeholder={t('scanBarcodePlaceholder')}
                     />
@@ -1921,6 +2109,73 @@ export default function DesktopPOS() {
                             <FileText className="w-3.5 h-3.5 shrink-0" />
                             {t('saveQuoteButton')}
                           </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={cart.length === 0}
+                            onClick={() => { setCartMenuOpen(false); holdCurrentCart(); }}
+                            className="w-full px-3 py-2.5 flex items-center gap-2 text-xs font-bold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer text-left"
+                          >
+                            <Clock3 className="w-3.5 h-3.5 shrink-0" />
+                            {t('holdCart')}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={!lastRemovedLine}
+                            onClick={() => { setCartMenuOpen(false); undoRemoveLine(); }}
+                            className="w-full px-3 py-2.5 flex items-center gap-2 text-xs font-bold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer text-left"
+                          >
+                            <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                            {t('undoRemoveLine')}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={cart.length === 0}
+                            onClick={() => {
+                              setCartMenuOpen(false);
+                              if (window.confirm(t('clearCartConfirm'))) clearCart();
+                            }}
+                            className="w-full px-3 py-2.5 flex items-center gap-2 text-xs font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer text-left border-t border-zinc-200 dark:border-zinc-800"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            {t('emptyCartAction')}
+                          </button>
+
+                          {heldCarts.length > 0 && (
+                            <div className="border-t border-zinc-200 dark:border-zinc-800">
+                              <p className="px-3 pt-2 pb-1 text-[9px] uppercase tracking-wider font-bold text-zinc-500 dark:text-zinc-400">
+                                {t('heldCarts')}
+                              </p>
+                              {heldCarts.map((held: any) => (
+                                <div key={held.id} className="flex items-stretch">
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => { setCartMenuOpen(false); resumeHeldCart(held.id); }}
+                                    className="flex-1 px-3 py-2 flex flex-col gap-0.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-900 transition cursor-pointer"
+                                  >
+                                    <span className="text-[11px] font-bold text-zinc-800 dark:text-zinc-200 truncate">
+                                      {held.clientName || t('receiptWalkInCustomer')}
+                                    </span>
+                                    <span className="text-[9px] font-mono text-zinc-500 dark:text-zinc-400">
+                                      {held.items.length} · {Number(held.total ?? 0).toFixed(2)} · {new Date(held.heldAt).toLocaleTimeString()}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => discardHeldCart(held.id)}
+                                    aria-label={t('discardHeldCart')}
+                                    title={t('discardHeldCart')}
+                                    className="px-2.5 text-zinc-400 hover:text-red-500 transition cursor-pointer"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -2024,7 +2279,7 @@ export default function DesktopPOS() {
                     <button
                       onClick={() => setShowNewClientModal(true)}
                       className="col-start-3 row-start-1 p-2 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-750 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
-                      title={t('registerNewCustomerButton')}
+                      aria-label={t('registerNewCustomerButton')} title={t('registerNewCustomerButton')}
                     >
                       <UserPlus className="w-4 h-4" />
                     </button>
@@ -2089,6 +2344,8 @@ export default function DesktopPOS() {
                           <div className="flex items-center bg-zinc-50 dark:bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg p-1">
                             <button
                               onClick={() => updateQuantity(item.product.id, -1)}
+                              aria-label={t('decreaseQuantity')}
+                              title={t('decreaseQuantity')}
                               className="p-0.5 hover:bg-zinc-205 dark:hover:bg-zinc-900 rounded text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition cursor-pointer"
                             >
                               <Minus className="w-3 h-3" />
@@ -2096,6 +2353,8 @@ export default function DesktopPOS() {
                             <span className="px-2 text-xs font-extrabold font-sans text-zinc-800 dark:text-zinc-200">{item.quantity}</span>
                             <button
                               onClick={() => addToCart(item.product)}
+                              aria-label={t('increaseQuantity')}
+                              title={t('increaseQuantity')}
                               className="p-0.5 hover:bg-zinc-205 dark:hover:bg-zinc-900 rounded text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition cursor-pointer"
                             >
                               <Plus className="w-3 h-3" />
@@ -2110,6 +2369,8 @@ export default function DesktopPOS() {
 
                           <button
                             onClick={() => removeFromCart(item.product.id)}
+                            aria-label={t('removeLine')}
+                            title={t('removeLine')}
                             className="p-1 bg-red-50 dark:bg-red-950/15 border border-red-200 dark:border-red-900/35 text-red-550 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-950/30 rounded transition cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -2756,16 +3017,14 @@ export default function DesktopPOS() {
                               <button
                                 onClick={() => setSelectedInvoiceDetails(inv)}
                                 className="p-1.5 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 hover:text-zinc-850 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
-                                title={t('viewDetailsLabel')}
-                                aria-label={t('viewDetailsLabel')}
+                                aria-label={t('viewDetailsLabel')} title={t('viewDetailsLabel')}
                               >
                                 <Eye className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 onClick={() => reprintInvoice(inv)}
                                 className="p-1.5 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 hover:text-zinc-850 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
-                                title={t('reprintReceipt')}
-                                aria-label={t('reprintReceipt')}
+                                aria-label={t('reprintReceipt')} title={t('reprintReceipt')}
                               >
                                 <Receipt className="w-3.5 h-3.5" />
                               </button>
@@ -2880,15 +3139,15 @@ export default function DesktopPOS() {
                             </td>
                             <td className="py-3 px-4 text-zinc-500 dark:text-zinc-400">{invoice.last_sync_attempt_at ? new Date(invoice.last_sync_attempt_at).toLocaleString() : t('neverLabel')}</td>
                             <td className="py-3 px-4 text-center whitespace-nowrap">
-                              <button onClick={() => setSelectedInvoiceDetails(invoice)} className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800" title={t('viewDetailsTitle')}>
+                              <button onClick={() => setSelectedInvoiceDetails(invoice)} className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800" aria-label={t('viewDetailsTitle')} title={t('viewDetailsTitle')}>
                                 <Eye className="w-3.5 h-3.5" />
                               </button>
                               {canModifyInvoice(invoice) && (
                                 <>
-                                  <button onClick={() => handleEditInvoice(invoice)} className="p-1.5 ml-1 rounded-lg border border-blue-200 dark:border-blue-900 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30" title={t('editInvoiceButton')}>
+                                  <button onClick={() => handleEditInvoice(invoice)} className="p-1.5 ml-1 rounded-lg border border-blue-200 dark:border-blue-900 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30" aria-label={t('editInvoiceButton')} title={t('editInvoiceButton')}>
                                     <Edit className="w-3.5 h-3.5" />
                                   </button>
-                                  <button onClick={() => setInvoicePendingDelete(invoice)} className="p-1.5 ml-1 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30" title={t('deleteInvoiceButton')}>
+                                  <button onClick={() => setInvoicePendingDelete(invoice)} className="p-1.5 ml-1 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30" aria-label={t('deleteInvoiceButton')} title={t('deleteInvoiceButton')}>
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
                                 </>
@@ -3157,15 +3416,79 @@ export default function DesktopPOS() {
                 {/* Active Store */}
                 <div className="flex flex-col gap-1.5">
                   <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('activeStoreLabel')}</label>
-                  {/* Read-only: the store is fixed for the session. Switching it
-                      here used to re-point stock and pricing under a cart that
-                      had already been priced against the old one. */}
                   <div className="w-full bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold">
                     {activeStore ? `${activeStore.name} (${activeStore.code})` : '—'}
                   </div>
                   <p className="text-[10px] text-zinc-500 dark:text-zinc-400 leading-normal">
                     {t('storeLockedHint')}
                   </p>
+
+                  {!showRebindPanel ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRebindStoreId(activeStore?.id || '');
+                        setRebindCash(paymentAccounts?.cash || '');
+                        setRebindCard(paymentAccounts?.credit_card || '');
+                        setRebindTransfer(paymentAccounts?.bank_transfer || '');
+                        setShowRebindPanel(true);
+                      }}
+                      className="self-start mt-1 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      {t('rebindTerminal')}
+                    </button>
+                  ) : (
+                    <div className="mt-2 flex flex-col gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 bg-zinc-50/60 dark:bg-zinc-900/40">
+                      {([
+                        [t('activeStoreLabel'), rebindStoreId, setRebindStoreId, assignedStores.map((st: any) => ({ id: st.id, name: `${st.name} (${st.code})` })), false],
+                        [t('cashAccountLabel'), rebindCash, setRebindCash, cashAccountOptions, false],
+                        [t('cardAccountLabel'), rebindCard, setRebindCard, bankAccountOptions, false],
+                        [t('transferAccountLabel'), rebindTransfer, setRebindTransfer, bankAccountOptions, true],
+                      ] as const).map(([label, value, setValue, options, optional]) => (
+                        <div key={label} className="flex flex-col gap-1">
+                          <label className="text-[9px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{label}</label>
+                          <select
+                            value={value}
+                            onChange={(e) => setValue(e.target.value)}
+                            aria-label={label}
+                            className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg py-2 px-2 text-xs text-zinc-800 dark:text-zinc-200 outline-none focus:border-zinc-950 dark:focus:border-zinc-100"
+                          >
+                            <option value="">{optional ? '—' : t('selectPlaceholder')}</option>
+                            {options.map((opt: any) => (
+                              <option key={opt.id} value={opt.id}>{opt.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                      <div className="flex gap-2 mt-1">
+                        <button
+                          type="button"
+                          disabled={!rebindStoreId || !rebindCash || !rebindCard || cart.length > 0}
+                          onClick={async () => {
+                            await handleRebindTerminal(rebindStoreId, {
+                              cash: rebindCash,
+                              credit_card: rebindCard,
+                              bank_transfer: rebindTransfer || null,
+                            });
+                            setShowRebindPanel(false);
+                          }}
+                          className="flex-1 bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 disabled:opacity-40 font-bold py-2 rounded-lg text-[11px] transition cursor-pointer"
+                        >
+                          {t('saveButton')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowRebindPanel(false)}
+                          className="px-3 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 font-bold py-2 rounded-lg text-[11px] transition cursor-pointer"
+                        >
+                          {t('cancelButton')}
+                        </button>
+                      </div>
+                      {cart.length > 0 && (
+                        <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400">{t('rebindBlockedByCart')}</p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* API URL Config */}
