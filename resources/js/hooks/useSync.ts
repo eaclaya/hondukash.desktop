@@ -26,6 +26,35 @@ let pushInFlight: Promise<any> | null = null;
 let quotePushInFlight = false;
 
 
+/**
+ * Fold a line the server sent into the lines a document already holds.
+ *
+ * A document rung at the till stores its lines with no id — the server has not
+ * seen them yet — so matching only on id never matched, and the first pull
+ * after a sale appended the server's copy of every line alongside the local
+ * one. A five-product sale came back holding ten lines, and a reprint of it
+ * printed every product twice.
+ *
+ * The server is authoritative for money and identity. It does not send the
+ * snapshots the receipt needs — the product name as it was sold, the list
+ * price before the discount, which price list applied, what the cashier typed
+ * — so those are kept from the local line rather than replaced with nothing.
+ */
+export function mergeSyncedItem<T extends { id?: string; product_id: string }>(
+  existing: T[],
+  incoming: T,
+): T[] {
+  const items = [...existing];
+
+  let at = items.findIndex(item => item.id && item.id === incoming.id);
+  if (at < 0) at = items.findIndex(item => !item.id && item.product_id === incoming.product_id);
+
+  if (at < 0) return [...items, incoming];
+
+  items[at] = { ...items[at], ...incoming };
+  return items;
+}
+
 function formatInvoiceSyncError(rawError: any): string {
   const itemErrors = rawError?.errors?.item_errors ?? rawError?.item_errors;
   if (itemErrors && typeof itemErrors === 'object') {
@@ -128,6 +157,21 @@ export function useSync() {
     let cursor: string | null = null;
     let latestTimestamp = sinceTimestamp || 0;
 
+    /**
+     * Every product this full pull served, so the ones it did not can be
+     * dropped afterwards.
+     *
+     * An incremental pull only names what changed since the terminal last
+     * asked, so a product deleted before that watermark is never mentioned
+     * again — and bulkPut only ever adds. A till that had already synced past
+     * the deletion therefore keeps selling it forever, and the server refuses
+     * every sale that contains it, after the receipt has printed. A full pull
+     * is the one moment the terminal holds the authoritative set, so it is the
+     * one moment it can tell.
+     */
+    const fullCatalogSync = !sinceTimestamp && (entityName === 'catalog' || entityName === 'products');
+    const servedProductIds = fullCatalogSync ? new Set<string>() : null;
+
     while (hasMore) {
       const params: Record<string, any> = {
         store_id: storeId,
@@ -159,6 +203,11 @@ export function useSync() {
                      entityName === 'quote-items' ? 'quote_items' :
                      entityName;
       const entityChanges = changes[apiKey] || { created: [], updated: [], deleted: [] };
+      if (servedProductIds) {
+        for (const row of [...(entityChanges.created ?? []), ...(entityChanges.updated ?? [])]) {
+          if (row?.id) servedProductIds.add(row.id);
+        }
+      }
       console.log(`[Sync Debug] Pulled entity: ${entityName}. API key: ${apiKey}. Created count: ${entityChanges.created?.length || 0}. Updated: ${entityChanges.updated?.length || 0}`);
 
       // Dexie table reference
@@ -192,10 +241,7 @@ export function useSync() {
               total: Number(quoteItem.total || 0),
               sku: quoteItem.sku || null,
             };
-            const existingIndex = items.findIndex((item: any) => item.id === quoteItem.id);
-            if (existingIndex >= 0) items[existingIndex] = normalizedItem;
-            else items.push(normalizedItem);
-            await db.quotes.update(quote.id, { items });
+            await db.quotes.update(quote.id, { items: mergeSyncedItem(items as any, normalizedItem as any) as any });
           }
           if (entityChanges.deleted.length > 0) {
             const quotes = await db.quotes.toArray();
@@ -221,10 +267,7 @@ export function useSync() {
               total: Number(invoiceItem.total || 0),
               sku: invoiceItem.sku || null,
             };
-            const existingIndex = items.findIndex((item: any) => item.id === invoiceItem.id);
-            if (existingIndex >= 0) items[existingIndex] = normalizedItem;
-            else items.push(normalizedItem);
-            await db.pendingInvoices.update(invoice.id, { items });
+            await db.pendingInvoices.update(invoice.id, { items: mergeSyncedItem(items as any, normalizedItem as any) as any });
           }
 
           if (entityChanges.deleted.length > 0) {
@@ -375,6 +418,20 @@ export function useSync() {
       cursor = pagination?.next_cursor || null;
       if (hasMore) {
         await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    }
+
+    // Only when the pull actually produced a catalogue: an empty or failed
+    // response must never be read as "the shop sells nothing".
+    if (servedProductIds && servedProductIds.size > 0) {
+      const stale: string[] = [];
+      await db.products.each(product => {
+        if (!servedProductIds.has(product.id)) stale.push(product.id);
+      });
+      if (stale.length > 0) {
+        console.log(`[Sync] Withdrawing ${stale.length} product(s) the server no longer serves.`);
+        await db.products.bulkDelete(stale);
+        await db.priceListProducts.where('product_id').anyOf(stale).delete();
       }
     }
 
