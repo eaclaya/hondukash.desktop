@@ -157,6 +157,21 @@ export function useSync() {
     let cursor: string | null = null;
     let latestTimestamp = sinceTimestamp || 0;
 
+    /**
+     * Every product this full pull served, so the ones it did not can be
+     * dropped afterwards.
+     *
+     * An incremental pull only names what changed since the terminal last
+     * asked, so a product deleted before that watermark is never mentioned
+     * again — and bulkPut only ever adds. A till that had already synced past
+     * the deletion therefore keeps selling it forever, and the server refuses
+     * every sale that contains it, after the receipt has printed. A full pull
+     * is the one moment the terminal holds the authoritative set, so it is the
+     * one moment it can tell.
+     */
+    const fullCatalogSync = !sinceTimestamp && (entityName === 'catalog' || entityName === 'products');
+    const servedProductIds = fullCatalogSync ? new Set<string>() : null;
+
     while (hasMore) {
       const params: Record<string, any> = {
         store_id: storeId,
@@ -188,6 +203,11 @@ export function useSync() {
                      entityName === 'quote-items' ? 'quote_items' :
                      entityName;
       const entityChanges = changes[apiKey] || { created: [], updated: [], deleted: [] };
+      if (servedProductIds) {
+        for (const row of [...(entityChanges.created ?? []), ...(entityChanges.updated ?? [])]) {
+          if (row?.id) servedProductIds.add(row.id);
+        }
+      }
       console.log(`[Sync Debug] Pulled entity: ${entityName}. API key: ${apiKey}. Created count: ${entityChanges.created?.length || 0}. Updated: ${entityChanges.updated?.length || 0}`);
 
       // Dexie table reference
@@ -398,6 +418,20 @@ export function useSync() {
       cursor = pagination?.next_cursor || null;
       if (hasMore) {
         await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    }
+
+    // Only when the pull actually produced a catalogue: an empty or failed
+    // response must never be read as "the shop sells nothing".
+    if (servedProductIds && servedProductIds.size > 0) {
+      const stale: string[] = [];
+      await db.products.each(product => {
+        if (!servedProductIds.has(product.id)) stale.push(product.id);
+      });
+      if (stale.length > 0) {
+        console.log(`[Sync] Withdrawing ${stale.length} product(s) the server no longer serves.`);
+        await db.products.bulkDelete(stale);
+        await db.priceListProducts.where('product_id').anyOf(stale).delete();
       }
     }
 
