@@ -511,6 +511,42 @@ class HondukashLocalDB extends Dexie {
         if (!product.search_tokens?.length) product.search_tokens = searchTokens(product);
       });
     });
+    /**
+     * Collapses lines that the item feed duplicated.
+     *
+     * Until the merge was fixed, the pull that followed a sale appended the
+     * server's copy of every line next to the local one, because a line rung
+     * at the till has no id to match on. Documents already synced still hold
+     * both copies, so a reprint of them prints every product twice.
+     *
+     * A document holds at most one line per product — the till merges a repeat
+     * scan into the existing line — so an id-less line whose product already
+     * appears with an id is that same line, and its snapshots are folded into
+     * the one that stays.
+     */
+    this.version(8).stores({}).upgrade(async transaction => {
+      const dedupe = (items: any[]): any[] | null => {
+        if (!Array.isArray(items) || items.length === 0) return null;
+        const kept: any[] = [];
+        let changed = false;
+        for (const item of items) {
+          const twin = item.id
+            ? kept.findIndex(k => !k.id && k.product_id === item.product_id)
+            : kept.findIndex(k => k.id && k.product_id === item.product_id);
+          if (twin < 0) { kept.push(item); continue; }
+          kept[twin] = item.id ? { ...kept[twin], ...item } : { ...item, ...kept[twin] };
+          changed = true;
+        }
+        return changed ? kept : null;
+      };
+
+      for (const name of ['pendingInvoices', 'quotes']) {
+        await transaction.table(name).toCollection().modify(doc => {
+          const deduped = dedupe(doc.items);
+          if (deduped) doc.items = deduped;
+        });
+      }
+    });
   }
 }
 

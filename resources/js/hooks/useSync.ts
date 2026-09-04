@@ -26,6 +26,35 @@ let pushInFlight: Promise<any> | null = null;
 let quotePushInFlight = false;
 
 
+/**
+ * Fold a line the server sent into the lines a document already holds.
+ *
+ * A document rung at the till stores its lines with no id — the server has not
+ * seen them yet — so matching only on id never matched, and the first pull
+ * after a sale appended the server's copy of every line alongside the local
+ * one. A five-product sale came back holding ten lines, and a reprint of it
+ * printed every product twice.
+ *
+ * The server is authoritative for money and identity. It does not send the
+ * snapshots the receipt needs — the product name as it was sold, the list
+ * price before the discount, which price list applied, what the cashier typed
+ * — so those are kept from the local line rather than replaced with nothing.
+ */
+export function mergeSyncedItem<T extends { id?: string; product_id: string }>(
+  existing: T[],
+  incoming: T,
+): T[] {
+  const items = [...existing];
+
+  let at = items.findIndex(item => item.id && item.id === incoming.id);
+  if (at < 0) at = items.findIndex(item => !item.id && item.product_id === incoming.product_id);
+
+  if (at < 0) return [...items, incoming];
+
+  items[at] = { ...items[at], ...incoming };
+  return items;
+}
+
 function formatInvoiceSyncError(rawError: any): string {
   const itemErrors = rawError?.errors?.item_errors ?? rawError?.item_errors;
   if (itemErrors && typeof itemErrors === 'object') {
@@ -192,10 +221,7 @@ export function useSync() {
               total: Number(quoteItem.total || 0),
               sku: quoteItem.sku || null,
             };
-            const existingIndex = items.findIndex((item: any) => item.id === quoteItem.id);
-            if (existingIndex >= 0) items[existingIndex] = normalizedItem;
-            else items.push(normalizedItem);
-            await db.quotes.update(quote.id, { items });
+            await db.quotes.update(quote.id, { items: mergeSyncedItem(items as any, normalizedItem as any) as any });
           }
           if (entityChanges.deleted.length > 0) {
             const quotes = await db.quotes.toArray();
@@ -221,10 +247,7 @@ export function useSync() {
               total: Number(invoiceItem.total || 0),
               sku: invoiceItem.sku || null,
             };
-            const existingIndex = items.findIndex((item: any) => item.id === invoiceItem.id);
-            if (existingIndex >= 0) items[existingIndex] = normalizedItem;
-            else items.push(normalizedItem);
-            await db.pendingInvoices.update(invoice.id, { items });
+            await db.pendingInvoices.update(invoice.id, { items: mergeSyncedItem(items as any, normalizedItem as any) as any });
           }
 
           if (entityChanges.deleted.length > 0) {
