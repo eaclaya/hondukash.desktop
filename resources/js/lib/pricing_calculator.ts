@@ -117,14 +117,28 @@ export const ITEM_PRICE_LIST_NONE = '__none__';
 export class OfflinePricingCalculator {
   private static overrideIndex = new WeakMap<CachedPriceList, Map<string, PriceListOverride[]>>();
 
+  private products: Map<string, CachedProduct>;
+  private clients: Map<string, CachedClient>;
+  private priceLists: Map<string, CachedPriceList>;
+  private pricingRules: CachedPricingRule[];
+  private taxRates: Map<string, CachedTaxRate>;
+  private settings: LocalAccountingSettings;
+
   constructor(
-    private products: Map<string, CachedProduct>,
-    private clients: Map<string, CachedClient>,
-    private priceLists: Map<string, CachedPriceList>,
-    private pricingRules: CachedPricingRule[],
-    private taxRates: Map<string, CachedTaxRate>,
-    private settings: LocalAccountingSettings
-  ) {}
+    products: Map<string, CachedProduct>,
+    clients: Map<string, CachedClient>,
+    priceLists: Map<string, CachedPriceList>,
+    pricingRules: CachedPricingRule[],
+    taxRates: Map<string, CachedTaxRate>,
+    settings: LocalAccountingSettings
+  ) {
+    this.products = products;
+    this.clients = clients;
+    this.priceLists = priceLists;
+    this.pricingRules = pricingRules;
+    this.taxRates = taxRates;
+    this.settings = settings;
+  }
 
   public preview(payload: any): any {
     const rawItems = Array.isArray(payload.items) ? payload.items : [];
@@ -199,7 +213,6 @@ export class OfflinePricingCalculator {
 
       const lineResult = this.applyPricingRulesToItem(
         item,
-        client,
         product,
         activeRules,
         invoiceContext,
@@ -376,7 +389,6 @@ export class OfflinePricingCalculator {
 
   private applyPricingRulesToItem(
     item: any,
-    client: CachedClient | null,
     product: CachedProduct | null,
     rules: CachedPricingRule[],
     invoiceContext: any,

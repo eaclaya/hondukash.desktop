@@ -4,36 +4,118 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { 
   Search, Plus, Minus, Trash2, Settings, RefreshCw, UserPlus, 
   Receipt, CreditCard, DollarSign, Check, X, Landmark,
-  Store, BookOpen, Database, LogOut, Wifi, WifiOff, Sparkles, CheckCircle2, Globe,
-  ShoppingBag, Package, Users, History, FileText, ArrowRight, Eye, ShieldCheck, Percent,
+  Store, BookOpen, Database, LogOut, Wifi, WifiOff, CheckCircle2, Globe,
+  ShoppingBag, Package, Users, FileText, Eye, ShieldCheck,
   User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft, MoreVertical
 } from 'lucide-react';
-import { db, type LocalProduct, type LocalClient, type PendingInvoice, type LocalQuote } from '../../lib/db';
+import { db, overridesForStore, recentInvoices, recentQuotes, searchClients, searchProducts, type LocalProduct, type LocalClient, type LocalPriceList, type PendingInvoice, type LocalQuote } from '../../lib/db';
 import { useSync } from '../../hooks/useSync';
 import { t, getLanguage, setLanguage } from '../../lib/i18n';
 import { getTheme, setTheme, type Theme } from '../../lib/theme';
 import { ITEM_PRICE_LIST_NONE, OfflinePricingCalculator } from '../../lib/pricing_calculator';
 import { buildReceiptText, type ReceiptLabels } from '../../lib/receipt';
 
+/**
+ * One line of a stored document, showing what was actually charged for it.
+ *
+ * Reads the line's own snapshots first and the catalogue only as a fallback:
+ * a document opened months after the sale should show the price, tax and
+ * discount that applied then, not whatever the product carries now.
+ */
+/**
+ * Whether a price list should be offered at the till.
+ *
+ * The flag arrives from sync as the server serialised it, so it may be a
+ * boolean, a 0/1 integer, or absent on rows written before the column existed.
+ * Absent counts as active: withholding a price list the shop configured is the
+ * worse failure of the two.
+ */
+/**
+ * The state a queued document is in, for display.
+ *
+ * Older rows predate sync_status and only carry is_synced, so both have to be
+ * consulted. Seven call sites were each spelling this out.
+ */
+const documentStatus = (doc: { sync_status?: string; is_synced?: number }): string =>
+  doc.sync_status || (doc.is_synced ? 'synced' : 'pending');
+
+/** One line of the sale being rung, before it becomes a document. */
+interface CartItem {
+  product: LocalProduct;
+  quantity: number;
+  discountValue?: number;
+  priceListId?: string | null;
+}
+
+const isActivePriceList = (pl: LocalPriceList): boolean =>
+  pl.is_active === undefined || Boolean(Number(pl.is_active));
+
 const InvoiceItemRow = ({ item, t }: { item: any, t: any }) => {
-  const [name, setName] = useState(item.product_id);
+  const [name, setName] = useState<string>(item.name || item.sku || item.product_id);
+  const [sku, setSku] = useState<string | null>(item.sku ?? null);
+  const [priceListName, setPriceListName] = useState<string | null>(null);
+
   useEffect(() => {
+    if (item.name && item.sku) return;
     db.products.get(item.product_id).then(p => {
-      if (p) setName(p.name);
+      if (!p) return;
+      if (!item.name) setName(p.name);
+      if (!item.sku) setSku(p.sku);
     });
-  }, [item.product_id]);
+  }, [item.product_id, item.name, item.sku]);
+
+  useEffect(() => {
+    const id = item.price_list_id;
+    if (!id) return setPriceListName(null);
+    if (id === ITEM_PRICE_LIST_NONE) return setPriceListName(t('linePriceListDetail'));
+    db.priceLists.get(id).then(pl => setPriceListName(pl?.name ?? null));
+  }, [item.price_list_id, t]);
+
+  const quantity = Number(item.quantity) || 0;
+  const unitPrice = Number(item.price) || 0;
+  const discount = Number(item.discount_amount) || 0;
+  const tax = Number(item.tax_amount) || 0;
+  const gross = quantity * unitPrice;
+  const lineTotal = Number.isFinite(item.total) ? Number(item.total) : gross - discount + tax;
+
+  const listPrice = [item.list_price, item.base_price]
+    .map(v => (v === null || v === undefined ? null : Number(v)))
+    .find(v => v !== null && Number.isFinite(v) && Math.abs(v - unitPrice) > 0.0001) ?? null;
+
+  const detail = (label: string, value: string, tone = 'text-zinc-500 dark:text-zinc-400') => (
+    <span className={`text-[10px] font-sans ${tone}`}>{label}: {value}</span>
+  );
 
   return (
-    <div className="p-3.5 flex justify-between items-center text-xs">
-      <div className="flex flex-col gap-0.5 text-left">
+    <div className="p-3.5 flex justify-between items-start gap-3 text-xs">
+      <div className="flex flex-col gap-1 text-left min-w-0">
         <span className="font-bold text-zinc-800 dark:text-zinc-200">{name}</span>
+        {sku && (
+          <span className="text-[10px] font-mono text-zinc-500 dark:text-zinc-400">{sku}</span>
+        )}
         <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-sans">
-          {item.quantity} x {item.price.toFixed(2)}
+          {quantity} x {unitPrice.toFixed(2)}
         </span>
+        <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+          {listPrice !== null && detail(t('listPriceLabel'), listPrice.toFixed(2))}
+          {priceListName && detail(t('priceListLabel'), priceListName)}
+          {discount > 0 && detail(t('discountLabel'), `-${discount.toFixed(2)}`, 'text-red-500 dark:text-red-400')}
+          {tax > 0 && detail(
+            item.tax_rate ? `ISV ${Number(item.tax_rate)}%` : t('taxLabel'),
+            tax.toFixed(2),
+          )}
+        </div>
       </div>
-      <span className="font-mono font-bold text-zinc-700 dark:text-zinc-300">
-        {(item.price * item.quantity).toFixed(2)}
-      </span>
+      <div className="flex flex-col items-end gap-0.5 shrink-0">
+        <span className="font-mono font-bold text-zinc-700 dark:text-zinc-300">
+          {lineTotal.toFixed(2)}
+        </span>
+        {(discount > 0 || tax > 0) && (
+          <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">
+            {gross.toFixed(2)}
+          </span>
+        )}
+      </div>
     </div>
   );
 };
@@ -76,8 +158,8 @@ export default function DesktopPOS() {
 
   // Route protection & auth load
   const [currentUser, setCurrentUser] = useState<any>(null);
-  const [activeStore, setActiveStore] = useState<any>(null);
   const [assignedStores, setAssignedStores] = useState<any[]>([]);
+  const [activeStore, setActiveStore] = useState<any>(null);
   const [apiUrl, setApiUrl] = useState('http://localhost:8000');
   const [printerPort, setPrinterPort] = useState('');
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -95,12 +177,13 @@ export default function DesktopPOS() {
 
   // Checkout View States
   const [checkoutSearchInput, setCheckoutSearchInput] = useState('');
+  const checkoutSearchRef = useRef<HTMLInputElement>(null);
+  const [lastRemovedLine, setLastRemovedLine] = useState<CartItem | null>(null);
   const [checkoutSearch, setCheckoutSearch] = useState('');
-  const [checkoutCategory, setCheckoutCategory] = useState('');
   // discountValue's unit (percentage vs fixed amount) is a tenant-wide
   // setting (invoicesSettings.discount_type below), matching the web app —
   // the user picks the value, not the unit, per line.
-  const [cart, setCart] = useState<Array<{ product: LocalProduct, quantity: number, discountValue?: number, priceListId?: string | null }>>([]);
+  const [cart, setCart] = useState<CartItem[]>([]);
   const [selectedClientId, setSelectedClientId] = useState('c-1');
   const [billingSearchQuery, setBillingSearchQuery] = useState('');
   const [isBillingDropdownOpen, setIsBillingDropdownOpen] = useState(false);
@@ -120,7 +203,10 @@ export default function DesktopPOS() {
   const [appConfig, setAppConfig] = useState<any>(null);
   const [selectedPriceListId, setSelectedPriceListId] = useState<string>('');
   const priceLists = useLiveQuery(() => db.priceLists.toArray()) || [];
-  const priceListProducts = useLiveQuery(() => db.priceListProducts.toArray()) || [];
+  const priceListProducts = useLiveQuery(
+    () => overridesForStore(activeStore?.id ?? null),
+    [activeStore?.id],
+  ) || [];
   const pricingRules = useLiveQuery(() => db.pricingRules.toArray()) || [];
 
   // Products View States
@@ -199,7 +285,11 @@ export default function DesktopPOS() {
   // Modals & Panels
   const [showNewClientModal, setShowNewClientModal] = useState(false);
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
-  const [showReceiptModal, setShowReceiptModal] = useState(false);
+  const [showRebindPanel, setShowRebindPanel] = useState(false);
+  const [rebindStoreId, setRebindStoreId] = useState('');
+  const [rebindCash, setRebindCash] = useState('');
+  const [rebindCard, setRebindCard] = useState('');
+  const [rebindTransfer, setRebindTransfer] = useState('');
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [lastPrintedReceipt, setLastPrintedReceipt] = useState('');
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
@@ -219,6 +309,8 @@ export default function DesktopPOS() {
   const [editingClient, setEditingClient] = useState<LocalClient | null>(null);
   const [selectedInvoiceDetails, setSelectedInvoiceDetails] = useState<PendingInvoice | null>(null);
   const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
+  const [retryingInvoiceId, setRetryingInvoiceId] = useState<string | null>(null);
+  const [invoiceSearchQuery, setInvoiceSearchQuery] = useState('');
   const [invoicePendingDelete, setInvoicePendingDelete] = useState<PendingInvoice | null>(null);
   const [selectedQuoteDetails, setSelectedQuoteDetails] = useState<LocalQuote | null>(null);
   const [editingQuote, setEditingQuote] = useState<LocalQuote | null>(null);
@@ -231,7 +323,7 @@ export default function DesktopPOS() {
   const [editClientPhone, setEditClientPhone] = useState('');
   const [editClientEmail, setEditClientEmail] = useState('');
   const [editClientIdent, setEditClientIdent] = useState('');
-  const [editClientPriceListId, setEditClientPriceListId] = useState<string | undefined>(undefined);
+  const [editClientPriceListId, setEditClientPriceListId] = useState<string | null>(null);
 
   // Edit Quote States
   const [editQuoteNotes, setEditQuoteNotes] = useState('');
@@ -241,36 +333,17 @@ export default function DesktopPOS() {
   const categories = useLiveQuery(() => db.categories.toArray()) || [];
   const taxRates = useLiveQuery(() => db['tax-rates'].toArray()) || [];
   const clients = useLiveQuery(() => db.clients.toArray()) || [];
+  const clientsById = useMemo(() => new Map(clients.map(c => [c.id, c])), [clients]);
+  const heldCarts = useLiveQuery(async () => (await db.syncState.get('heldCarts'))?.value ?? [], [], []) as any[];
   const filteredBillingClients = useLiveQuery(async () => {
+    const list = await searchClients(billingSearchQuery, 50);
     const selectedClient = selectedClientId ? await db.clients.get(selectedClientId) : null;
-    let list: LocalClient[] = [];
-    if (!billingSearchQuery) {
-      list = await db.clients.limit(50).toArray();
-    } else {
-      const searchLower = billingSearchQuery.toLowerCase();
-      const allClients = await db.clients.toArray();
-      const filtered: LocalClient[] = [];
-      for (const c of allClients) {
-        const match = c.name.toLowerCase().includes(searchLower) ||
-          (c.email && c.email.toLowerCase().includes(searchLower)) ||
-          (c.phone && c.phone.includes(billingSearchQuery)) ||
-          (c.identification_number && c.identification_number.includes(billingSearchQuery));
-        if (match) {
-          filtered.push(c);
-          if (filtered.length >= 50) break;
-        }
-      }
-      list = filtered;
-    }
     if (selectedClient && !list.some(c => c.id === selectedClient.id)) {
       list.unshift(selectedClient);
     }
     return list;
   }, [billingSearchQuery, selectedClientId]) || [];
-  const quotesList = useLiveQuery(async () => {
-    const qs = await db.quotes.toArray();
-    return qs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  }) || [];
+  const quotesList = useLiveQuery(() => recentQuotes(100)) || [];
 
   useEffect(() => {
     if (clients.length > 0) {
@@ -312,101 +385,55 @@ export default function DesktopPOS() {
     };
   }, [isOnline, activeStore?.id]);
 
-  // Live Query for Completed Invoices (Optimized to return top 100 recent invoices)
   const completedInvoices = useLiveQuery(async () => {
-    const invs = await db.pendingInvoices.toArray();
-    const sorted = invs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-    return sorted.slice(0, 100);
-  }) || [];
+    const term = invoiceSearchQuery.trim().toLowerCase();
+    if (!term) return recentInvoices(100);
 
-  const syncDocuments = useLiveQuery(async () => {
-    const invoices = await db.pendingInvoices.toArray();
-    return invoices
-      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-      .slice(0, 200);
-  }) || [];
-  const syncQuotes = useLiveQuery(async () => {
-    const quotes = await db.quotes.toArray();
-    return quotes.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()).slice(0, 200);
-  }) || [];
+    const matches: PendingInvoice[] = [];
+    await db.pendingInvoices.orderBy('created_at').reverse()
+      .until(() => matches.length >= 100)
+      .each(invoice => {
+        const reference = (invoice.invoice_number || invoice.id).toLowerCase();
+        const client = clientsById.get(invoice.client_id)?.name?.toLowerCase() ?? '';
+        if (reference.includes(term) || client.includes(term) || invoice.total.toFixed(2).includes(term)) {
+          matches.push(invoice);
+        }
+      });
+    return matches;
+  }, [invoiceSearchQuery, clientsById]) || [];
+
+  const syncDocuments = useLiveQuery(() => recentInvoices(200)) || [];
+  const syncQuotes = useLiveQuery(() => recentQuotes(200)) || [];
+
+  const queueSummary = useMemo(() => {
+    const all = [...syncDocuments, ...syncQuotes];
+    const unsent = all.filter(d => documentStatus(d) !== 'synced').length;
+    const blocked = all.filter(d => documentStatus(d) === 'blocked').length;
+    return { unsent, blocked };
+  }, [syncDocuments, syncQuotes]);
 
   // Reactive clients query (Optimized for 10k+ registry cards)
-  const clientsList = useLiveQuery(async () => {
-    if (!clientSearchQuery) {
-      return await db.clients.limit(100).toArray();
-    }
+  const clientsList = useLiveQuery(
+    () => searchClients(clientSearchQuery, 100),
+    [clientSearchQuery],
+  ) || [];
 
-    const allClients = await db.clients.toArray();
-    const filtered: LocalClient[] = [];
-    const searchLower = clientSearchQuery.toLowerCase();
 
-    for (const c of allClients) {
-      const match = c.name.toLowerCase().includes(searchLower) ||
-        (c.phone && c.phone.includes(clientSearchQuery)) ||
-        (c.identification_number && c.identification_number.includes(clientSearchQuery));
+  const checkoutSearchResult = useLiveQuery(
+    () => searchProducts({ term: checkoutSearch, activeOnly: true, limit: 100 }),
+    [checkoutSearch],
+  );
+  const checkoutProducts = checkoutSearchResult?.products || [];
 
-      if (match) {
-        filtered.push(c);
-        if (filtered.length >= 100) break; // Early stop
-      }
-    }
-    return filtered;
-  }, [clientSearchQuery]) || [];
-
-  const byStockThenName = (a: LocalProduct, b: LocalProduct) => {
-    const aInStock = Number(a.quantity ?? 0) > 0;
-    const bInStock = Number(b.quantity ?? 0) > 0;
-    if (aInStock !== bInStock) return aInStock ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  };
-
-  // Reactive product search for Checkout view (Optimized for 8k+ items)
-  const checkoutProducts = useLiveQuery(async () => {
-    const allProducts = await db.products.toArray();
-    const filtered: LocalProduct[] = [];
-    const searchLower = checkoutSearch.toLowerCase();
-    
-    for (const p of allProducts) {
-      if (!p.is_active) continue;
-      
-      const matchSearch = checkoutSearch ? (
-        p.name.toLowerCase().includes(searchLower) ||
-        p.sku.toLowerCase().includes(searchLower) ||
-        (p.barcode && p.barcode.includes(checkoutSearch))
-      ) : true;
-      
-      const matchCategory = checkoutCategory ? p.category_id === checkoutCategory : true;
-      
-      if (matchSearch && matchCategory) {
-        filtered.push(p);
-      }
-    }
-
-    return filtered.sort(byStockThenName).slice(0, 100);
-  }, [checkoutSearch, checkoutCategory]) || [];
-
-  // Reactive product search for Products view (Optimized for 8k+ items)
-  const productsList = useLiveQuery(async () => {
-    const allProducts = await db.products.toArray();
-    const filtered: LocalProduct[] = [];
-    const searchLower = prodSearchQuery.toLowerCase();
-    
-    for (const p of allProducts) {
-      const matchSearch = prodSearchQuery ? (
-        p.name.toLowerCase().includes(searchLower) ||
-        p.sku.toLowerCase().includes(searchLower) ||
-        (p.barcode && p.barcode.includes(prodSearchQuery))
-      ) : true;
-      
-      const matchCategory = prodSelectedCategory ? p.category_id === prodSelectedCategory : true;
-      
-      if (matchSearch && matchCategory) {
-        filtered.push(p);
-      }
-    }
-
-    return filtered.sort(byStockThenName).slice(0, 100);
-  }, [prodSearchQuery, prodSelectedCategory]) || [];
+  const productsSearchResult = useLiveQuery(
+    () => searchProducts({
+      term: prodSearchQuery,
+      categoryId: prodSelectedCategory || null,
+      limit: 100,
+    }),
+    [prodSearchQuery, prodSelectedCategory],
+  );
+  const productsList = productsSearchResult?.products || [];
 
   // Keep an open product detail panel in sync with background inventory
   // updates instead of retaining the snapshot captured when it was opened.
@@ -471,9 +498,9 @@ export default function DesktopPOS() {
         return;
       }
 
+      const storesRecord = await db.syncState.get('stores');
       const userRecord = await db.syncState.get('user');
       const storeRecord = await db.syncState.get('store');
-      const storesRecord = await db.syncState.get('stores');
       const apiUrlRecord = await db.syncState.get('apiUrl');
       const printerPortRecord = await db.syncState.get('printerPort');
       const configRecord = await db.syncState.get('config');
@@ -487,9 +514,9 @@ export default function DesktopPOS() {
       }
       setPaymentAccounts(accountsRecord.value);
 
+      if (storesRecord?.value) setAssignedStores(storesRecord.value);
       if (userRecord?.value) setCurrentUser(userRecord.value);
       if (storeRecord?.value) setActiveStore(storeRecord.value);
-      if (storesRecord?.value) setAssignedStores(storesRecord.value);
       if (apiUrlRecord?.value) setApiUrl(apiUrlRecord.value);
       if (printerPortRecord?.value) setPrinterPort(printerPortRecord.value);
       if (configRecord?.value) setAppConfig(configRecord.value);
@@ -749,11 +776,6 @@ export default function DesktopPOS() {
     return rate ? (rate.tax_rate ?? rate.rate ?? 0) : 0;
   };
 
-  const getTaxRateName = (taxRateId: string | null) => {
-    if (!taxRateId) return 'Tax Exempt (0%)';
-    const rate = taxRates.find(r => r.id === taxRateId);
-    return rate ? `${rate.name} (${rate.tax_rate ?? rate.rate ?? 0}%)` : 'Unknown';
-  };
 
   const getCategoryName = (categoryId: string | null) => {
     if (!categoryId) return 'Uncategorized';
@@ -791,10 +813,11 @@ export default function DesktopPOS() {
   const invoicePriceListLayerEnabled = pricingSettings.invoice_layer_enabled !== false;
   const linePriceListLayerEnabled = pricingSettings.line_item_layer_enabled !== false;
 
-  const activePriceLists = useMemo(
-    () => priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || (pl.is_active as any) === '1' || pl.is_active === undefined),
-    [priceLists],
-  );
+  const activePriceLists = useMemo(() => priceLists.filter(isActivePriceList), [priceLists]);
+
+  const paymentAccountOptions = appConfig?.payments?.accounts ?? [];
+  const cashAccountOptions = paymentAccountOptions.filter((a: any) => a.is_cash_account);
+  const bankAccountOptions = paymentAccountOptions.filter((a: any) => a.is_bank_account);
 
   const showLinePriceList = linePriceListLayerEnabled && activePriceLists.length > 0;
 
@@ -806,7 +829,8 @@ export default function DesktopPOS() {
         discountAmount: 0,
         taxAmount: 0,
         total: 0,
-        items: []
+        items: [],
+        failed: false,
       };
     }
 
@@ -827,22 +851,43 @@ export default function DesktopPOS() {
       }))
     };
 
-    const result = calc.preview(payload);
+    try {
+      const result = calc.preview(payload);
 
-    return {
-      grossSubtotal: result.totals.gross_subtotal,
-      subtotal: result.totals.subtotal,
-      discountAmount: result.totals.discount,
-      taxAmount: result.totals.tax_amount,
-      total: result.totals.total,
-      items: result.items
-    };
+      return {
+        grossSubtotal: result.totals.gross_subtotal,
+        subtotal: result.totals.subtotal,
+        discountAmount: result.totals.discount,
+        taxAmount: result.totals.tax_amount,
+        total: result.totals.total,
+        items: result.items,
+        failed: false,
+      };
+    } catch (error) {
+      console.error('[Pricing] preview failed', error);
+      return { grossSubtotal: 0, subtotal: 0, discountAmount: 0, taxAmount: 0, total: 0, items: [], failed: true };
+    }
   };
 
   const totals = calculateTotals();
 
   // Cart operations
+  /**
+   * Put a product in the cart, asking first if the terminal thinks it has none.
+   *
+   * Selling past zero is rejected by the server on push, which is the worst
+   * moment to find out: the receipt has printed and the money is in the
+   * drawer. The stock figure here is only as fresh as the last sync, so this
+   * asks rather than refuses — a service has no stock at all, and a shop that
+   * knows better should not be blocked by a stale number.
+   */
   const addToCart = (product: LocalProduct) => {
+    const alreadyInCart = cart.some(item => item.product.id === product.id);
+    const tracksStock = !product.is_service;
+    if (tracksStock && !alreadyInCart && Number(product.quantity ?? 0) <= 0) {
+      if (!window.confirm(t('outOfStockConfirm', { name: product.name }))) return;
+    }
+
     setCart(prev => {
       const existing = prev.find(item => item.product.id === product.id);
       if (existing) {
@@ -869,7 +914,19 @@ export default function DesktopPOS() {
   };
 
   const removeFromCart = (productId: string) => {
-    setCart(prev => prev.filter(item => item.product.id !== productId));
+    setCart(prev => {
+      const removed = prev.find(item => item.product.id === productId);
+      if (removed) setLastRemovedLine(removed);
+      return prev.filter(item => item.product.id !== productId);
+    });
+  };
+
+  const undoRemoveLine = () => {
+    if (!lastRemovedLine) return;
+    setCart(prev => prev.some(item => item.product.id === lastRemovedLine.product.id)
+      ? prev
+      : [...prev, lastRemovedLine]);
+    setLastRemovedLine(null);
   };
 
   const setLineDiscount = (productId: string, value: number) => {
@@ -903,8 +960,8 @@ export default function DesktopPOS() {
   };
 
   const canModifyInvoice = (invoice: PendingInvoice) => {
-    const status = invoice.sync_status || (invoice.is_synced ? 'synced' : 'pending');
-    return status === 'pending' || status === 'failed';
+    const status = documentStatus(invoice);
+    return status === 'pending' || status === 'failed' || status === 'blocked';
   };
 
   const handleEditInvoice = async (invoice: PendingInvoice) => {
@@ -920,6 +977,8 @@ export default function DesktopPOS() {
     setCart(invoice.items.map((item, index) => ({
       product: products[index]!,
       quantity: item.quantity,
+      priceListId: item.price_list_id ?? undefined,
+      discountValue: item.manual_discount_value ?? undefined,
     })));
     setSelectedClientId(invoice.client_id);
     setPaymentMethod(['CASH', 'CARD'].includes(invoice.payment_method)
@@ -929,6 +988,279 @@ export default function DesktopPOS() {
     setSelectedInvoiceDetails(null);
     setActiveTab('checkout');
     setToast({ message: t('invoiceLoadedForEditing'), type: 'success' });
+  };
+
+  /**
+   * Push one rejected sale again, now, at the cashier's request.
+   *
+   * Naming the invoice bypasses the backoff and the 'blocked' gate — the point
+   * of the button is that a person has reason to believe the cause is fixed,
+   * such as the product being restored on the server.
+   */
+  const handleRetryInvoice = async (invoice: PendingInvoice) => {
+    setRetryingInvoiceId(invoice.id);
+    try {
+      const result = await pushLocalInvoices(invoice.id);
+      const refreshed = await db.pendingInvoices.get(invoice.id);
+      if (!refreshed || refreshed.is_synced === 1) {
+        setSelectedInvoiceDetails(null);
+        setToast({ message: t('syncSuccess'), type: 'success' });
+      } else {
+        setSelectedInvoiceDetails(refreshed);
+        setToast({ message: result.error || refreshed.sync_error || t('statusFailed'), type: 'error' });
+      }
+    } finally {
+      setRetryingInvoiceId(null);
+    }
+  };
+
+  /**
+   * Give a rejected sale a way out.
+   *
+   * The money is already in the drawer and the receipt already printed, so the
+   * sale cannot simply be discarded — its items go back into the cart to be
+   * rung again against whatever the server will now accept, and the original
+   * is removed so the same sale cannot reach the server twice.
+   */
+  const handleVoidAndRering = async (invoice: PendingInvoice) => {
+    if (!window.confirm(t('syncVoidConfirm'))) return;
+    await handleEditInvoice(invoice);
+    await db.pendingInvoices.delete(invoice.id);
+    setEditingInvoiceId(null);
+  };
+
+  /**
+   * Print a stored sale again, through the same builder the till used.
+   *
+   * A reprint has to be the document the customer was handed, not a
+   * differently-shaped summary printing product ids and its own arithmetic,
+   * so it reads the line snapshots rather than the catalogue.
+   */
+  const reprintInvoice = (invoice: PendingInvoice) => {
+    const client = clientsById.get(invoice.client_id);
+    const grossSubtotal = invoice.items.reduce((sum, it) => sum + it.quantity * it.price, 0);
+    const receipt = buildReceiptText({
+      store: activeStore,
+      reference: invoice.invoice_number || invoice.id,
+      issuedAt: new Date(invoice.created_at),
+      locale: getLanguage() === 'es' ? 'es-HN' : 'en-US',
+      clientName: client?.name,
+      clientTaxId: client?.identification_number,
+      lines: invoice.items.map(it => ({
+        name: it.name || it.sku || it.product_id,
+        sku: it.sku || null,
+        quantity: it.quantity,
+        unit_price: it.price,
+        discount_amount: it.discount_amount ?? 0,
+        tax_amount: it.tax_amount,
+        tax_rate_value: it.tax_rate ?? null,
+      })),
+      grossSubtotal,
+      discountAmount: invoice.discount_amount,
+      taxAmount: invoice.tax_amount,
+      total: invoice.total,
+      sequence: invoice.sequence ?? null,
+      isProvisional: invoice.is_synced === 0,
+    }, receiptLabels());
+
+    if (isTauri() && invoke) {
+      const payload = Array.from(new TextEncoder().encode(receipt));
+      invoke('print_raw_escpos', { portPath: printerPort, payload })
+        .then(() => setToast({ message: t('toastPrintSuccess'), type: 'success' }))
+        .catch((e: any) => setToast({ message: t('toastPrintFail', { error: e.message || e }), type: 'error' }));
+    } else {
+      setToast({ message: t('toastRePrintTrigger'), type: 'success' });
+    }
+  };
+
+  /**
+   * Load an accepted quote into the cart at the prices it quoted.
+   *
+   * Converting used to mean reading the quote and re-ringing every line by
+   * hand, which re-prices against today's rules and can produce a total the
+   * customer was never quoted. The stored quote carries its price list and,
+   * per line, the list price and the discount that were applied, so the cart
+   * can be rebuilt from it exactly.
+   *
+   * Lines whose product has since left the catalogue are dropped rather than
+   * silently priced from nothing, and the cashier is told how many.
+   */
+  const handleConvertQuoteToInvoice = async (quote: LocalQuote) => {
+    if (!window.confirm(t('convertQuoteConfirm'))) return;
+
+    const products = await db.products.bulkGet(quote.items.map(item => item.product_id));
+    const lines = quote.items
+      .map((item, index) => ({ item, product: products[index] }))
+      .filter((line): line is { item: typeof quote.items[number]; product: LocalProduct } => Boolean(line.product));
+
+    if (lines.length === 0) {
+      setToast({ message: t('invoiceEditMissingProducts', { count: quote.items.length }), type: 'error' });
+      return;
+    }
+
+    setCart(lines.map(({ item, product }) => ({
+      product,
+      quantity: item.quantity,
+      priceListId: item.price_list_id ?? undefined,
+      discountValue: item.manual_discount_value ?? undefined,
+    })));
+    setSelectedClientId(quote.client_id);
+    setSelectedPriceListId(quote.price_list_id ?? '');
+    setSelectedQuoteDetails(null);
+    setActiveTab('checkout');
+
+    const dropped = quote.items.length - lines.length;
+    setToast({
+      message: dropped > 0
+        ? t('invoiceEditMissingProducts', { count: dropped })
+        : t('quoteConverted'),
+      type: dropped > 0 ? 'error' : 'success',
+    });
+  };
+
+  /**
+   * Take what was typed or scanned into the search box and act on it.
+   *
+   * A barcode scanner types the code and presses Enter, and nothing was
+   * listening — so scanning fell back to reading the grid and clicking the
+   * right card, which is slower than the keyboard it was meant to replace.
+   *
+   * An exact code goes straight into the cart and clears the box, ready for
+   * the next scan. Anything else is left as a search, because guessing at a
+   * partial match would put the wrong product in the cart.
+   */
+  const handleCheckoutSearchEnter = async () => {
+    const term = checkoutSearchInput.trim();
+    if (!term) return;
+
+    const exact = await db.products.where('barcode').equals(term).first()
+      ?? await db.products.where('sku').equalsIgnoreCase(term).first();
+
+    if (!exact) {
+      setCheckoutSearch(term);
+      return;
+    }
+
+    addToCart(exact);
+    setCheckoutSearchInput('');
+    setCheckoutSearch('');
+  };
+
+  /**
+   * Function-key accelerators for the till.
+   *
+   * Everything on the checkout screen was a mouse or touch target, so a busy
+   * counter had no way to work without leaving the keyboard the scanner is
+   * already driving. F2 focuses the search, F4 the client, F12 charges.
+   *
+   * They are deliberately function keys: a cashier scanning barcodes is
+   * typing into a field most of the time, so a letter accelerator would
+   * either need a modifier or would fight the scanner.
+   */
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (activeTab !== 'checkout') return;
+
+      if (event.key === 'F2') {
+        event.preventDefault();
+        checkoutSearchRef.current?.focus();
+        checkoutSearchRef.current?.select();
+      } else if (event.key === 'F4') {
+        event.preventDefault();
+        setIsBillingDropdownOpen(true);
+      } else if (event.key === 'F12') {
+        event.preventDefault();
+        if (cart.length > 0 && !totals.failed) handleCheckoutSubmit();
+      }
+    };
+
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeTab, cart.length, totals.failed]);
+
+  /**
+   * Park the current sale so the till is free for the next customer.
+   *
+   * The customer who has gone back for something else is a routine event at a
+   * counter with a queue, and the only way to serve anyone behind them was to
+   * lose the cart. Held sales live in Dexie rather than in React state, so a
+   * reload, a crash or a shift change does not take them with it.
+   */
+  const holdCurrentCart = async () => {
+    if (cart.length === 0) return;
+    const held = {
+      id: 'held-' + Math.random().toString(36).slice(2, 9),
+      heldAt: new Date().toISOString(),
+      clientId: selectedClientId,
+      clientName: clientsById.get(selectedClientId)?.name ?? null,
+      priceListId: selectedPriceListId,
+      total: totals.total,
+      items: cart.map(item => ({
+        product_id: item.product.id,
+        quantity: item.quantity,
+        priceListId: item.priceListId ?? null,
+        discountValue: item.discountValue ?? null,
+      })),
+    };
+    await db.syncState.put({ key: 'heldCarts', value: [...heldCarts, held] });
+    resetCart();
+    setToast({ message: t('holdCart'), type: 'success' });
+  };
+
+  const resumeHeldCart = async (heldId: string) => {
+    const held = heldCarts.find((h: any) => h.id === heldId);
+    if (!held) return;
+
+    const products = await db.products.bulkGet(held.items.map((i: any) => i.product_id));
+    const lines = held.items
+      .map((item: any, index: number) => ({ item, product: products[index] }))
+      .filter((line: any) => Boolean(line.product));
+
+    setCart(lines.map(({ item, product }: any) => ({
+      product,
+      quantity: item.quantity,
+      priceListId: item.priceListId ?? undefined,
+      discountValue: item.discountValue ?? undefined,
+    })));
+    setSelectedClientId(held.clientId);
+    setSelectedPriceListId(held.priceListId || '');
+    await db.syncState.put({ key: 'heldCarts', value: heldCarts.filter((h: any) => h.id !== heldId) });
+
+    const dropped = held.items.length - lines.length;
+    if (dropped > 0) setToast({ message: t('invoiceEditMissingProducts', { count: dropped }), type: 'error' });
+  };
+
+  const discardHeldCart = async (heldId: string) => {
+    await db.syncState.put({ key: 'heldCarts', value: heldCarts.filter((h: any) => h.id !== heldId) });
+  };
+
+  /**
+   * Repoint this terminal at a different store or set of accounts.
+   *
+   * The binding is fixed for the session so a register cannot repoint its
+   * drawer mid-shift and split one day's takings across accounts. But the only
+   * way to change it was to log out, and logging back in needs the network —
+   * so a cashier who bound the wrong drawer at 08:00 and lost connectivity at
+   * 09:00 was stuck with it, and every sale posted to the wrong account.
+   *
+   * The stores and accounts are already cached locally, so this works offline.
+   * What still must not happen is a rebind under a cart that was priced
+   * against the old store, which is why it refuses while one is open.
+   */
+  const handleRebindTerminal = async (storeId: string, accounts: { cash: string; credit_card: string; bank_transfer: string | null }) => {
+    const store = assignedStores.find((s: any) => s.id === storeId);
+    if (!store || !accounts.cash || !accounts.credit_card) return;
+    if (cart.length > 0) {
+      setToast({ message: t('rebindBlockedByCart'), type: 'error' });
+      return;
+    }
+    if (!window.confirm(t('rebindConfirm'))) return;
+
+    await db.syncState.put({ key: 'store', value: store });
+    await db.syncState.put({ key: 'paymentAccounts', value: accounts });
+    setActiveStore(store);
+    setPaymentAccounts(accounts);
+    setToast({ message: t('rebindDone'), type: 'success' });
   };
 
   const handleDeleteInvoice = async () => {
@@ -953,6 +1285,7 @@ export default function DesktopPOS() {
         phone: clientPhone || null,
         email: clientEmail || null,
         identification_number: clientIdent || null,
+        price_list_id: null,
         updated_at: new Date().toISOString()
       };
 
@@ -1158,7 +1491,10 @@ export default function DesktopPOS() {
           discount_amount: tItem.discount_amount,
           price_list_id: tItem.price_list_id ?? null,
           sku: tItem.sku ?? null,
-          name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null
+          name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null,
+          list_price: tItem.list_price ?? null,
+          base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null,
+          manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
         })),
         created_at: existingInvoice?.created_at || new Date().toISOString(),
         is_synced: 0,
@@ -1181,6 +1517,7 @@ export default function DesktopPOS() {
       // customer gets a receipt; the document syncs on the next pass.
       let invoiceReference = invoiceData.id;
       let awaitingSync = !isOnline;
+      let syncError: string | undefined;
       let sequence: any = null;
 
       if (isOnline) {
@@ -1192,6 +1529,7 @@ export default function DesktopPOS() {
           sequence = mapping.sequence ?? null;
         } else {
           awaitingSync = true;
+          if (!syncResult.connectionError) syncError = syncResult.error;
         }
       }
 
@@ -1218,8 +1556,8 @@ export default function DesktopPOS() {
         }
       }
 
-      if (awaitingSync && !printFailed) {
-        setToast({ message: t('documentSavedPendingSync'), type: isOnline ? 'error' : 'success' });
+      if (awaitingSync && syncError && !printFailed) {
+        setToast({ message: syncError, type: 'error' });
       }
 
       setShowSuccessModal(true);
@@ -1257,7 +1595,10 @@ export default function DesktopPOS() {
           discount_amount: tItem.discount_amount,
           price_list_id: tItem.price_list_id ?? null,
           sku: tItem.sku ?? null,
-          name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null
+          name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null,
+          list_price: tItem.list_price ?? null,
+          base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null,
+          manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
         })),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -1497,7 +1838,7 @@ export default function DesktopPOS() {
                   ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
                   : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
               }`}
-              title={t('posRegister')}
+              aria-label={t('posRegister')} title={t('posRegister')}
             >
               <ShoppingBag className="w-5.5 h-5.5" />
               <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
@@ -1513,7 +1854,7 @@ export default function DesktopPOS() {
                   ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
                   : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
               }`}
-              title={t('productsCatalog')}
+              aria-label={t('productsCatalog')} title={t('productsCatalog')}
             >
               <Package className="w-5.5 h-5.5" />
               <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
@@ -1529,7 +1870,7 @@ export default function DesktopPOS() {
                   ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
                   : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
               }`}
-              title={t('clientsDirectory')}
+              aria-label={t('clientsDirectory')} title={t('clientsDirectory')}
             >
               <Users className="w-5.5 h-5.5" />
               <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
@@ -1545,7 +1886,7 @@ export default function DesktopPOS() {
                   ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
                   : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
               }`}
-              title={t('completedInvoices')}
+              aria-label={t('completedInvoices')} title={t('completedInvoices')}
             >
               <Receipt className="w-5.5 h-5.5" />
               <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
@@ -1561,7 +1902,7 @@ export default function DesktopPOS() {
                   ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
                   : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
               }`}
-              title={t('quotesCache')}
+              aria-label={t('quotesCache')} title={t('quotesCache')}
             >
               <FileText className="w-5.5 h-5.5" />
               <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
@@ -1577,11 +1918,17 @@ export default function DesktopPOS() {
                   ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
                   : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
               }`}
-              title={t('syncDocumentsTitle')}
+              aria-label={t('syncDocumentsTitle')} title={t('syncDocumentsTitle')}
             >
               <CloudCog className="w-5.5 h-5.5" />
-              {[...syncDocuments, ...syncQuotes].some(document => (document.sync_status || (document.is_synced ? 'synced' : 'pending')) === 'failed') && (
-                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-500" />
+              {queueSummary.unsent > 0 && (
+                <span
+                  className={`absolute top-0.5 right-0.5 min-w-4.5 h-4.5 px-1 rounded-full text-[9px] font-black leading-[18px] text-white ${
+                    queueSummary.blocked > 0 ? 'bg-red-500' : 'bg-amber-500'
+                  }`}
+                >
+                  {queueSummary.unsent > 99 ? '99+' : queueSummary.unsent}
+                </span>
               )}
               <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
                 {t('syncDocumentsTitle')}
@@ -1614,6 +1961,14 @@ export default function DesktopPOS() {
                       type="text"
                       value={checkoutSearchInput}
                       onChange={(e) => setCheckoutSearchInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleCheckoutSearchEnter();
+                        }
+                      }}
+                      ref={checkoutSearchRef}
+                      aria-label={t('scanBarcodePlaceholder')}
                       className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl text-zinc-800 dark:text-zinc-200 text-sm placeholder-zinc-400 dark:placeholder-zinc-500 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
                       placeholder={t('scanBarcodePlaceholder')}
                     />
@@ -1631,7 +1986,7 @@ export default function DesktopPOS() {
                   </div>
                 </div>
 
-                {(checkoutProducts.length >= 100 || !checkoutSearch) && (
+                {(checkoutSearchResult?.truncated || !checkoutSearch) && (
                   <div className="px-4 pt-2 -mb-2">
                     <p className="text-[10px] text-zinc-500 dark:text-zinc-400 italic">
                       {checkoutSearch ? t('showingFirst100Products') : t('showingStockedProducts')}
@@ -1655,7 +2010,6 @@ export default function DesktopPOS() {
                   ) : (
                     <div className="grid grid-cols-2 xl:grid-cols-3 gap-5">
                       {checkoutProducts.map((product) => {
-                        const rate = getTaxRate(product.tax_rate_id);
                         return (
                           <button
                             key={product.id}
@@ -1755,6 +2109,73 @@ export default function DesktopPOS() {
                             <FileText className="w-3.5 h-3.5 shrink-0" />
                             {t('saveQuoteButton')}
                           </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={cart.length === 0}
+                            onClick={() => { setCartMenuOpen(false); holdCurrentCart(); }}
+                            className="w-full px-3 py-2.5 flex items-center gap-2 text-xs font-bold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer text-left"
+                          >
+                            <Clock3 className="w-3.5 h-3.5 shrink-0" />
+                            {t('holdCart')}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={!lastRemovedLine}
+                            onClick={() => { setCartMenuOpen(false); undoRemoveLine(); }}
+                            className="w-full px-3 py-2.5 flex items-center gap-2 text-xs font-bold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer text-left"
+                          >
+                            <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                            {t('undoRemoveLine')}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={cart.length === 0}
+                            onClick={() => {
+                              setCartMenuOpen(false);
+                              if (window.confirm(t('clearCartConfirm'))) clearCart();
+                            }}
+                            className="w-full px-3 py-2.5 flex items-center gap-2 text-xs font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer text-left border-t border-zinc-200 dark:border-zinc-800"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            {t('emptyCartAction')}
+                          </button>
+
+                          {heldCarts.length > 0 && (
+                            <div className="border-t border-zinc-200 dark:border-zinc-800">
+                              <p className="px-3 pt-2 pb-1 text-[9px] uppercase tracking-wider font-bold text-zinc-500 dark:text-zinc-400">
+                                {t('heldCarts')}
+                              </p>
+                              {heldCarts.map((held: any) => (
+                                <div key={held.id} className="flex items-stretch">
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => { setCartMenuOpen(false); resumeHeldCart(held.id); }}
+                                    className="flex-1 px-3 py-2 flex flex-col gap-0.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-900 transition cursor-pointer"
+                                  >
+                                    <span className="text-[11px] font-bold text-zinc-800 dark:text-zinc-200 truncate">
+                                      {held.clientName || t('receiptWalkInCustomer')}
+                                    </span>
+                                    <span className="text-[9px] font-mono text-zinc-500 dark:text-zinc-400">
+                                      {held.items.length} · {Number(held.total ?? 0).toFixed(2)} · {new Date(held.heldAt).toLocaleTimeString()}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => discardHeldCart(held.id)}
+                                    aria-label={t('discardHeldCart')}
+                                    title={t('discardHeldCart')}
+                                    className="px-2.5 text-zinc-400 hover:text-red-500 transition cursor-pointer"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1858,7 +2279,7 @@ export default function DesktopPOS() {
                     <button
                       onClick={() => setShowNewClientModal(true)}
                       className="col-start-3 row-start-1 p-2 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-750 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
-                      title={t('registerNewCustomerButton')}
+                      aria-label={t('registerNewCustomerButton')} title={t('registerNewCustomerButton')}
                     >
                       <UserPlus className="w-4 h-4" />
                     </button>
@@ -1923,6 +2344,8 @@ export default function DesktopPOS() {
                           <div className="flex items-center bg-zinc-50 dark:bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg p-1">
                             <button
                               onClick={() => updateQuantity(item.product.id, -1)}
+                              aria-label={t('decreaseQuantity')}
+                              title={t('decreaseQuantity')}
                               className="p-0.5 hover:bg-zinc-205 dark:hover:bg-zinc-900 rounded text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition cursor-pointer"
                             >
                               <Minus className="w-3 h-3" />
@@ -1930,6 +2353,8 @@ export default function DesktopPOS() {
                             <span className="px-2 text-xs font-extrabold font-sans text-zinc-800 dark:text-zinc-200">{item.quantity}</span>
                             <button
                               onClick={() => addToCart(item.product)}
+                              aria-label={t('increaseQuantity')}
+                              title={t('increaseQuantity')}
                               className="p-0.5 hover:bg-zinc-205 dark:hover:bg-zinc-900 rounded text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition cursor-pointer"
                             >
                               <Plus className="w-3 h-3" />
@@ -1944,6 +2369,8 @@ export default function DesktopPOS() {
 
                           <button
                             onClick={() => removeFromCart(item.product.id)}
+                            aria-label={t('removeLine')}
+                            title={t('removeLine')}
                             className="p-1 bg-red-50 dark:bg-red-950/15 border border-red-200 dark:border-red-900/35 text-red-550 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-950/30 rounded transition cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -2091,9 +2518,15 @@ export default function DesktopPOS() {
                   {/* Pinned so the amount due and the way to take it stay
                       reachable however short the window is. */}
                   <div className="sticky bottom-0 -mx-3 px-3 -mb-3 pb-3 pt-2 bg-zinc-50 dark:bg-zinc-950">
+                    {totals.failed && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-[11px] font-bold text-red-700 dark:text-red-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('priceCheckFailed')}</span>
+                      </div>
+                    )}
                     <button
                       onClick={handleCheckoutSubmit}
-                      disabled={cart.length === 0}
+                      disabled={cart.length === 0 || totals.failed}
                       className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
                     >
                       <Receipt className="w-4 h-4" />
@@ -2164,7 +2597,7 @@ export default function DesktopPOS() {
                     ))}
                   </select>
                 </div>
-                {(productsList.length >= 100 || !prodSearchQuery) && (
+                {(productsSearchResult?.truncated || !prodSearchQuery) && (
                   <div className="px-6 pt-2">
                     <p className="text-[10px] text-zinc-500 dark:text-zinc-400 italic">
                       {prodSearchQuery ? t('showingFirst100Products') : t('showingStockedProducts')}
@@ -2194,8 +2627,6 @@ export default function DesktopPOS() {
                       </thead>
                       <tbody>
                         {productsList.map((product) => {
-                          const margin = product.base_price - product.base_cost;
-                          const marginPercentage = product.base_cost > 0 ? (margin / product.base_cost) * 100 : 0;
                           return (
                             <tr key={product.id} className="border-b border-zinc-200 dark:border-zinc-900 hover:bg-zinc-900/20 transition">                              <td className="py-3.5 px-4 font-mono font-bold text-zinc-650 dark:text-zinc-500 dark:text-zinc-400">
                                 <button
@@ -2284,18 +2715,18 @@ export default function DesktopPOS() {
                           <span className="font-mono text-zinc-750 dark:text-zinc-300 font-bold">{selectedProductDetails.barcode || 'N/A'}</span>
                         </div>
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Service Item</span>
+                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('serviceItem')}</span>
                           <span className="text-zinc-750 dark:text-zinc-300 font-semibold">{selectedProductDetails.is_service === 1 ? 'Yes' : 'No'}</span>
                         </div>
                       </div>
 
                       <div className="grid grid-cols-2 gap-3 bg-zinc-50 dark:bg-zinc-50/50 dark:bg-zinc-950/40 p-3 rounded-xl border border-zinc-200 dark:border-zinc-800/60">
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Base Cost</span>
+                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('baseCost')}</span>
                           <span className="font-mono text-zinc-750 dark:text-zinc-300 font-bold">{selectedProductDetails.base_cost.toFixed(2)}</span>
                         </div>
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Base Price</span>
+                          <span className="text-[9px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('basePrice')}</span>
                           <span className="font-mono text-zinc-900 dark:text-white font-black">{getProductGeneralDisplayPrice(selectedProductDetails).toFixed(2)}</span>
                         </div>
                       </div>
@@ -2472,7 +2903,7 @@ export default function DesktopPOS() {
               {clientsList.length >= 100 && (
                 <div className="px-6 pt-2">
                   <p className="text-[10px] text-zinc-500 dark:text-zinc-400 italic">
-                    {t('showingFirst100Products')}
+                    {t('showingFirst100Clients')}
                   </p>
                 </div>
               )}
@@ -2489,6 +2920,17 @@ export default function DesktopPOS() {
                     {t('completedInvoicesHeader')}
                   </h2>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">{t('completedInvoicesDescription')}</p>
+                </div>
+                <div className="relative w-72">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={invoiceSearchQuery}
+                    onChange={(e) => setInvoiceSearchQuery(e.target.value)}
+                    placeholder={t('searchInvoices')}
+                    aria-label={t('searchInvoices')}
+                    className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl pl-9 pr-3 py-2 text-xs text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600"
+                  />
                 </div>
               </div>
               {completedInvoices.length >= 100 && (
@@ -2542,27 +2984,51 @@ export default function DesktopPOS() {
                             {inv.total.toFixed(2)}
                           </td>
                           <td className="py-3.5 px-4 text-center font-bold">
-                            {inv.is_synced === 1 ? (
-                              <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-500/10">
-                                <ShieldCheck className="w-3 h-3" /> {t('statusSynced')}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-500/10 px-2 py-0.5 rounded border border-orange-200 dark:border-orange-500/10">
-                                <RefreshCw className="w-3 h-3 text-orange-500 dark:text-orange-400 animate-spin" /> {t('statusPending')}
-                              </span>
-                            )}
+                            {(() => {
+                              const status = documentStatus(inv);
+                              if (status === 'synced') return (
+                                <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-500/10">
+                                  <ShieldCheck className="w-3 h-3" /> {t('statusSynced')}
+                                </span>
+                              );
+                              if (status === 'blocked') return (
+                                <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10 px-2 py-0.5 rounded border border-red-200 dark:border-red-500/10" title={inv.sync_error || ''}>
+                                  <AlertCircle className="w-3 h-3" /> {t('syncStatusBlocked')}
+                                </span>
+                              );
+                              if (status === 'failed') return (
+                                <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 px-2 py-0.5 rounded border border-amber-200 dark:border-amber-500/10" title={inv.sync_error || ''}>
+                                  <AlertCircle className="w-3 h-3" /> {t('statusFailed')}
+                                </span>
+                              );
+                              return (
+                                <span className="inline-flex items-center gap-1 text-[9px] uppercase font-bold text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-500/10 px-2 py-0.5 rounded border border-orange-200 dark:border-orange-500/10">
+                                  <RefreshCw className={`w-3 h-3 text-orange-500 dark:text-orange-400 ${status === 'syncing' ? 'animate-spin' : ''}`} />
+                                  {status === 'syncing' ? t('statusSyncing') : t('statusPending')}
+                                </span>
+                              );
+                            })()}
                           </td>
                           <td className="py-3.5 px-4 text-zinc-500 dark:text-zinc-400 dark:text-zinc-450 font-medium">
                             {new Date(inv.created_at).toLocaleString()}
                           </td>
                           <td className="py-3.5 px-4 text-center">
-                            <button
-                              onClick={() => setSelectedInvoiceDetails(inv)}
-                              className="p-1.5 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 hover:text-zinc-850 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
-                              title="Show Details"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                onClick={() => setSelectedInvoiceDetails(inv)}
+                                className="p-1.5 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 hover:text-zinc-850 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
+                                aria-label={t('viewDetailsLabel')} title={t('viewDetailsLabel')}
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => reprintInvoice(inv)}
+                                className="p-1.5 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 hover:text-zinc-850 dark:hover:text-white border border-zinc-200 dark:border-zinc-800 rounded-lg transition cursor-pointer"
+                                aria-label={t('reprintReceipt')} title={t('reprintReceipt')}
+                              >
+                                <Receipt className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -2582,7 +3048,21 @@ export default function DesktopPOS() {
                     <CloudCog className="w-5.5 h-5.5 text-zinc-700 dark:text-zinc-300" />
                     {t('syncDocumentsTitle')}
                   </h2>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">{t('syncDocumentsDescription')}</p>
+                  <p className="text-sm font-bold mt-1.5">
+                    {queueSummary.unsent === 0 ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">{t('everythingSent')}</span>
+                    ) : (
+                      <span className="text-amber-600 dark:text-amber-400">
+                        {t(queueSummary.unsent === 1 ? 'unsentSales' : 'unsentSalesPlural', { count: queueSummary.unsent })}
+                        {queueSummary.blocked > 0 && (
+                          <span className="text-red-600 dark:text-red-400">
+                            {' · '}
+                            {t(queueSummary.blocked === 1 ? 'stuckSales' : 'stuckSalesPlural', { count: queueSummary.blocked })}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </p>
                 </div>
                 <button
                   onClick={handleSyncNow}
@@ -2594,17 +3074,18 @@ export default function DesktopPOS() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-4 gap-3">
+              <div className="grid grid-cols-5 gap-3">
                 {([
                   ['pending', t('statusPending'), 'text-orange-600 dark:text-orange-400'],
                   ['syncing', t('statusSyncing'), 'text-blue-600 dark:text-blue-400'],
-                  ['failed', t('statusFailed'), 'text-red-600 dark:text-red-400'],
+                  ['failed', t('statusFailed'), 'text-amber-600 dark:text-amber-400'],
+                  ['blocked', t('syncStatusBlocked'), 'text-red-600 dark:text-red-400'],
                   ['synced', t('statusSynced'), 'text-emerald-600 dark:text-emerald-400'],
                 ] as const).map(([status, label, color]) => (
                   <div key={status} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/40 p-3">
                     <p className="text-[10px] uppercase font-bold text-zinc-500 dark:text-zinc-400">{label}</p>
                     <p className={`text-2xl font-black mt-1 ${color}`}>
-                      {[...syncDocuments, ...syncQuotes].filter(document => (document.sync_status || (document.is_synced ? 'synced' : 'pending')) === status).length}
+                      {[...syncDocuments, ...syncQuotes].filter(document => documentStatus(document) === status).length}
                     </p>
                   </div>
                 ))}
@@ -2630,7 +3111,7 @@ export default function DesktopPOS() {
                     </thead>
                     <tbody>
                       {syncDocuments.map(invoice => {
-                        const status = invoice.sync_status || (invoice.is_synced ? 'synced' : 'pending');
+                        const status = documentStatus(invoice);
                         const statusStyles = status === 'synced'
                           ? 'text-emerald-600 bg-emerald-50 border-emerald-200 dark:text-emerald-400 dark:bg-emerald-500/10 dark:border-emerald-500/20'
                           : status === 'failed'
@@ -2658,15 +3139,15 @@ export default function DesktopPOS() {
                             </td>
                             <td className="py-3 px-4 text-zinc-500 dark:text-zinc-400">{invoice.last_sync_attempt_at ? new Date(invoice.last_sync_attempt_at).toLocaleString() : t('neverLabel')}</td>
                             <td className="py-3 px-4 text-center whitespace-nowrap">
-                              <button onClick={() => setSelectedInvoiceDetails(invoice)} className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800" title={t('viewDetailsTitle')}>
+                              <button onClick={() => setSelectedInvoiceDetails(invoice)} className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800" aria-label={t('viewDetailsTitle')} title={t('viewDetailsTitle')}>
                                 <Eye className="w-3.5 h-3.5" />
                               </button>
                               {canModifyInvoice(invoice) && (
                                 <>
-                                  <button onClick={() => handleEditInvoice(invoice)} className="p-1.5 ml-1 rounded-lg border border-blue-200 dark:border-blue-900 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30" title={t('editInvoiceButton')}>
+                                  <button onClick={() => handleEditInvoice(invoice)} className="p-1.5 ml-1 rounded-lg border border-blue-200 dark:border-blue-900 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30" aria-label={t('editInvoiceButton')} title={t('editInvoiceButton')}>
                                     <Edit className="w-3.5 h-3.5" />
                                   </button>
-                                  <button onClick={() => setInvoicePendingDelete(invoice)} className="p-1.5 ml-1 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30" title={t('deleteInvoiceButton')}>
+                                  <button onClick={() => setInvoicePendingDelete(invoice)} className="p-1.5 ml-1 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30" aria-label={t('deleteInvoiceButton')} title={t('deleteInvoiceButton')}>
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
                                 </>
@@ -2676,7 +3157,7 @@ export default function DesktopPOS() {
                         );
                       })}
                       {syncQuotes.map(quote => {
-                        const status = quote.sync_status || (quote.is_synced ? 'synced' : 'pending');
+                        const status = documentStatus(quote);
                         const statusStyles = status === 'synced'
                           ? 'text-emerald-600 bg-emerald-50 border-emerald-200 dark:text-emerald-400 dark:bg-emerald-500/10 dark:border-emerald-500/20'
                           : status === 'failed'
@@ -2736,7 +3217,7 @@ export default function DesktopPOS() {
                 {quotesList.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center py-20 text-center gap-3">
                     <FileText className="w-8 h-8 text-zinc-450 dark:text-zinc-650 animate-pulse" />
-                    <h4 className="text-zinc-700 dark:text-zinc-500 dark:text-zinc-400 font-bold text-xs">No local quotes compiled</h4>
+                    <h4 className="text-zinc-700 dark:text-zinc-500 dark:text-zinc-400 font-bold text-xs">{t('noLocalQuotes')}</h4>
                     <p className="text-zinc-500 dark:text-zinc-400 text-[11px] max-w-[280px]">Compile quotes offline or pull quote context from the backend using the main sync loop.</p>
                   </div>
                 ) : (
@@ -2787,10 +3268,10 @@ export default function DesktopPOS() {
                               )}
                             </td>
                             <td className="py-3.5 px-4 text-center font-bold">
-                              {(quote.sync_status || (quote.is_synced ? 'synced' : 'pending')) === 'synced' && (
+                              {documentStatus(quote) === 'synced' && (
                                 <span className="text-[9px] uppercase font-bold text-emerald-600 dark:text-emerald-400">{t('statusSynced')}</span>
                               )}
-                              {(quote.sync_status || (quote.is_synced ? 'synced' : 'pending')) === 'pending' && (
+                              {documentStatus(quote) === 'pending' && (
                                 <span className="text-[9px] uppercase font-bold text-orange-600 dark:text-orange-400">{t('statusPending')}</span>
                               )}
                               {quote.sync_status === 'syncing' && <span className="text-[9px] uppercase font-bold text-blue-600 dark:text-blue-400">{t('statusSyncing')}</span>}
@@ -2935,20 +3416,84 @@ export default function DesktopPOS() {
                 {/* Active Store */}
                 <div className="flex flex-col gap-1.5">
                   <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('activeStoreLabel')}</label>
-                  {/* Read-only: the store is fixed for the session. Switching it
-                      here used to re-point stock and pricing under a cart that
-                      had already been priced against the old one. */}
                   <div className="w-full bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold">
                     {activeStore ? `${activeStore.name} (${activeStore.code})` : '—'}
                   </div>
                   <p className="text-[10px] text-zinc-500 dark:text-zinc-400 leading-normal">
                     {t('storeLockedHint')}
                   </p>
+
+                  {!showRebindPanel ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRebindStoreId(activeStore?.id || '');
+                        setRebindCash(paymentAccounts?.cash || '');
+                        setRebindCard(paymentAccounts?.credit_card || '');
+                        setRebindTransfer(paymentAccounts?.bank_transfer || '');
+                        setShowRebindPanel(true);
+                      }}
+                      className="self-start mt-1 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      {t('rebindTerminal')}
+                    </button>
+                  ) : (
+                    <div className="mt-2 flex flex-col gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 bg-zinc-50/60 dark:bg-zinc-900/40">
+                      {([
+                        [t('activeStoreLabel'), rebindStoreId, setRebindStoreId, assignedStores.map((st: any) => ({ id: st.id, name: `${st.name} (${st.code})` })), false],
+                        [t('cashAccountLabel'), rebindCash, setRebindCash, cashAccountOptions, false],
+                        [t('cardAccountLabel'), rebindCard, setRebindCard, bankAccountOptions, false],
+                        [t('transferAccountLabel'), rebindTransfer, setRebindTransfer, bankAccountOptions, true],
+                      ] as const).map(([label, value, setValue, options, optional]) => (
+                        <div key={label} className="flex flex-col gap-1">
+                          <label className="text-[9px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{label}</label>
+                          <select
+                            value={value}
+                            onChange={(e) => setValue(e.target.value)}
+                            aria-label={label}
+                            className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg py-2 px-2 text-xs text-zinc-800 dark:text-zinc-200 outline-none focus:border-zinc-950 dark:focus:border-zinc-100"
+                          >
+                            <option value="">{optional ? '—' : t('selectPlaceholder')}</option>
+                            {options.map((opt: any) => (
+                              <option key={opt.id} value={opt.id}>{opt.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                      <div className="flex gap-2 mt-1">
+                        <button
+                          type="button"
+                          disabled={!rebindStoreId || !rebindCash || !rebindCard || cart.length > 0}
+                          onClick={async () => {
+                            await handleRebindTerminal(rebindStoreId, {
+                              cash: rebindCash,
+                              credit_card: rebindCard,
+                              bank_transfer: rebindTransfer || null,
+                            });
+                            setShowRebindPanel(false);
+                          }}
+                          className="flex-1 bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 disabled:opacity-40 font-bold py-2 rounded-lg text-[11px] transition cursor-pointer"
+                        >
+                          {t('saveButton')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowRebindPanel(false)}
+                          className="px-3 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 font-bold py-2 rounded-lg text-[11px] transition cursor-pointer"
+                        >
+                          {t('cancelButton')}
+                        </button>
+                      </div>
+                      {cart.length > 0 && (
+                        <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400">{t('rebindBlockedByCart')}</p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* API URL Config */}
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">Laravel REST Endpoint</label>
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('apiEndpoint')}</label>
                   <input
                     type="url"
                     value={apiUrl}
@@ -3015,7 +3560,7 @@ export default function DesktopPOS() {
                         <span className="text-red-400 font-bold flex items-center gap-1">Failed</span>
                       )}
                       {!dbCounts.lastSyncStatus && (
-                        <span className="text-zinc-500 dark:text-zinc-400 font-bold flex items-center gap-1 flex-row">Never Synced</span>
+                        <span className="text-zinc-500 dark:text-zinc-400 font-bold flex items-center gap-1 flex-row">{t('neverSynced')}</span>
                       )}
                     </div>
                     <div className="flex justify-between items-center">
@@ -3232,7 +3777,7 @@ export default function DesktopPOS() {
                   </span>
                 </div>
                 <div className="flex flex-col gap-1">
-                  <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Last Updated</span>
+                  <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('lastUpdated')}</span>
                   <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">
                     {new Date(selectedClientDetails.updated_at).toLocaleString()}
                   </span>
@@ -3336,11 +3881,11 @@ export default function DesktopPOS() {
                 <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('priceListLabel') || 'Lista de Precios'}</label>
                 <select
                   value={editClientPriceListId || ''}
-                  onChange={(e) => setEditClientPriceListId(e.target.value || undefined)}
+                  onChange={(e) => setEditClientPriceListId(e.target.value || null)}
                   className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
                 >
                   <option value="">{t('defaultPriceListOption') || 'Precio General'}</option>
-                  {priceLists.filter(pl => pl.is_active === true || pl.is_active === 1 || pl.is_active === '1' || pl.is_active === undefined).map(pl => (
+                  {priceLists.filter(isActivePriceList).map(pl => (
                     <option key={pl.id} value={pl.id}>
                       {pl.name}
                     </option>
@@ -3395,10 +3940,10 @@ export default function DesktopPOS() {
                   <div className="flex flex-col gap-0.5">
                     <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('syncStatusHeader')}</span>
                     <span>
-                      {(selectedInvoiceDetails.sync_status || (selectedInvoiceDetails.is_synced ? 'synced' : 'pending')) === 'synced' && (
+                      {documentStatus(selectedInvoiceDetails) === 'synced' && (
                         <span className="text-emerald-600 dark:text-emerald-400 font-bold">{t('statusSynced')}</span>
                       )}
-                      {(selectedInvoiceDetails.sync_status || (selectedInvoiceDetails.is_synced ? 'synced' : 'pending')) === 'pending' && (
+                      {documentStatus(selectedInvoiceDetails) === 'pending' && (
                         <span className="text-orange-600 dark:text-orange-400 font-bold">{t('statusPending')}</span>
                       )}
                       {selectedInvoiceDetails.sync_status === 'syncing' && (
@@ -3411,16 +3956,37 @@ export default function DesktopPOS() {
                   </div>
                 </div>
 
-                {selectedInvoiceDetails.sync_status === 'failed' && selectedInvoiceDetails.sync_error && (
+                {['failed', 'blocked'].includes(documentStatus(selectedInvoiceDetails)) && selectedInvoiceDetails.sync_error && (
                   <div role="alert" className="p-4 rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/20 flex gap-3">
                     <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <h3 className="text-xs font-black text-red-700 dark:text-red-300">{t('syncErrorDetailTitle')}</h3>
                       <p className="text-xs leading-relaxed text-red-600 dark:text-red-400 mt-1 whitespace-pre-wrap">{selectedInvoiceDetails.sync_error}</p>
+                      {documentStatus(selectedInvoiceDetails) === 'blocked' && (
+                        <p className="text-[11px] font-bold text-red-700 dark:text-red-300 mt-2">{t('syncBlockedExplain')}</p>
+                      )}
                       <p className="text-[10px] text-red-500 dark:text-red-500 mt-2">
                         {t('syncAttemptsLabel')}: {selectedInvoiceDetails.sync_attempts || 0}
                         {selectedInvoiceDetails.last_sync_attempt_at ? ` · ${new Date(selectedInvoiceDetails.last_sync_attempt_at).toLocaleString()}` : ''}
                       </p>
+                      <div className="flex flex-wrap gap-2 mt-3">
+                        <button
+                          type="button"
+                          onClick={() => handleRetryInvoice(selectedInvoiceDetails)}
+                          disabled={!isOnline || retryingInvoiceId === selectedInvoiceDetails.id}
+                          className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${retryingInvoiceId === selectedInvoiceDetails.id ? 'animate-spin' : ''}`} />
+                          {t('syncRetryNow')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleVoidAndRering(selectedInvoiceDetails)}
+                          className="px-3 py-1.5 rounded-lg border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/30 text-[11px] font-bold transition cursor-pointer"
+                        >
+                          {t('syncVoidDocument')}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -3492,48 +4058,7 @@ export default function DesktopPOS() {
               )}
               <button
                 type="button"
-                onClick={() => {
-                  // Same builder as the till, so a reprint is the document the
-                  // customer was handed rather than a differently-shaped
-                  // summary printing product ids and its own arithmetic.
-                  const reprintClient = clients.find(c => c.id === selectedInvoiceDetails.client_id);
-                  const grossSubtotal = selectedInvoiceDetails.items.reduce(
-                    (sum, it) => sum + it.quantity * it.price, 0,
-                  );
-                  const r = buildReceiptText({
-                    store: activeStore,
-                    reference: selectedInvoiceDetails.invoice_number || selectedInvoiceDetails.id,
-                    issuedAt: new Date(selectedInvoiceDetails.created_at),
-                    locale: getLanguage() === 'es' ? 'es-HN' : 'en-US',
-                    clientName: reprintClient?.name,
-                    clientTaxId: reprintClient?.identification_number,
-                    lines: selectedInvoiceDetails.items.map(it => ({
-                      name: it.name || it.sku || it.product_id,
-                      sku: it.sku || null,
-                      quantity: it.quantity,
-                      unit_price: it.price,
-                      discount_amount: it.discount_amount ?? 0,
-                      tax_amount: it.tax_amount,
-                      tax_rate_value: it.tax_rate ?? null,
-                    })),
-                    grossSubtotal,
-                    discountAmount: selectedInvoiceDetails.discount_amount,
-                    taxAmount: selectedInvoiceDetails.tax_amount,
-                    total: selectedInvoiceDetails.total,
-                    sequence: selectedInvoiceDetails.sequence ?? null,
-                    isProvisional: selectedInvoiceDetails.is_synced === 0,
-                  }, receiptLabels());
-
-                  if (isTauri() && invoke) {
-                    const encoder = new TextEncoder();
-                    const payload = Array.from(encoder.encode(r));
-                    invoke('print_raw_escpos', { portPath: printerPort, payload })
-                      .then(() => setToast({ message: t('toastPrintSuccess'), type: 'success' }))
-                      .catch((e: any) => setToast({ message: t('toastPrintFail', { error: e.message || e }), type: 'error' }));
-                  } else {
-                    setToast({ message: t('toastRePrintTrigger'), type: 'success' });
-                  }
-                }}
+                onClick={() => reprintInvoice(selectedInvoiceDetails)}
                 className="flex-1 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition active:scale-95 glow-neutral"
               >
                 <Receipt className="w-4 h-4" /> {t('reprintReceiptButton')}
@@ -3587,11 +4112,11 @@ export default function DesktopPOS() {
                 {/* Meta details */}
                 <div className="grid grid-cols-2 gap-4 bg-zinc-50/50 dark:bg-zinc-950/40 p-4 rounded-2xl border border-zinc-200 dark:border-zinc-800/60">
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">Quote Reference</span>
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('quoteReference')}</span>
                     <span className="font-mono font-bold text-zinc-800 dark:text-zinc-200 break-all">{selectedQuoteDetails.id}</span>
                   </div>
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">Date Compiled</span>
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('dateCompiled')}</span>
                     <span className="text-zinc-700 dark:text-zinc-300 font-semibold">{new Date(selectedQuoteDetails.created_at).toLocaleString()}</span>
                   </div>
                   <div className="flex flex-col gap-0.5">
@@ -3599,7 +4124,7 @@ export default function DesktopPOS() {
                     <span className="font-bold text-orange-400">{new Date(selectedQuoteDetails.valid_until).toLocaleDateString()}</span>
                   </div>
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">Last Updated</span>
+                    <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase">{t('lastUpdated')}</span>
                     <span className="text-zinc-700 dark:text-zinc-300 font-semibold">{new Date(selectedQuoteDetails.updated_at).toLocaleString()}</span>
                   </div>
                 </div>
@@ -3666,6 +4191,13 @@ export default function DesktopPOS() {
             </div>
 
             <div className="flex gap-3 pt-6 border-t border-zinc-200 dark:border-zinc-900">
+              <button
+                type="button"
+                onClick={() => handleConvertQuoteToInvoice(selectedQuoteDetails)}
+                className="flex-1 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 active:scale-95 transition cursor-pointer"
+              >
+                <Receipt className="w-4 h-4" /> {t('convertToInvoice')}
+              </button>
               {selectedQuoteDetails.is_synced !== 1 && selectedQuoteDetails.sync_status !== 'syncing' && (
                 <button
                   type="button"
@@ -3730,9 +4262,9 @@ export default function DesktopPOS() {
                   onChange={(e) => setEditQuoteValidityDays(parseInt(e.target.value))}
                   className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-700 dark:text-zinc-300 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer"
                 >
-                  <option value={7}>7 {t('days') || 'días'}</option>
-                  <option value={15}>15 {t('days') || 'días'}</option>
-                  <option value={30}>30 {t('days') || 'días'}</option>
+                  <option value={7}>7 {t('days')}</option>
+                  <option value={15}>15 {t('days')}</option>
+                  <option value={30}>30 {t('days')}</option>
                 </select>
               </div>
 

@@ -1,4 +1,7 @@
 import Dexie, { type Table } from 'dexie';
+import { searchTokens } from './search_tokens';
+
+export { searchTokens };
 
 export interface LocalProduct {
   id: string;
@@ -14,6 +17,8 @@ export interface LocalProduct {
   is_active: number;
   quantity?: number;
   updated_at: string;
+  /** Maintained by {@link searchTokens}; never sent by the server. */
+  search_tokens?: string[];
   attributes?: {
     tags?: string | string[];
     [key: string]: any;
@@ -53,6 +58,7 @@ export interface LocalTaxRate {
   updated_at: string;
   calculation_type?: 'percentage' | 'fixed_amount';
   compound?: number | boolean;
+  is_default?: number | boolean;
   rules?: {
     exemptions?: Array<{
       type: 'customer_type' | 'product_category' | 'amount_threshold' | 'location';
@@ -75,11 +81,17 @@ export interface LocalPricingRule {
   updated_at: string;
 }
 
+/**
+ * Sync writes the server's JSON into these tables verbatim, so booleans arrive
+ * as `true`/`false` or as `1`/`0` depending on how the endpoint serialised
+ * them. The flags are typed for both rather than for whichever one was seen
+ * first; every read normalises.
+ */
 export interface LocalPriceList {
   id: string;
   name: string;
-  is_default: number;
-  is_active: number;
+  is_default: number | boolean;
+  is_active: number | boolean;
   default_discount: number;
   discount_type: 'percentage' | 'fixed';
   updated_at: string;
@@ -92,7 +104,22 @@ export interface LocalPriceListProduct {
   store_id: string | null;
   price: number;
   updated_at: string;
+  /**
+   * `store_id`, with the global case spelled as a string.
+   *
+   * IndexedDB drops records whose indexed property is null, so an override that
+   * applies to every store is invisible to a query on `store_id` — which makes
+   * it impossible to ask for "this store's overrides and the global ones" and
+   * forced the whole table to be read instead. Maintained by
+   * {@link priceListProductStoreKey}.
+   */
+  store_key?: string;
 }
+
+export const GLOBAL_STORE_KEY = '*';
+
+export const priceListProductStoreKey = (storeId: string | null | undefined): string =>
+  storeId ?? GLOBAL_STORE_KEY;
 
 export interface PendingInvoice {
   id: string; // client UUID or random UUID
@@ -135,10 +162,31 @@ export interface PendingInvoice {
     sku?: string | null;
     /** Snapshot, so a reprint names the product the way the receipt did. */
     name?: string | null;
+    /** What the price list gave, before any discount. Null when none applied. */
+    list_price?: number | null;
+    /** The product's own price when the line was rung. */
+    base_price?: number | null;
+    /**
+     * The discount the cashier typed, in whatever unit the tenant configures —
+     * not the resulting money off.
+     *
+     * discount_amount above is the total, which also contains whatever the
+     * pricing rules took off. Replaying that as a manual discount when the
+     * document is re-rung would double-count it, because the rules apply
+     * again; this is the only part that belongs to the person.
+     */
+    manual_discount_value?: number | null;
   }>;
   created_at: string;
   is_synced: number; // 0 = False, 1 = True
-  sync_status?: 'pending' | 'syncing' | 'synced' | 'failed';
+  /**
+   * 'failed' is a setback — the network or the server was unavailable, and the
+   * next sweep tries again. 'blocked' is a verdict: the server read this
+   * document and refused it, so re-sending the identical payload will be
+   * refused identically. Blocked documents are excluded from automatic retry
+   * and wait for someone to act on them.
+   */
+  sync_status?: 'pending' | 'syncing' | 'synced' | 'failed' | 'blocked';
   sync_error?: string | null;
   sync_attempts?: number;
   last_sync_attempt_at?: string | null;
@@ -171,18 +219,171 @@ export interface LocalQuote {
     sku?: string | null;
     /** Snapshot, so a reprint names the product the way the receipt did. */
     name?: string | null;
+    /** What the price list gave, before any discount. Null when none applied. */
+    list_price?: number | null;
+    /** The product's own price when the line was rung. */
+    base_price?: number | null;
+    /**
+     * The discount the cashier typed, in whatever unit the tenant configures —
+     * not the resulting money off.
+     *
+     * discount_amount above is the total, which also contains whatever the
+     * pricing rules took off. Replaying that as a manual discount when the
+     * document is re-rung would double-count it, because the rules apply
+     * again; this is the only part that belongs to the person.
+     */
+    manual_discount_value?: number | null;
   }>;
   created_at: string;
   updated_at: string;
   valid_until: string;
   notes?: string;
   is_synced?: number;
-  sync_status?: 'pending' | 'syncing' | 'synced' | 'failed';
+  /**
+   * 'failed' is a setback — the network or the server was unavailable, and the
+   * next sweep tries again. 'blocked' is a verdict: the server read this
+   * document and refused it, so re-sending the identical payload will be
+   * refused identically. Blocked documents are excluded from automatic retry
+   * and wait for someone to act on them.
+   */
+  sync_status?: 'pending' | 'syncing' | 'synced' | 'failed' | 'blocked';
   sync_error?: string | null;
   sync_attempts?: number;
   last_sync_attempt_at?: string | null;
   quote_number?: string;
   status?: string;
+}
+
+
+export interface ProductSearchOptions {
+  term?: string;
+  categoryId?: string | null;
+  activeOnly?: boolean;
+  limit?: number;
+}
+
+export interface ProductSearchResult {
+  products: LocalProduct[];
+  /** True when matches were discarded to honour `limit`. */
+  truncated: boolean;
+}
+
+const inStock = (p: LocalProduct) => Number(p.quantity ?? 0) > 0;
+
+const byStockThenName = (a: LocalProduct, b: LocalProduct) => {
+  if (inStock(a) !== inStock(b)) return inStock(a) ? -1 : 1;
+  return a.name.localeCompare(b.name);
+};
+
+/**
+ * Find products for the checkout grid and the catalogue tab.
+ *
+ * Both screens used to read the entire products table and filter it in
+ * JavaScript — 10,896 rows here and roughly 115,000 on the larger tenants,
+ * every keystroke, deserialising the image and store arrays neither screen was
+ * looking at.
+ *
+ * Searching now goes through the `search_tokens` multi-entry index, so Dexie
+ * only materialises rows whose words actually start with what was typed. Extra
+ * words in the term are applied to that much smaller candidate set.
+ *
+ * Browsing (an empty term) walks the `name` index and stops at `limit` instead
+ * of reading everything to sort it. That is a deliberate change of order: the
+ * grid used to list in-stock products first, which cannot be done without
+ * reading every row. Stock-first ordering is kept where it is affordable and
+ * still useful — within a search's results.
+ */
+export async function searchProducts(options: ProductSearchOptions = {}): Promise<ProductSearchResult> {
+  const { term = '', categoryId = null, activeOnly = false, limit = 100 } = options;
+
+  const passes = (p: LocalProduct) =>
+    (!activeOnly || Boolean(p.is_active)) &&
+    (!categoryId || p.category_id === categoryId);
+
+  const words = term.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+  if (words.length === 0) {
+    const browse = categoryId
+      ? db.products.where('category_id').equals(categoryId).filter(passes)
+      : db.products.orderBy('name').filter(passes);
+    const products = await browse.limit(limit + 1).toArray();
+    if (categoryId) products.sort((a, b) => a.name.localeCompare(b.name));
+    return { products: products.slice(0, limit), truncated: products.length > limit };
+  }
+
+  const [first, ...rest] = words;
+  const candidates = await db.products
+    .where('search_tokens')
+    .startsWithIgnoreCase(first)
+    .distinct()
+    .filter(p => passes(p) && rest.every(word =>
+      (p.search_tokens ?? searchTokens(p)).some(token => token.startsWith(word))
+    ))
+    .toArray();
+
+  candidates.sort(byStockThenName);
+  return { products: candidates.slice(0, limit), truncated: candidates.length > limit };
+}
+
+/**
+ * Find clients for the picker and the registry tab.
+ *
+ * The three call sites each read the whole clients table and filtered it in
+ * JavaScript. The picker additionally took `limit(50)` with no ordering, which
+ * on Dexie walks the primary key — a UUID — so its default list was fifty
+ * arbitrary clients rather than the fifty a cashier would look for.
+ */
+export async function searchClients(term: string, limit = 100): Promise<LocalClient[]> {
+  if (!term.trim()) return db.clients.orderBy('name').limit(limit).toArray();
+
+  const lower = term.toLowerCase();
+  const byName = await db.clients.where('name').startsWithIgnoreCase(term).limit(limit).toArray();
+  const byPhone = await db.clients.where('phone').startsWith(term).limit(limit).toArray();
+
+  const seen = new Set(byName.map(c => c.id));
+  const results = [...byName];
+  for (const client of byPhone) {
+    if (!seen.has(client.id)) { seen.add(client.id); results.push(client); }
+  }
+
+  if (results.length < limit) {
+    await db.clients.orderBy('name').until(() => results.length >= limit).each(client => {
+      if (seen.has(client.id)) return;
+      const matches = client.name.toLowerCase().includes(lower)
+        || (client.email?.toLowerCase().includes(lower) ?? false)
+        || (client.identification_number?.includes(term) ?? false);
+      if (matches) { seen.add(client.id); results.push(client); }
+    });
+  }
+
+  return results.slice(0, limit).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * The most recent documents from a table, newest first.
+ *
+ * Every list view read its whole table and threw away all but the first page.
+ * Invoices are never pruned after syncing, so a till doing 200 sales a day was
+ * deserialising thousands of records, each with its full item array, to show a
+ * hundred — on every render that touched the table.
+ */
+async function recentDocuments<T>(table: Table<T>, limit: number): Promise<T[]> {
+  return table.orderBy('created_at').reverse().limit(limit).toArray();
+}
+
+export const recentInvoices = (limit: number) => recentDocuments(db.pendingInvoices, limit);
+export const recentQuotes = (limit: number) => recentDocuments(db.quotes, limit);
+
+/**
+ * The price-list overrides a terminal bound to `storeId` can ever apply.
+ *
+ * The checkout screen held every override in React state — 216,000 rows on the
+ * larger tenants — re-materialised whenever any one of them changed, when a
+ * register can only ever price against its own store and the global entries.
+ */
+export async function overridesForStore(storeId: string | null): Promise<LocalPriceListProduct[]> {
+  const keys = storeId ? [storeId, GLOBAL_STORE_KEY] : [GLOBAL_STORE_KEY];
+  return db.priceListProducts.where('store_key').anyOf(keys).toArray();
 }
 
 class HondukashLocalDB extends Dexie {
@@ -257,6 +458,57 @@ class HondukashLocalDB extends Dexie {
         quote.sync_error ??= null;
         quote.sync_attempts ??= 0;
         quote.last_sync_attempt_at ??= null;
+      });
+    });
+    this.version(6).stores({
+      products: 'id, name, sku, barcode, category_id, *search_tokens',
+      clients: 'id, name, phone, price_list_id',
+      'tax-rates': 'id, name',
+      categories: 'id, name',
+      pendingInvoices: 'id, client_id, is_synced, sync_status, created_at',
+      syncState: 'key',
+      quotes: 'id, client_id, is_synced, sync_status, created_at',
+      priceLists: 'id, is_default, is_active',
+      priceListProducts: 'id, price_list_id, product_id, store_id, store_key',
+      pricingRules: 'id, name, rule_type, is_active',
+    }).upgrade(async transaction => {
+      await transaction.table('products').toCollection().modify(product => {
+        product.search_tokens = searchTokens(product);
+      });
+      await transaction.table('priceListProducts').toCollection().modify(override => {
+        override.store_key = priceListProductStoreKey(override.store_id);
+      });
+    });
+    /**
+     * Repairs a store_key that v6 may have left unset.
+     *
+     * Dexie runs a version's upgrade function once. A terminal that reached
+     * v6 while store_key was still being introduced keeps that version number
+     * and never revisits it, so the column stays undefined — and IndexedDB
+     * omits records whose indexed property is undefined, which would make
+     * every global price-list override invisible to the query that prices a
+     * sale. Cheap and idempotent, so it runs for everyone rather than trying
+     * to detect who needs it.
+     */
+    this.version(7).stores({
+      products: 'id, name, sku, barcode, category_id, *search_tokens',
+      clients: 'id, name, phone, price_list_id',
+      'tax-rates': 'id, name',
+      categories: 'id, name',
+      pendingInvoices: 'id, client_id, is_synced, sync_status, created_at',
+      syncState: 'key',
+      quotes: 'id, client_id, is_synced, sync_status, created_at',
+      priceLists: 'id, is_default, is_active',
+      priceListProducts: 'id, price_list_id, product_id, store_id, store_key',
+      pricingRules: 'id, name, rule_type, is_active',
+    }).upgrade(async transaction => {
+      await transaction.table('priceListProducts').toCollection().modify(override => {
+        if (override.store_key === undefined) {
+          override.store_key = priceListProductStoreKey(override.store_id);
+        }
+      });
+      await transaction.table('products').toCollection().modify(product => {
+        if (!product.search_tokens?.length) product.search_tokens = searchTokens(product);
       });
     });
   }

@@ -1,9 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { 
-  User, Lock, Server, QrCode, Wifi, WifiOff, 
-  Database, Sparkles, ArrowRight, Loader2, Key, Globe, ArrowLeft, Sun, Moon
+import {
+  User, Lock, Server, QrCode, ArrowRight, Loader2, Key, Globe, ArrowLeft, Sun, Moon
 } from 'lucide-react';
 import { db } from '../../lib/db';
 import api from '../../lib/axios';
@@ -277,82 +276,6 @@ export default function DesktopLogin() {
     } catch (err: unknown) {
       console.error(err);
       setError(getLoginErrorMessage(err, apiUrl, true));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Seed rich demo database and navigate to POS immediately
-  const handleDemoOfflineMode = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      await db.products.clear();
-      await db.clients.clear();
-      await db['tax-rates'].clear();
-      await db.categories.clear();
-      await db.pendingInvoices.clear();
-      await db.syncState.clear();
-
-      // Seed Tax Rates
-      const taxRates = [
-        { id: 'tax-15', name: 'Standard VAT (15%)', rate: 15, updated_at: new Date().toISOString() },
-        { id: 'tax-0', name: 'Exempt (0%)', rate: 0, updated_at: new Date().toISOString() },
-        { id: 'tax-10', name: 'Service Charge (10%)', rate: 10, updated_at: new Date().toISOString() },
-      ];
-      await db['tax-rates'].bulkPut(taxRates);
-
-      // Seed Categories
-      const categories = [
-        { id: 'cat-coffee', name: 'Espresso Coffee Drinks', updated_at: new Date().toISOString() },
-        { id: 'cat-beans', name: 'Roasted Coffee Beans', updated_at: new Date().toISOString() },
-        { id: 'cat-bakery', name: 'Fresh Bakery & Pastries', updated_at: new Date().toISOString() },
-        { id: 'cat-acc', name: 'Brewing Accessories', updated_at: new Date().toISOString() },
-      ];
-      await db.categories.bulkPut(categories);
-
-      // Seed Products
-      const products = [
-        { id: 'p-1', sku: 'ESP-SGL', name: 'Single Espresso Shot', description: 'Freshly pulled organic espresso shot', barcode: '880101', is_service: 0, base_price: 3.50, base_cost: 0.50, category_id: 'cat-coffee', tax_rate_id: 'tax-15', is_active: 1, updated_at: new Date().toISOString() },
-        { id: 'p-2', sku: 'CAP-LRG', name: 'Large Cappuccino', description: 'Double shot espresso with steamed milk foam', barcode: '880102', is_service: 0, base_price: 4.95, base_cost: 0.80, category_id: 'cat-coffee', tax_rate_id: 'tax-15', is_active: 1, updated_at: new Date().toISOString() },
-        { id: 'p-3', sku: 'AMR-MED', name: 'Medium Americano', description: 'Espresso shots with hot water', barcode: '880103', is_service: 0, base_price: 3.95, base_cost: 0.40, category_id: 'cat-coffee', tax_rate_id: 'tax-15', is_active: 1, updated_at: new Date().toISOString() },
-        { id: 'p-4', sku: 'ETH-BAG', name: 'Ethiopian Yirgacheffe Beans (250g)', description: 'Light roast single origin beans', barcode: '880201', is_service: 0, base_price: 18.00, base_cost: 8.50, category_id: 'cat-beans', tax_rate_id: 'tax-0', is_active: 1, updated_at: new Date().toISOString() },
-        { id: 'p-5', sku: 'COL-BAG', name: 'Colombian Supremo Beans (250g)', description: 'Medium roast full body beans', barcode: '880202', is_service: 0, base_price: 16.50, base_cost: 7.00, category_id: 'cat-beans', tax_rate_id: 'tax-0', is_active: 1, updated_at: new Date().toISOString() },
-        { id: 'p-6', sku: 'CR-BUTR', name: 'Butter Croissant', description: 'Flaky French butter pastry', barcode: '880301', is_service: 0, base_price: 3.25, base_cost: 0.90, category_id: 'cat-bakery', tax_rate_id: 'tax-10', is_active: 1, updated_at: new Date().toISOString() },
-        { id: 'p-7', sku: 'MUF-BLU', name: 'Blueberry Muffin', description: 'Freshly baked muffin with real blueberries', barcode: '880302', is_service: 0, base_price: 3.50, base_cost: 1.10, category_id: 'cat-bakery', tax_rate_id: 'tax-10', is_active: 1, updated_at: new Date().toISOString() },
-        { id: 'p-8', sku: 'DRP-V60', name: 'Hario V60 Dripper', description: 'Ceramic coffee dripper size 02', barcode: '880401', is_service: 0, base_price: 25.00, base_cost: 12.00, category_id: 'cat-acc', tax_rate_id: 'tax-15', is_active: 1, updated_at: new Date().toISOString() },
-        { id: 'p-9', sku: 'KTL-ELC', name: 'Electric Gooseneck Kettle', description: 'Temperature control water kettle', barcode: '880402', is_service: 0, base_price: 95.00, base_cost: 45.00, category_id: 'cat-acc', tax_rate_id: 'tax-15', is_active: 1, updated_at: new Date().toISOString() },
-      ];
-      await db.products.bulkPut(products);
-
-      // Seed Clients
-      const clients = [
-        { id: 'c-1', name: 'Walk-in Customer', email: null, phone: null, identification_number: 'GEN-01', updated_at: new Date().toISOString() },
-        { id: 'c-2', name: 'Sarah Connor', email: 'sconnor@cyberdyne.com', phone: '+1 555-0199', identification_number: 'ID-9021', updated_at: new Date().toISOString() },
-        { id: 'c-3', name: 'Marcus Aurelius', email: 'philosopher@rome.gov', phone: '+39 06-12345', identification_number: 'ID-7721', updated_at: new Date().toISOString() },
-        { id: 'c-4', name: 'Bruce Wayne', email: 'bruce@waynecorp.com', phone: '+1 732-9012', identification_number: 'ID-0007', updated_at: new Date().toISOString() },
-      ];
-      await db.clients.bulkPut(clients);
-
-      // Save auth details in syncState
-      await db.syncState.put({ key: 'token', value: 'demo_token_12345' });
-      await db.syncState.put({ key: 'user', value: { id: 'demo-user', name: 'John Cashier', role: 'Store Cashier' } });
-      await db.syncState.put({ key: 'store', value: { id: 'store-demo', name: 'Hondukash Cafe - Store Alpha', code: 'STA' } });
-      await db.syncState.put({ 
-        key: 'stores', 
-        value: [
-          { id: 'store-demo', name: 'Hondukash Cafe - Store Alpha', code: 'STA' },
-          { id: 'store-demo-2', name: 'Hondukash Cafe - Store Beta', code: 'STB' }
-        ] 
-      });
-      await db.syncState.put({ key: 'tenantCode', value: 'demo' });
-      await db.syncState.put({ key: 'apiUrl', value: 'http://localhost:8000' });
-      await db.syncState.put({ key: 'last_sync_timestamp', value: Math.floor(Date.now() / 1000) });
-
-      navigate('/pos');
-    } catch (err: any) {
-      console.error(err);
-      setError('Failed to seed local database mock files: ' + err.message);
     } finally {
       setLoading(false);
     }

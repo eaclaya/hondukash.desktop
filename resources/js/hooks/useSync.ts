@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import api from '../lib/axios';
-import { db } from '../lib/db';
+import { db, priceListProductStoreKey, searchTokens } from '../lib/db';
+import { isDueForRetry } from '../lib/sync_retry';
 
 // Module-level, not component state: POS.tsx's auto-sync interval never
 // checked the hook's `syncing` state before firing again, and a full sync
@@ -23,6 +24,7 @@ let syncInFlight = false;
 // live during a regression test.
 let pushInFlight: Promise<any> | null = null;
 let quotePushInFlight = false;
+
 
 function formatInvoiceSyncError(rawError: any): string {
   const itemErrors = rawError?.errors?.item_errors ?? rawError?.item_errors;
@@ -62,10 +64,27 @@ function formatRequestError(error: any): string {
       ? 'No se pudo conectar con el servidor. Verifique la conexión e inténtelo nuevamente.'
       : 'No hay conexión a internet. La factura permanece guardada para sincronizarla después.';
   }
-  if (error.response.status >= 500) {
-    return `El servidor encontró un error interno (HTTP ${error.response.status}). Inténtelo nuevamente más tarde.`;
+
+  const status = error.response.status;
+  const responseData = error.response.data;
+  const responseMessage = typeof responseData === 'string'
+    ? responseData.trim()
+    : responseData
+      ? formatInvoiceSyncError(responseData)
+      : '';
+
+  if (status === 401) {
+    return 'La sesión de la terminal venció o ya no es válida. Inicie sesión nuevamente antes de sincronizar.';
   }
-  return `No se pudo sincronizar la factura (HTTP ${error.response.status}). Inténtelo nuevamente.`;
+  if (status === 403) {
+    return `La terminal no tiene permiso para sincronizar facturas.${responseMessage ? ` ${responseMessage}` : ''}`;
+  }
+  if (status >= 500) {
+    return `El servidor encontró un error interno (HTTP ${status}).${responseMessage ? ` ${responseMessage}` : ' Inténtelo nuevamente más tarde.'}`;
+  }
+  return responseMessage
+    ? `La API rechazó la factura (HTTP ${status}): ${responseMessage}`
+    : `La API rechazó la factura (HTTP ${status}) sin indicar el motivo.`;
 }
 
 function formatQuoteSyncError(rawError: any): string {
@@ -232,13 +251,14 @@ export function useSync() {
                 if (at > -1) stores[at] = { id: storeId, price };
                 else stores.push({ id: storeId, price });
               }
-              const { stock, price_overrides, ...productFields } = row;
-              return {
+              const { stock: _stock, price_overrides: _priceOverrides, ...productFields } = row;
+              const merged = {
                 ...prev,
                 ...productFields,
                 stores,
                 quantity: row.stock ? Number(row.stock.quantity) : (prev?.quantity ?? 0),
               };
+              return { ...merged, search_tokens: searchTokens(merged) };
             });
             await db.products.bulkPut(products);
 
@@ -249,6 +269,7 @@ export function useSync() {
                 price_list_id: o.price_list_id,
                 product_id: row.id,
                 store_id: o.store_id || null,
+                store_key: priceListProductStoreKey(o.store_id || null),
                 price: Number(o.price),
               }))
             );
@@ -336,7 +357,16 @@ export function useSync() {
             upserts = normalizedQuotes;
           }
           if (upserts.length > 0) {
-            await table.bulkPut(upserts);
+            await table.bulkPut(
+              entityName === 'products'
+                ? upserts.map((row: any) => ({ ...row, search_tokens: searchTokens(row) }))
+                : entityName === 'price-list-products'
+                  ? upserts.map((row: any) => ({
+                      ...row,
+                      store_key: priceListProductStoreKey(row.store_id ?? null),
+                    }))
+                  : upserts
+            );
           }
         }
       });
@@ -518,10 +548,20 @@ export function useSync() {
     }
   };
 
+  /**
+   * Push queued sales to the server.
+   *
+   * Naming an invoiceId is the manual path — straight after a checkout, or a
+   * cashier retrying a rejected sale — and deliberately bypasses both the
+   * backoff and the 'blocked' gate, since a person asking for it now is a
+   * better signal than the schedule. A sweep with no id honours both.
+   */
   const pushLocalInvoicesInternal = async (invoiceId?: string) => {
+    const now = Date.now();
     const unsynced = invoiceId
       ? [await db.pendingInvoices.get(invoiceId)].filter((invoice): invoice is NonNullable<typeof invoice> => Boolean(invoice && invoice.is_synced === 0))
-      : await db.pendingInvoices.where('is_synced').equals(0).toArray();
+      : (await db.pendingInvoices.where('is_synced').equals(0).toArray())
+          .filter(invoice => isDueForRetry(invoice, now));
     if (unsynced.length === 0) return { success: true, count: 0, mappings: {} };
 
     const attemptTime = new Date().toISOString();
@@ -631,7 +671,7 @@ export function useSync() {
             } else {
               const invoiceError = errorForInvoice(invoice.id);
               await db.pendingInvoices.update(invoice.id, {
-                sync_status: 'failed',
+                sync_status: 'blocked',
                 sync_error: formatInvoiceSyncError(invoiceError)
               });
             }
@@ -670,11 +710,14 @@ export function useSync() {
     } catch (e: any) {
       console.error('Failed to sync offline invoices', e);
       const errMsg = formatRequestError(e);
+      const connectionError = !e?.response;
       await db.pendingInvoices.bulkUpdate(unsynced.map(invoice => ({
         key: invoice.id,
-        changes: { sync_status: 'failed', sync_error: errMsg }
+        changes: connectionError
+          ? { sync_status: 'pending', sync_error: null }
+          : { sync_status: 'failed', sync_error: errMsg }
       })));
-      return { success: false, error: errMsg };
+      return { success: false, error: errMsg, connectionError };
     }
   };
 
@@ -684,7 +727,9 @@ export function useSync() {
     }
     quotePushInFlight = true;
     try {
-      const unsynced = await db.quotes.where('is_synced').equals(0).toArray();
+      const quoteRetryNow = Date.now();
+      const unsynced = (await db.quotes.where('is_synced').equals(0).toArray())
+        .filter(quote => isDueForRetry(quote, quoteRetryNow));
       if (unsynced.length === 0) return { success: true, count: 0 };
 
       const attemptTime = new Date().toISOString();
@@ -757,7 +802,7 @@ export function useSync() {
             } else {
               const quoteError = errors.find((error: any) => error.local_id === quote.id);
               await db.quotes.update(quote.id, {
-                sync_status: 'failed',
+                sync_status: 'blocked',
                 sync_error: formatQuoteSyncError(quoteError),
               });
             }
@@ -775,11 +820,14 @@ export function useSync() {
         };
       } catch (error: any) {
         const message = formatRequestError(error).replace(/factura/g, 'cotización');
+        const connectionError = !error?.response;
         await db.quotes.bulkUpdate(unsynced.map(quote => ({
           key: quote.id,
-          changes: { sync_status: 'failed', sync_error: message },
+          changes: connectionError
+            ? { sync_status: 'pending' as const, sync_error: null }
+            : { sync_status: 'failed' as const, sync_error: message },
         })));
-        return { success: false, count: 0, error: message };
+        return { success: false, count: 0, error: message, connectionError };
       }
     } finally {
       quotePushInFlight = false;

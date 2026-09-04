@@ -1,0 +1,47 @@
+/**
+ * When a queued document may be pushed to the server again.
+ *
+ * Kept apart from useSync so the policy can be tested without a Dexie or axios
+ * instance, and so the two rules below are stated in one place rather than
+ * implied by the shape of a query.
+ */
+
+/**
+ * How long to wait after a failed push before trying again, indexed by the
+ * number of attempts already made. The last entry repeats forever.
+ *
+ * There was no schedule at all: every unsynced document was re-posted on each
+ * three-minute sweep regardless of how many times it had already been refused,
+ * so a sale the server would never accept re-posted twenty times an hour
+ * indefinitely. sync_attempts was counted and displayed but never consulted.
+ */
+export const RETRY_BACKOFF_MS = [0, 30_000, 120_000, 600_000, 1_800_000, 3_600_000];
+
+export const backoffFor = (attempts: number): number =>
+  RETRY_BACKOFF_MS[Math.min(Math.max(attempts, 0), RETRY_BACKOFF_MS.length - 1)];
+
+export type SyncableDoc = {
+  sync_status?: string;
+  sync_attempts?: number;
+  last_sync_attempt_at?: string | null;
+};
+
+/**
+ * Whether an automatic sweep should pick this document up now.
+ *
+ * 'blocked' means the server read the document and refused it, so the identical
+ * payload will be refused identically — only a person, or a change on the
+ * server, can move it forward. Everything else waits out its backoff.
+ *
+ * An unreadable or future timestamp counts as due. A clock that jumped forward
+ * would otherwise stall every queued sale on the terminal for as long as the
+ * skew, which is a far worse failure than one early retry.
+ */
+export const isDueForRetry = (doc: SyncableDoc, now: number): boolean => {
+  if (doc.sync_status === 'blocked') return false;
+  if (!doc.last_sync_attempt_at) return true;
+  const since = now - Date.parse(doc.last_sync_attempt_at);
+  if (!Number.isFinite(since)) return true;
+  if (since < 0) return true;
+  return since >= backoffFor(doc.sync_attempts || 0);
+};

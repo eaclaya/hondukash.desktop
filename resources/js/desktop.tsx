@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { HashRouter, Routes, Route } from 'react-router-dom';
 import DesktopLogin from './pages/desktop/Login';
 import DesktopPOS from './pages/desktop/POS';
+import ErrorBoundary from './components/ErrorBoundary';
 import { initTheme } from './lib/theme';
 import './css/app.css';
 
@@ -11,11 +12,13 @@ initTheme();
 
 ReactDOM.createRoot(document.getElementById('desktop-root')!).render(
   <React.StrictMode>
-    <HashRouter>
-      <Routes>
-        <Route path="/" element={<DesktopLogin />} />
-        <Route path="/pos" element={<DesktopPOS />} />
-      </Routes>
-    </HashRouter>
+    <ErrorBoundary>
+      <HashRouter>
+        <Routes>
+          <Route path="/" element={<DesktopLogin />} />
+          <Route path="/pos" element={<DesktopPOS />} />
+        </Routes>
+      </HashRouter>
+    </ErrorBoundary>
   </React.StrictMode>
 );
