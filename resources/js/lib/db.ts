@@ -42,6 +42,8 @@ export interface LocalClient {
   updated_at: string;
   type?: string | null;
   tags?: string[];
+  salesman_id?: string | null;
+  salesman_type?: 'user' | 'employee' | null;
 }
 
 export interface LocalCategory {
@@ -135,6 +137,18 @@ export interface PendingInvoice {
    * between a sale being rung and it reaching the server.
    */
   payment_account_id?: string | null;
+  /** The register this terminal held when the sale was rung; the server verifies the claim on push. */
+  cash_session_id?: string | null;
+  /** Cash handed over for a cash tender, so the receipt and the server both know the change given. */
+  cash_tendered?: number | null;
+  salesman_id?: string | null;
+  salesman_type?: 'user' | 'employee' | null;
+  salesman_name?: string | null;
+  /**
+   * Why the server accepted this sale but held its cash for review, e.g. a register that
+   * closed before the sale synced. The sale is recorded; a supervisor settles the cash.
+   */
+  sync_warning?: string | null;
   /**
    * The authorisation that numbered this invoice, as the server reported it.
    *

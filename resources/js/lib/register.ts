@@ -1,0 +1,211 @@
+import api from './axios';
+import { accountsForMethod, type PaymentConfiguration } from './payments';
+
+/**
+ * The register a terminal takes cash into, as the server describes it.
+ *
+ * The server decides whether a register is owed, which drawers may be opened and
+ * which account a drawer deposits to; this module only reads those answers and
+ * refuses to proceed on anything malformed.
+ */
+
+export interface RegisterDrawer {
+  id: string;
+  identifier: string | null;
+  name: string | null;
+  deposit_account_id: string | null;
+}
+
+export interface RegisterSession {
+  id: string;
+  session_number: string | null;
+  store_id: string;
+  status: string;
+  drawer: RegisterDrawer | null;
+  opened_at: string | null;
+  opening_amount: number;
+  closed_at: string | null;
+  closing_amount: number | null;
+  expected_amount: number | null;
+  variance: number | null;
+  cashier_id: string | null;
+  cashier_name: string | null;
+}
+
+/** A register as this terminal holds it: the server session plus the cashier it belongs to. */
+export interface HeldRegister extends RegisterSession {
+  user_id: string;
+  user_name: string | null;
+}
+
+export interface RegisterStatus {
+  enabled: boolean;
+  on_duty: boolean;
+  require_open_register: boolean;
+  own_session: RegisterSession | null;
+  openable_drawers: RegisterDrawer[];
+  store_sessions: RegisterSession[];
+}
+
+/**
+ * A user who owes no register sells here without their own. Their cash lands in the store's
+ * open register they chose, as on the web; with none chosen, cash stays unavailable.
+ */
+export interface RegisterWaiver {
+  user_id: string;
+  store_id: string;
+  session?: RegisterSession | null;
+}
+
+export const cashManagementEnabled = (config: any): boolean => config?.features?.cash_management === true;
+
+const isString = (value: unknown): value is string => typeof value === 'string' && value !== '';
+const numberOrNull = (value: unknown): number | null => (value === null || value === undefined || !Number.isFinite(Number(value)) ? null : Number(value));
+
+function readDrawer(value: any): RegisterDrawer | null {
+  if (!isString(value?.id)) return null;
+  return {
+    id: value.id,
+    identifier: typeof value.identifier === 'string' ? value.identifier : null,
+    name: typeof value.name === 'string' ? value.name : null,
+    deposit_account_id: isString(value.deposit_account_id) ? value.deposit_account_id : null,
+  };
+}
+
+export function readRegisterSession(value: any): RegisterSession | null {
+  if (!isString(value?.id) || !isString(value?.store_id) || !isString(value?.status)) return null;
+  return {
+    id: value.id,
+    session_number: typeof value.session_number === 'string' ? value.session_number : null,
+    store_id: value.store_id,
+    status: value.status,
+    drawer: readDrawer(value.drawer),
+    opened_at: typeof value.opened_at === 'string' ? value.opened_at : null,
+    opening_amount: Number(value.opening_amount ?? 0),
+    closed_at: typeof value.closed_at === 'string' ? value.closed_at : null,
+    closing_amount: numberOrNull(value.closing_amount),
+    expected_amount: numberOrNull(value.expected_amount),
+    variance: numberOrNull(value.variance),
+    cashier_id: isString(value.cashier_id) ? value.cashier_id : null,
+    cashier_name: typeof value.cashier_name === 'string' ? value.cashier_name : null,
+  };
+}
+
+export function readRegisterStatus(value: any): RegisterStatus {
+  const own = readRegisterSession(value?.own_session);
+  return {
+    enabled: value?.enabled === true,
+    on_duty: value?.on_duty === true,
+    require_open_register: value?.require_open_register === true,
+    own_session: own && own.status === 'open' ? own : null,
+    openable_drawers: Array.isArray(value?.openable_drawers)
+      ? value.openable_drawers.map(readDrawer).filter((drawer: RegisterDrawer | null): drawer is RegisterDrawer => drawer !== null)
+      : [],
+    store_sessions: Array.isArray(value?.store_sessions)
+      ? value.store_sessions.map(readRegisterSession).filter((open: RegisterSession | null): open is RegisterSession => open !== null && open.status === 'open')
+      : [],
+  };
+}
+
+/**
+ * The shared register cash keeps landing in after the store's registers were re-read.
+ *
+ * The chosen one while it is still open; otherwise the only open register, which is where the
+ * web would post; otherwise none, so the cashier picks again rather than cash being guessed.
+ */
+export function sharedRegisterAfter(status: RegisterStatus, current: RegisterSession | null | undefined): RegisterSession | null {
+  const stillOpen = current ? status.store_sessions.find(open => open.id === current.id) : undefined;
+  if (stillOpen) return stillOpen;
+  return status.store_sessions.length === 1 ? status.store_sessions[0] : null;
+}
+
+export async function fetchRegisterStatus(storeId: string): Promise<RegisterStatus> {
+  const response = await api.get('/api/v1/register', { params: { store_id: storeId } });
+  return readRegisterStatus(response.data);
+}
+
+export async function openRegister(input: { storeId: string; drawerId: string; openingAmount: number; clientUuid: string }): Promise<RegisterSession> {
+  const response = await api.post('/api/v1/register/open', {
+    store_id: input.storeId,
+    drawer_id: input.drawerId,
+    opening_amount: input.openingAmount,
+    client_uuid: input.clientUuid,
+  });
+  const session = readRegisterSession(response.data?.session);
+  if (!session || session.status !== 'open' || session.store_id !== input.storeId) {
+    throw new Error('Register unavailable');
+  }
+  return session;
+}
+
+export async function closeRegister(sessionId: string, countedAmount: number, notes?: string): Promise<RegisterSession> {
+  const response = await api.post(`/api/v1/register/${sessionId}/close`, {
+    counted_amount: countedAmount,
+    ...(notes ? { notes } : {}),
+  });
+  const session = readRegisterSession(response.data?.session);
+  if (!session || session.id !== sessionId || session.status === 'open') throw new Error('Register close unavailable');
+  return session;
+}
+
+export const holdRegister = (session: RegisterSession, user: { id: string; name?: string | null }): HeldRegister => ({
+  ...session,
+  user_id: user.id,
+  user_name: user.name ?? null,
+});
+
+/**
+ * The account cash taken into this register posts to: the drawer's own deposit
+ * account, and only when the server also lists it for the cash method.
+ */
+export function registerCashAccount(config: PaymentConfiguration, register: RegisterSession | null | undefined): string | null {
+  const accountId = register?.drawer?.deposit_account_id;
+  const cashMethod = config.methods.find(method => method.value === config.cash_method);
+  if (!accountId || !cashMethod) return null;
+  return accountsForMethod(config, cashMethod).some(account => account.id === accountId) ? accountId : null;
+}
+
+/**
+ * Whether this terminal is held by somebody else's open register.
+ *
+ * One terminal holds one open register: a different cashier signs in only after it is
+ * closed, or handed over from the web and cleared here by someone allowed to close it.
+ */
+export function heldByAnotherCashier(held: HeldRegister | null | undefined, userId: string | null | undefined): boolean {
+  return Boolean(held?.id && userId && held.user_id !== userId);
+}
+
+export const canClearAnotherCashiersRegister = (user: any): boolean =>
+  Array.isArray(user?.permissions) && user.permissions.includes('cash_management:close_other_session');
+
+/**
+ * Whether the terminal may start selling for this user at this store.
+ *
+ * Without cash management the terminal needs a cash account bound. With it, the user
+ * holds their own open register here, or owes none and chose to sell without one.
+ */
+export function terminalReady(input: {
+  config: any;
+  storeId: string | null | undefined;
+  userId: string | null | undefined;
+  held: HeldRegister | null | undefined;
+  waiver: RegisterWaiver | null | undefined;
+  paymentConfig: PaymentConfiguration;
+  hasCashBinding: boolean;
+}): boolean {
+  if (!input.storeId || !input.userId) return false;
+  if (!cashManagementEnabled(input.config)) return input.hasCashBinding;
+
+  if (input.held?.id) {
+    return input.held.user_id === input.userId
+      && input.held.store_id === input.storeId
+      && registerCashAccount(input.paymentConfig, input.held) !== null;
+  }
+
+  return input.waiver?.user_id === input.userId && input.waiver.store_id === input.storeId;
+}
+
+/** ESC p 0: pulse the cash drawer connected to the receipt printer. */
+export const DRAWER_KICK: number[] = [0x1b, 0x70, 0x00, 0x19, 0xfa];
+
+export const newClientUuid = (): string => crypto.randomUUID();

@@ -1,7 +1,10 @@
+import { settledLineTotal, settledSubtotal } from '../lib/money';
+import { catalogBelongsToAnotherStore, STORE_SCOPED_SYNC_KEYS, storeQuantity } from '../lib/store_catalog';
+import { canonicalPaymentMethod } from '../lib/payments';
 import { useState } from 'react';
 import api from '../lib/axios';
 import { db, priceListProductStoreKey, searchTokens } from '../lib/db';
-import { isDueForRetry } from '../lib/sync_retry';
+import { isDueForRetry, statusAfterRejection, statusAfterRequestFailure } from '../lib/sync_retry';
 
 // Module-level, not component state: POS.tsx's auto-sync interval never
 // checked the hook's `syncing` state before firing again, and a full sync
@@ -134,16 +137,6 @@ function formatQuoteSyncError(rawError: any): string {
  * roughly 3ms to produce and ~180ms to travel.
  */
 const SYNC_PAGE_SIZE = 2000;
-
-/**
- * The till's payment buttons, in the vocabulary the payment service expects.
- * Sending the button's own label would fail the method validation.
- */
-const SERVER_PAYMENT_METHOD: Record<string, string> = {
-  CASH: 'cash',
-  CARD: 'credit_card',
-  TRANSFER: 'bank_transfer',
-};
 
 export function useSync() {
   const [syncing, setSyncing] = useState(false);
@@ -299,7 +292,7 @@ export function useSync() {
                 ...prev,
                 ...productFields,
                 stores,
-                quantity: row.stock ? Number(row.stock.quantity) : (prev?.quantity ?? 0),
+                quantity: storeQuantity(row),
               };
               return { ...merged, search_tokens: searchTokens(merged) };
             });
@@ -362,7 +355,14 @@ export function useSync() {
                 discount_amount: inv.discount_amount,
                 price_list_id: (inv as any).price_list_id ?? null,
                 sequence: (inv as any).sequence ?? null,
-                payment_method: (inv.payment_type || 'CASH').toUpperCase(),
+                payment_method: canonicalPaymentMethod(inv.payment_method ?? existing?.payment_method ?? ''),
+                payment_account_id: inv.payment_account_id ?? existing?.payment_account_id ?? null,
+                cash_session_id: inv.cash_session_id ?? existing?.cash_session_id ?? null,
+                cash_tendered: existing?.cash_tendered ?? null,
+                salesman_id: existing?.salesman_id ?? null,
+                salesman_type: existing?.salesman_type ?? null,
+                salesman_name: existing?.salesman_name ?? null,
+                sync_warning: existing?.sync_warning ?? null,
                 invoice_number: inv.invoice_number,
                 payment_type: inv.payment_type,
                 items: Array.isArray(inv.items) ? inv.items : (existing?.items || []),
@@ -460,6 +460,11 @@ export function useSync() {
 
       const configResponse = await api.get('/api/v1/config');
       await db.syncState.put({ key: 'config', value: configResponse.data });
+
+      const pulledForStore = (await db.syncState.get('last_sync_store_id'))?.value;
+      if (catalogBelongsToAnotherStore(pulledForStore, storeId)) {
+        await db.syncState.bulkDelete([...STORE_SCOPED_SYNC_KEYS]);
+      }
 
       const lastSyncRecord = await db.syncState.get('last_sync_timestamp');
       const lastSyncTimestamp = lastSyncRecord?.value;
@@ -565,6 +570,9 @@ export function useSync() {
       }
 
       await db.syncState.put({ key: 'last_sync_timestamp', value: newestTimestamp });
+      if (!failedEntities.some(entity => entity === 'catalog' || entity === 'products' || entity === 'product-stores')) {
+        await db.syncState.put({ key: 'last_sync_store_id', value: storeId });
+      }
       if (failedEntities.length > 0) {
         await db.syncState.put({ key: 'last_sync_status', value: 'partial' });
         await db.syncState.put({ key: 'last_sync_error', value: `Failed to sync: ${failedEntities.join(', ')}` });
@@ -641,7 +649,7 @@ export function useSync() {
     // Map each unsynced invoice to the format expected by the Laravel backend
     const createdInvoices = unsynced.map(invoice => {
       const issueDate = new Date(invoice.created_at).toISOString().split('T')[0];
-      const invoiceSubtotal = (invoice as any).subtotal ?? (invoice.total - invoice.tax_amount + invoice.discount_amount);
+      const invoiceSubtotal = settledSubtotal(invoice.total, invoice.tax_amount);
 
       let finalClientId = invoice.client_id;
       if ((finalClientId === 'c-1' || finalClientId.length < 10) && defaultClientId) {
@@ -650,6 +658,7 @@ export function useSync() {
 
       return {
         id: invoice.id,
+        client_uuid: invoice.id,
         client_id: finalClientId,
         payment_type: invoice.payment_method.toLowerCase() === 'credit' ? 'credit' : 'cash',
         issue_date: issueDate,
@@ -663,15 +672,18 @@ export function useSync() {
         // so every till sale sat in receivables as unpaid. Omitted rather than
         // sent half-filled when the terminal has no account for the method —
         // the server only creates a payment when both are present.
+        occurred_at: invoice.created_at,
+        ...(invoice.cash_session_id ? { cash_session_id: invoice.cash_session_id } : {}),
+        ...(invoice.salesman_id ? { salesman_id: invoice.salesman_id, salesman_type: invoice.salesman_type ?? undefined } : {}),
         payment: invoice.payment_account_id
           ? {
-              method: SERVER_PAYMENT_METHOD[invoice.payment_method] ?? 'cash',
+              method: canonicalPaymentMethod(invoice.payment_method),
               account_id: invoice.payment_account_id,
               amount: invoice.total,
+              ...(invoice.cash_tendered ? { cash_tendered: invoice.cash_tendered } : {}),
             }
           : undefined,
         items: invoice.items.map(item => {
-          const itemSubtotal = item.price * item.quantity;
           const taxRate = (item as any).tax_rate ?? 0;
           const itemDiscount = (item as any).discount_amount ?? 0;
           return {
@@ -683,7 +695,7 @@ export function useSync() {
             tax_amount: item.tax_amount,
             tax_rate: taxRate,
             price_list_id: (item as any).price_list_id ?? null,
-            total: itemSubtotal - itemDiscount + item.tax_amount
+            total: item.total ?? settledLineTotal(item.price, item.quantity, itemDiscount, item.tax_amount),
           };
         })
       };
@@ -701,6 +713,9 @@ export function useSync() {
       
       const idMappings = response.data.id_mappings || {};
       const errors = response.data.errors || [];
+      const warnings: any[] = Array.isArray(response.data.warnings) ? response.data.warnings : [];
+      const warningForInvoice = (invoiceId: string): string | null =>
+        warnings.find((warning: any) => warning?.local_id === invoiceId)?.message ?? null;
       const errorForInvoice = (invoiceId: string) => {
         if (Array.isArray(errors)) {
           return errors.find((error: any) => error?.local_id === invoiceId) ?? errors[0];
@@ -723,12 +738,13 @@ export function useSync() {
                 sequence: mapping.sequence ?? null,
                 is_synced: 1,
                 sync_status: 'synced',
-                sync_error: null
+                sync_error: null,
+                sync_warning: warningForInvoice(invoice.id),
               });
             } else {
               const invoiceError = errorForInvoice(invoice.id);
               await db.pendingInvoices.update(invoice.id, {
-                sync_status: 'blocked',
+                sync_status: statusAfterRejection(invoiceError),
                 sync_error: formatInvoiceSyncError(invoiceError)
               });
             }
@@ -737,7 +753,7 @@ export function useSync() {
 
         const successCount = unsynced.filter(invoice => idMappings[invoice.id]?.server_id).length;
         if (successCount === unsynced.length) {
-          return { success: true, count: unsynced.length, mappings: idMappings };
+          return { success: true, count: unsynced.length, mappings: idMappings, warnings };
         } else {
           const failureCount = unsynced.length - successCount;
           const firstFailedInvoice = unsynced.find(invoice => !idMappings[invoice.id]?.server_id);
@@ -768,11 +784,12 @@ export function useSync() {
       console.error('Failed to sync offline invoices', e);
       const errMsg = formatRequestError(e);
       const connectionError = !e?.response;
+      const status = statusAfterRequestFailure(e?.response?.status);
       await db.pendingInvoices.bulkUpdate(unsynced.map(invoice => ({
         key: invoice.id,
         changes: connectionError
           ? { sync_status: 'pending', sync_error: null }
-          : { sync_status: 'failed', sync_error: errMsg }
+          : { sync_status: status, sync_error: errMsg }
       })));
       return { success: false, error: errMsg, connectionError };
     }
@@ -809,12 +826,13 @@ export function useSync() {
           : quote.client_id;
         return {
           id: quote.id,
+          client_uuid: quote.id,
           client_id: clientId,
           client_server_id: clientId,
           status: quote.status || 'draft',
           issue_date: quote.created_at.split('T')[0],
           expiry_date: quote.valid_until.split('T')[0],
-          subtotal: quote.total - quote.tax_amount + quote.discount_amount,
+          subtotal: settledSubtotal(quote.total, quote.tax_amount),
           tax_amount: quote.tax_amount,
           discount_amount: quote.discount_amount,
           price_list_id: quote.price_list_id ?? null,
@@ -829,7 +847,7 @@ export function useSync() {
             tax_amount: item.tax_amount,
             tax_rate: item.tax_rate,
             price_list_id: item.price_list_id ?? null,
-            total: item.total ?? (item.price * item.quantity + item.tax_amount - (item.discount_amount || 0)),
+            total: item.total ?? settledLineTotal(item.price, item.quantity, item.discount_amount || 0, item.tax_amount),
           })),
         };
       });
@@ -859,7 +877,7 @@ export function useSync() {
             } else {
               const quoteError = errors.find((error: any) => error.local_id === quote.id);
               await db.quotes.update(quote.id, {
-                sync_status: 'blocked',
+                sync_status: statusAfterRejection(quoteError),
                 sync_error: formatQuoteSyncError(quoteError),
               });
             }
@@ -878,11 +896,12 @@ export function useSync() {
       } catch (error: any) {
         const message = formatRequestError(error).replace(/factura/g, 'cotización');
         const connectionError = !error?.response;
+        const status = statusAfterRequestFailure(error?.response?.status);
         await db.quotes.bulkUpdate(unsynced.map(quote => ({
           key: quote.id,
           changes: connectionError
             ? { sync_status: 'pending' as const, sync_error: null }
-            : { sync_status: 'failed' as const, sync_error: message },
+            : { sync_status: status, sync_error: message },
         })));
         return { success: false, count: 0, error: message, connectionError };
       }

@@ -1,0 +1,119 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+vi.mock('./axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
+import api from './axios';
+import {
+  closeRegister, fetchRegisterStatus, heldByAnotherCashier, holdRegister, openRegister,
+  readRegisterStatus, registerCashAccount, sharedRegisterAfter, terminalReady,
+} from './register';
+import { readPaymentConfiguration } from './payments';
+
+const paymentConfig = readPaymentConfiguration({
+  cash_method: 'cash',
+  methods: [
+    { value: 'cash', label: 'Efectivo', account_ids: ['till'] },
+    { value: 'credit_card', label: 'Tarjeta', account_ids: ['bank'] },
+  ],
+  accounts: [{ id: 'till', label: '1110 Caja' }, { id: 'bank', label: '1121 Banco' }],
+});
+
+const session = {
+  id: 'session', session_number: 'S-1', store_id: 'store', status: 'open',
+  drawer: { id: 'drawer', identifier: 'CAJ-1', name: 'Caja 1', deposit_account_id: 'till' },
+  opened_at: '2026-09-16T08:00:00-06:00', opening_amount: 500, closed_at: null,
+  closing_amount: null, expected_amount: null, variance: null,
+};
+
+const enabled = { features: { cash_management: true } };
+
+beforeEach(() => vi.clearAllMocks());
+
+describe('register status', () => {
+  it('resumes only an open own register and keeps only well-formed drawers', () => {
+    const status = readRegisterStatus({
+      enabled: true, on_duty: true, own_session: session,
+      openable_drawers: [{ id: 'd1', name: 'Caja', deposit_account_id: 'till' }, { name: 'no id' }],
+    });
+    expect(status.own_session?.id).toBe('session');
+    expect(status.openable_drawers.map(d => d.id)).toEqual(['d1']);
+    expect(readRegisterStatus({ own_session: { ...session, status: 'closed' } }).own_session).toBeNull();
+  });
+
+  it('asks the server for the store it is about to sell in', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: { enabled: false } });
+    expect((await fetchRegisterStatus('store')).enabled).toBe(false);
+    expect(api.get).toHaveBeenCalledWith('/api/v1/register', { params: { store_id: 'store' } });
+  });
+});
+
+describe('a shared register for somebody on no register list', () => {
+  const open = (id: string) => ({ ...session, id, cashier_id: 'cashier', cashier_name: 'Cajero' });
+  const status = (ids: string[]) => readRegisterStatus({ enabled: true, on_duty: false, store_sessions: ids.map(open) });
+
+  it('reads the store open registers with their cashier and drops any that is not open', () => {
+    const read = readRegisterStatus({ enabled: true, store_sessions: [open('a'), { ...open('b'), status: 'closed' }, { id: 'broken' }] });
+    expect(read.store_sessions.map(entry => [entry.id, entry.cashier_name])).toEqual([['a', 'Cajero']]);
+  });
+
+  it('keeps the chosen register while it is open', () => {
+    expect(sharedRegisterAfter(status(['a', 'b']), open('b'))?.id).toBe('b');
+  });
+
+  it('moves to the only open register once the chosen one closes, and to none when several remain', () => {
+    expect(sharedRegisterAfter(status(['c']), open('b'))?.id).toBe('c');
+    expect(sharedRegisterAfter(status(['a', 'c']), open('b'))).toBeNull();
+    expect(sharedRegisterAfter(status([]), open('b'))).toBeNull();
+  });
+});
+
+describe('opening and closing', () => {
+  it('opens with the counted float and a retry key, and accepts only an open register for that store', async () => {
+    vi.mocked(api.post).mockResolvedValue({ data: { session } });
+    expect((await openRegister({ storeId: 'store', drawerId: 'drawer', openingAmount: 500, clientUuid: 'k' })).id).toBe('session');
+    expect(api.post).toHaveBeenCalledWith('/api/v1/register/open', { store_id: 'store', drawer_id: 'drawer', opening_amount: 500, client_uuid: 'k' });
+
+    vi.mocked(api.post).mockResolvedValue({ data: { session: { ...session, store_id: 'other' } } });
+    await expect(openRegister({ storeId: 'store', drawerId: 'drawer', openingAmount: 0, clientUuid: 'k' })).rejects.toThrow();
+  });
+
+  it('refuses a close answer that still reads open', async () => {
+    vi.mocked(api.post).mockResolvedValue({ data: { session: { ...session, status: 'closed', closing_amount: 480, expected_amount: 500, variance: -20 } } });
+    expect((await closeRegister('session', 480)).variance).toBe(-20);
+
+    vi.mocked(api.post).mockResolvedValue({ data: { session } });
+    await expect(closeRegister('session', 480)).rejects.toThrow();
+  });
+});
+
+describe('where cash posts', () => {
+  it('uses the drawer deposit account only when the server lists it for cash', () => {
+    expect(registerCashAccount(paymentConfig, session)).toBe('till');
+    expect(registerCashAccount(paymentConfig, { ...session, drawer: { ...session.drawer, deposit_account_id: 'bank' } })).toBeNull();
+    expect(registerCashAccount(paymentConfig, { ...session, drawer: null })).toBeNull();
+  });
+});
+
+describe('who the terminal belongs to', () => {
+  const held = holdRegister(session, { id: 'ana', name: 'Ana' });
+
+  it('is held against a different cashier but not against its own', () => {
+    expect(heldByAnotherCashier(held, 'luis')).toBe(true);
+    expect(heldByAnotherCashier(held, 'ana')).toBe(false);
+    expect(heldByAnotherCashier(null, 'luis')).toBe(false);
+  });
+
+  it('sells without cash management once a cash account is bound', () => {
+    const base = { storeId: 'store', userId: 'ana', held: null, waiver: null, paymentConfig };
+    expect(terminalReady({ ...base, config: {}, hasCashBinding: true })).toBe(true);
+    expect(terminalReady({ ...base, config: {}, hasCashBinding: false })).toBe(false);
+  });
+
+  it('with cash management sells only from the users own register at this store, or an explicit waiver', () => {
+    const base = { config: enabled, storeId: 'store', userId: 'ana', waiver: null, paymentConfig, hasCashBinding: false };
+    expect(terminalReady({ ...base, held })).toBe(true);
+    expect(terminalReady({ ...base, held, userId: 'luis' })).toBe(false);
+    expect(terminalReady({ ...base, held, storeId: 'other' })).toBe(false);
+    expect(terminalReady({ ...base, held: null })).toBe(false);
+    expect(terminalReady({ ...base, held: null, waiver: { user_id: 'ana', store_id: 'store' } })).toBe(true);
+    expect(terminalReady({ ...base, held: null, waiver: { user_id: 'ana', store_id: 'other' } })).toBe(false);
+  });
+});

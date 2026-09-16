@@ -45,3 +45,29 @@ export const isDueForRetry = (doc: SyncableDoc, now: number): boolean => {
   if (since < 0) return true;
   return since >= backoffFor(doc.sync_attempts || 0);
 };
+
+export type PushRejection = {
+  code?: string;
+  retryable?: boolean;
+} | null | undefined;
+
+/**
+ * The queue state for a document the server answered about but did not write.
+ *
+ * Only a rejection the server marks retryable (no register open yet, a server
+ * fault) waits out its backoff; anything else is refused identically next time.
+ */
+export const statusAfterRejection = (rejection: PushRejection): 'failed' | 'blocked' =>
+  rejection?.retryable === true ? 'failed' : 'blocked';
+
+/**
+ * The queue state after a push request that failed as a whole.
+ *
+ * No response is a connection problem and stays pending. A timeout, rate limit,
+ * expired login or server fault is retried; any other refusal of the request is blocked.
+ */
+export const statusAfterRequestFailure = (httpStatus: number | undefined): 'pending' | 'failed' | 'blocked' => {
+  if (httpStatus === undefined) return 'pending';
+  if (httpStatus >= 500 || [401, 408, 425, 429].includes(httpStatus)) return 'failed';
+  return 'blocked';
+};

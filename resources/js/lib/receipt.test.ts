@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildReceiptText, RECEIPT_WIDTH, type ReceiptDocument, type ReceiptLabels } from './receipt';
+import { buildReceiptText, buildRegisterCloseText, RECEIPT_WIDTH, type ReceiptDocument, type ReceiptLabels } from './receipt';
 
 /**
  * The receipt is the only artefact of a sale the customer takes away, and the
@@ -36,6 +36,9 @@ const LABELS: ReceiptLabels = {
   balance: 'SALDO',
   notes: 'NOTAS',
   provisional: '*** DOCUMENTO PROVISIONAL ***',
+  seller: 'Vendedor',
+  tendered: 'EFECTIVO RECIBIDO',
+  change: 'CAMBIO',
 };
 
 function doc(overrides: Partial<ReceiptDocument> = {}): ReceiptDocument {
@@ -306,5 +309,41 @@ describe('paper width', () => {
     expect(receipt).toContain('NOTAS');
     expect(receipt).toContain('Entregado');
     expect(receipt).toContain('previo');
+  });
+});
+
+describe('who sold it and the change handed back', () => {
+  it('names the seller apart from the cashier', () => {
+    const text = buildReceiptText(doc({ cashierName: 'Ana', sellerName: 'EMP-2 — Luis' }), LABELS);
+    expect(text).toContain('Cajero: Ana');
+    expect(text).toContain('Vendedor: EMP-2 — Luis');
+  });
+
+  it('prints cash tendered and change only when cash was tendered', () => {
+    const withCash = buildReceiptText(doc({ tenderedAmount: 200, changeAmount: 82 }), LABELS);
+    expect(withCash).toMatch(/EFECTIVO RECIBIDO:\s+200\.00/);
+    expect(withCash).toMatch(/CAMBIO:\s+82\.00/);
+    expect(buildReceiptText(doc(), LABELS)).not.toContain('CAMBIO');
+  });
+});
+
+describe('register close report', () => {
+  const labels = {
+    title: 'Cierre de caja', store: 'Tienda', register: 'Caja', session: 'Sesión', cashier: 'Cajero',
+    openedAt: 'Apertura', closedAt: 'Cierre', openingAmount: 'Fondo inicial', countedAmount: 'Contado',
+    expectedAmount: 'Esperado', variance: 'Diferencia', status: 'Estado', signature: 'Firma del cajero',
+  };
+
+  it('prints the servers figures and fits the paper', () => {
+    const text = buildRegisterCloseText({
+      storeName: 'Centro', registerName: 'Caja 1', sessionNumber: 'S-7', cashierName: 'Ana',
+      openedAt: '2026-09-16T08:00:00Z', closedAt: '2026-09-16T17:00:00Z',
+      openingAmount: 500, countedAmount: 1480, expectedAmount: 1500, variance: -20, statusLabel: 'Pendiente de conciliación',
+    }, labels);
+
+    expect(text).toMatch(/Contado:\s+1480\.00/);
+    expect(text).toMatch(/Esperado:\s+1500\.00/);
+    expect(text).toMatch(/Diferencia:\s+-20\.00/);
+    for (const line of text.split('\n')) expect(line.length).toBeLessThanOrEqual(RECEIPT_WIDTH);
   });
 });

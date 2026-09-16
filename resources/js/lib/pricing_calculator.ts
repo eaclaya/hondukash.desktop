@@ -1,3 +1,5 @@
+import { cents, percentageTax } from './money';
+
 // TypeScript Reference Implementation of the Offline Pricing Calculator
 // This code aligns 1-to-1 with the Laravel backend calculation logic.
 
@@ -220,7 +222,7 @@ export class OfflinePricingCalculator {
         preResolved
       );
 
-      grossSubtotal += lineResult.quantity * lineResult.unit_price;
+      grossSubtotal += this.cents(lineResult.quantity * lineResult.unit_price);
       netSubtotal += lineResult.line_subtotal;
       netTax += lineResult.tax_amount;
       netDiscount += lineResult.discount_amount;
@@ -264,18 +266,18 @@ export class OfflinePricingCalculator {
     }
 
     Object.keys(rulesSummary).forEach(id => {
-      rulesSummary[id].total_discount_amount = this.round(rulesSummary[id].total_discount_amount, 4);
+      rulesSummary[id].total_discount_amount = this.cents(rulesSummary[id].total_discount_amount);
     });
 
     return {
       applied_rules: Object.values(rulesSummary),
       items: results,
       totals: {
-        gross_subtotal: this.round(grossSubtotal, 4),
-        subtotal: this.round(netSubtotal, 4),
-        discount: this.round(netDiscount, 4),
-        tax_amount: this.round(netTax, 4),
-        total: this.round(netSubtotal + netTax, 4),
+        gross_subtotal: this.cents(grossSubtotal),
+        subtotal: this.cents(netSubtotal),
+        discount: this.cents(netDiscount),
+        tax_amount: this.cents(netTax),
+        total: this.cents(this.cents(netSubtotal) + this.cents(netTax)),
       },
     };
   }
@@ -430,7 +432,7 @@ export class OfflinePricingCalculator {
 
       if (perUnitDiscount <= 0) continue;
 
-      const lineDiscount = this.round(perUnitDiscount * quantity, 4);
+      const lineDiscount = this.cents(perUnitDiscount * quantity);
       let discountPercentage: number | null = null;
       let displayText = '';
 
@@ -491,7 +493,7 @@ export class OfflinePricingCalculator {
       if (this.settings.discount_applies_to === 'base_price' && priceWasModified) {
         // Ignored
       } else if (manualDiscountType === 'percentage') {
-        manualDiscount = this.round(unitPrice * quantity * (manualDiscountValue / 100), 4);
+        manualDiscount = this.cents(unitPrice * quantity * (manualDiscountValue / 100));
       } else {
         let fixedAmount = manualDiscountValue;
         if (this.settings.tax_inclusive_pricing) {
@@ -500,7 +502,7 @@ export class OfflinePricingCalculator {
             fixedAmount = fixedAmount / (1 + taxRateVal / 100);
           }
         }
-        manualDiscount = this.round(fixedAmount, 4);
+        manualDiscount = this.cents(fixedAmount);
       }
 
       if (manualDiscount > 0) {
@@ -518,7 +520,7 @@ export class OfflinePricingCalculator {
     }
 
     const existingDiscount = Math.max(item.discount_amount || 0, 0);
-    let totalDiscount = Math.min(existingDiscount + rulesDiscount + manualDiscount, quantity * unitPrice);
+    let totalDiscount = this.cents(Math.min(existingDiscount + rulesDiscount + manualDiscount, quantity * unitPrice));
 
     const costPrice = product ? product.base_cost : null;
     let belowCost = false;
@@ -526,13 +528,14 @@ export class OfflinePricingCalculator {
     if (costPrice !== null && costPrice > 0 && quantity > 0 && !this.settings.can_deep_discount) {
       const maxAllowedDiscount = Math.max((unitPrice - costPrice) * quantity, 0);
       if (totalDiscount > maxAllowedDiscount + 0.001) {
-        totalDiscount = this.round(maxAllowedDiscount, 4);
+        totalDiscount = this.cents(maxAllowedDiscount);
         belowCost = true;
       }
     }
 
-    const lineSubtotal = Math.max(quantity * unitPrice - totalDiscount, 0);
-    const taxDetails = this.resolveItemTax(product, item, lineSubtotal, quantity);
+    const lineNet = Math.max(quantity * unitPrice - totalDiscount, 0);
+    const lineSubtotal = this.cents(lineNet);
+    const taxDetails = this.resolveItemTax(product, item, lineNet, quantity);
 
     return {
       index: item.index,
@@ -540,10 +543,10 @@ export class OfflinePricingCalculator {
       sku,
       quantity,
       unit_price: unitPrice,
-      discount_amount: this.round(totalDiscount, 4),
+      discount_amount: totalDiscount,
       tax_amount: taxDetails.amount,
-      line_subtotal: this.round(lineSubtotal, 4),
-      line_total: this.round(lineSubtotal + taxDetails.amount, 4),
+      line_subtotal: lineSubtotal,
+      line_total: this.cents(lineSubtotal + taxDetails.amount),
       applied_rules: appliedRules,
       price_list_price: hasListPrice ? priceListPrice : null,
       price_list_id: item.price_list_id || null,
@@ -741,9 +744,9 @@ export class OfflinePricingCalculator {
   private calculateTaxFromRate(type: string | null, rateValue: number | null, lineSubtotal: number, quantity: number): number {
     if (!type || rateValue === null) return 0;
     if (type === 'fixed_amount') {
-      return this.round(Math.max(rateValue * Math.max(quantity, 1), 0), 4);
+      return this.cents(Math.max(rateValue * Math.max(quantity, 1), 0));
     }
-    return this.round(Math.max(lineSubtotal * (rateValue / 100), 0), 4);
+    return percentageTax(lineSubtotal, rateValue, this.settings.tax_inclusive_pricing);
   }
 
   private resolveItemTaxRateValue(item: any, product: CachedProduct | null): number {
@@ -820,12 +823,12 @@ export class OfflinePricingCalculator {
     for (const item of items) {
       const quantity = item.quantity || 0;
       const unitPrice = item.unit_price || 0;
-      const discount = item.discount_amount || 0;
-      const taxAmount = item.tax_amount || 0;
-      subtotal += Math.max(quantity * unitPrice - discount, 0);
+      const discount = this.cents(item.discount_amount || 0);
+      const taxAmount = this.cents(item.tax_amount || 0);
+      subtotal += this.cents(Math.max(quantity * unitPrice - discount, 0));
       tax += taxAmount;
     }
-    return { subtotal: this.round(subtotal, 4), tax: this.round(tax, 4) };
+    return { subtotal: this.cents(subtotal), tax: this.cents(tax) };
   }
 
   private buildClientContext(client: CachedClient | null): any {
@@ -853,32 +856,8 @@ export class OfflinePricingCalculator {
     return isNaN(parsed) ? fallback : parsed;
   }
 
-  /**
-   * Round half away from zero over the shortest round-trip decimal
-   * representation, which is what PHP 8.4's round() does.
-   *
-   * Scaling by Math.pow(10, decimals) is not usable here: the multiplication
-   * carries its own representation error and can invent a .5 boundary that the
-   * value never sat on. 99.999 * 0.15 is 14.999849999999999 on both sides, but
-   * multiplying by 1e4 gives exactly 149998.5, so the client stored 14.9999
-   * where the server stored 14.9998. Number.prototype.toString() yields the
-   * same shortest decimal PHP rounds against, so cutting that string keeps the
-   * two in step. Verified against PHP over 5000 randomised money values.
-   */
-  private round(val: number, decimals: number): number {
-    if (!Number.isFinite(val)) return val;
-    const sign = val < 0 ? -1 : 1;
-    const abs = Math.abs(val);
-    const digits = abs.toString();
-    if (digits.indexOf('e') !== -1) return sign * Number(abs.toFixed(decimals));
-
-    const point = digits.indexOf('.');
-    if (point === -1 || digits.length - point - 1 <= decimals) return val;
-
-    const cut = point + decimals;
-    let rounded = Number(digits.slice(0, cut + 1));
-    if (digits.charCodeAt(cut + 1) - 48 >= 5) rounded += Math.pow(10, -decimals);
-
-    return sign * Number(rounded.toFixed(decimals));
+  /** Money on a sales document settles to whole cents, as App\Support\Pricing\Money does on the server. */
+  private cents(val: number): number {
+    return cents(val);
   }
 }
