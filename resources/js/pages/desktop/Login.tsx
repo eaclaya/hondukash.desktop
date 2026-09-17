@@ -6,6 +6,10 @@ import {
 } from 'lucide-react';
 import { db } from '../../lib/db';
 import api from '../../lib/axios';
+import { PaymentAccountFields } from '../../components/desktop/PaymentAccountFields';
+import { RegisterSetup } from '../../components/desktop/RegisterSetup';
+import { cashManagementEnabled, terminalReady } from '../../lib/register';
+import { readPaymentConfiguration, paymentConfigurationNeedsUpdate, availablePaymentMethods, cashPaymentConfiguration, validPaymentBindings, hasCashBinding, type PaymentConfiguration, type PaymentBindings } from '../../lib/payments';
 import { t, getLanguage, setLanguage } from '../../lib/i18n';
 import { getTheme, setTheme, type Theme } from '../../lib/theme';
 
@@ -59,16 +63,13 @@ export default function DesktopLogin() {
   // Step navigation: 'tenant' | 'credentials'
   const [step, setStep] = useState<'tenant' | 'credentials' | 'terminal'>('tenant');
 
-  // The terminal binding. A register is tied to one store and one account per
-  // payment method for the life of the session — changing either mid-shift
-  // would post takings to the wrong place with nothing on the sale recording
-  // which was in force at the time.
   const [availableStores, setAvailableStores] = useState<any[]>([]);
-  const [availableAccounts, setAvailableAccounts] = useState<any[]>([]);
+  const [paymentConfig, setPaymentConfig] = useState<PaymentConfiguration>({ methods: [], accounts: [] });
+  const [appConfig, setAppConfig] = useState<any>(null);
+  const [signedInUser, setSignedInUser] = useState<any>(null);
   const [selectedStoreId, setSelectedStoreId] = useState('');
-  const [cashAccountId, setCashAccountId] = useState('');
-  const [cardAccountId, setCardAccountId] = useState('');
-  const [transferAccountId, setTransferAccountId] = useState('');
+  const [paymentConfigError, setPaymentConfigError] = useState<string | null>(null);
+  const [paymentBindings, setPaymentBindings] = useState<PaymentBindings>({});
   const [tenantCode, setTenantCode] = useState('merchant');
   
   // Credentials States
@@ -107,62 +108,52 @@ export default function DesktopLogin() {
     };
   }, []);
 
-  /**
-   * Move to the binding step, loading the accounts it offers.
-   *
-   * The account list rides on the app config rather than the auth response, so
-   * it is read from what the last sync stored and only fetched when that is
-   * missing — a terminal completing this step after an update should not need
-   * to be online again just to name its drawer.
-   */
   const enterTerminalSetup = async (stores: any[], primaryStore: any) => {
     setAvailableStores(stores || []);
     setSelectedStoreId(primaryStore?.id || (stores?.length === 1 ? stores[0].id : ''));
 
-    let accounts: any[] = [];
+    const cached = await db.syncState.get('config');
+    let fullConfig = cached?.value ?? null;
+    let rawPayments = fullConfig?.payments;
+    let config = readPaymentConfiguration(rawPayments);
+    let loadError: string | null = null;
+    setSignedInUser((await db.syncState.get('user'))?.value ?? null);
     try {
-      const cached = await db.syncState.get('config');
-      accounts = cached?.value?.payments?.accounts || [];
-      if (accounts.length === 0) {
-        const response = await api.get('/api/v1/config');
-        await db.syncState.put({ key: 'config', value: response.data });
-        accounts = response.data?.payments?.accounts || [];
-      }
+      const response = await api.get('/api/v1/config');
+      await db.syncState.put({ key: 'config', value: response.data });
+      fullConfig = response.data;
+      rawPayments = response.data?.payments;
+      config = readPaymentConfiguration(rawPayments);
     } catch (err) {
-      console.error('Could not load payment accounts', err);
+      if (axios.isAxiosError(err) && [401, 403].includes(err.response?.status || 0)) throw err;
+      loadError = t('paymentConfigurationLoadFailed');
     }
-    setAvailableAccounts(accounts);
-
+    setPaymentConfigError(paymentConfigurationNeedsUpdate(rawPayments)
+      ? t('paymentConfigurationBackendUpdate') : loadError);
+    setPaymentConfig(config);
+    setAppConfig(fullConfig);
     const existing = await db.syncState.get('paymentAccounts');
-    if (existing?.value) {
-      setCashAccountId(existing.value.cash || '');
-      setCardAccountId(existing.value.credit_card || '');
-      setTransferAccountId(existing.value.bank_transfer || '');
-    }
-
+    setPaymentBindings(validPaymentBindings(config, existing?.value || {}));
     setStep('terminal');
   };
 
-  const handleTerminalConfirm = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleTerminalConfirm = async () => {
     const store = availableStores.find(s => s.id === selectedStoreId);
-    if (!store || !cashAccountId || !cardAccountId) return;
+    if (!store || !hasCashBinding(paymentConfig, paymentBindings)) return;
 
-    setLoading(true);
-    try {
-      await db.syncState.put({ key: 'store', value: store });
-      await db.syncState.put({
-        key: 'paymentAccounts',
-        value: {
-          cash: cashAccountId,
-          credit_card: cardAccountId,
-          bank_transfer: transferAccountId || null,
-        },
-      });
-      navigate('/pos');
-    } finally {
-      setLoading(false);
-    }
+    await db.syncState.put({ key: 'store', value: store });
+    await db.syncState.put({
+      key: 'paymentAccounts',
+      value: validPaymentBindings(paymentConfig, paymentBindings),
+    });
+    navigate('/pos');
+  };
+
+  const handleRegisterReady = async () => {
+    const store = availableStores.find(s => s.id === selectedStoreId);
+    if (!store) return;
+    await db.syncState.put({ key: 'store', value: store });
+    navigate('/pos');
   };
 
   // A session that predates the binding lands straight on this step: the token
@@ -170,14 +161,32 @@ export default function DesktopLogin() {
   // their password again to name an account.
   useEffect(() => {
     (async () => {
-      const [token, bound, storesRow, storeRow] = await Promise.all([
+      const [token, bound, storesRow, storeRow, configRow, sessionRow, waiverRow, userRow] = await Promise.all([
         db.syncState.get('token'),
         db.syncState.get('paymentAccounts'),
         db.syncState.get('stores'),
         db.syncState.get('store'),
+        db.syncState.get('config'),
+        db.syncState.get('cashSession'),
+        db.syncState.get('registerWaiver'),
+        db.syncState.get('user'),
       ]);
-      if (token?.value && !bound?.value) {
-        await enterTerminalSetup(storesRow?.value || [], storeRow?.value || null);
+      const storedPayments = readPaymentConfiguration(configRow?.value?.payments);
+      const ready = terminalReady({
+        config: configRow?.value,
+        storeId: storeRow?.value?.id,
+        userId: userRow?.value?.id,
+        held: sessionRow?.value,
+        waiver: waiverRow?.value,
+        paymentConfig: storedPayments,
+        hasCashBinding: hasCashBinding(storedPayments, bound?.value || {}),
+      });
+      if (token?.value && !ready) {
+        try {
+          await enterTerminalSetup(storesRow?.value || [], storeRow?.value || null);
+        } catch (err) {
+          setError(getLoginErrorMessage(err, apiUrl));
+        }
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -351,14 +360,14 @@ export default function DesktopLogin() {
 
           {step === 'terminal' ? (
             /* STEP 3: Bind this terminal to a store and its accounts */
-            <form onSubmit={handleTerminalConfirm} className="flex flex-col gap-5">
+            <div className="flex flex-col gap-5">
               <div className="flex flex-col gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                   <Server className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
                   <span>{t('terminalBindingHeader')}</span>
                 </div>
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-normal">
-                  {t('terminalBindingDescription')}
+                  {t(cashManagementEnabled(appConfig) ? 'registerSetupDescription' : 'terminalBindingDescription')}
                 </p>
               </div>
 
@@ -379,59 +388,37 @@ export default function DesktopLogin() {
                 </select>
               </div>
 
-              <div className="flex flex-col gap-2">
-                <label className="text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">
-                  {t('cashAccountLabel')}
-                </label>
-                <select
-                  required
-                  value={cashAccountId}
-                  onChange={(e) => setCashAccountId(e.target.value)}
-                  className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-800 dark:text-zinc-300 text-xs focus:border-zinc-900 dark:focus:border-zinc-100 outline-none transition"
+              {cashManagementEnabled(appConfig) ? (
+                selectedStoreId && signedInUser?.id
+                  ? <RegisterSetup key={selectedStoreId} storeId={selectedStoreId} user={signedInUser} paymentConfig={paymentConfig} onReady={handleRegisterReady} />
+                  : <p className="text-xs text-zinc-500">{t('registerPickStoreFirst')}</p>
+              ) : <>
+              <PaymentAccountFields config={cashPaymentConfiguration(paymentConfig)} bindings={paymentBindings} onChange={setPaymentBindings} unavailableMessage={paymentConfigError || undefined} />
+              {availablePaymentMethods(cashPaymentConfiguration(paymentConfig)).length === 0 && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={async () => {
+                    setLoading(true);
+                    setError(null);
+                    try {
+                      await enterTerminalSetup(availableStores, availableStores.find(store => store.id === selectedStoreId));
+                    } catch (err) {
+                      setError(getLoginErrorMessage(err, apiUrl));
+                    } finally {
+                      setLoading(false);
+                    }
+                  }}
+                  className="text-sm font-semibold text-indigo-600 disabled:opacity-50"
                 >
-                  <option value="">{t('selectAccountPlaceholder')}</option>
-                  {availableAccounts.filter(a => a.is_cash_account).map(a => (
-                    <option key={a.id} value={a.id}>{a.label}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex flex-col gap-2">
-                <label className="text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">
-                  {t('cardAccountLabel')}
-                </label>
-                <select
-                  required
-                  value={cardAccountId}
-                  onChange={(e) => setCardAccountId(e.target.value)}
-                  className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-800 dark:text-zinc-300 text-xs focus:border-zinc-900 dark:focus:border-zinc-100 outline-none transition"
-                >
-                  <option value="">{t('selectAccountPlaceholder')}</option>
-                  {availableAccounts.filter(a => a.is_bank_account).map(a => (
-                    <option key={a.id} value={a.id}>{a.label}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex flex-col gap-2">
-                <label className="text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">
-                  {t('transferAccountLabel')} <span className="normal-case font-normal text-zinc-400">({t('optionalLabel')})</span>
-                </label>
-                <select
-                  value={transferAccountId}
-                  onChange={(e) => setTransferAccountId(e.target.value)}
-                  className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-800 dark:text-zinc-300 text-xs focus:border-zinc-900 dark:focus:border-zinc-100 outline-none transition"
-                >
-                  <option value="">{t('transferAccountNone')}</option>
-                  {availableAccounts.filter(a => a.is_bank_account).map(a => (
-                    <option key={a.id} value={a.id}>{a.label}</option>
-                  ))}
-                </select>
-              </div>
+                  {t('paymentConfigurationRetry')}
+                </button>
+              )}
 
               <button
-                type="submit"
-                disabled={loading || !selectedStoreId || !cashAccountId || !cardAccountId}
+                type="button"
+                onClick={handleTerminalConfirm}
+                disabled={loading || !selectedStoreId || !hasCashBinding(paymentConfig, paymentBindings)}
                 className="w-full mt-2 bg-zinc-950 hover:bg-zinc-900 disabled:bg-zinc-800 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 dark:disabled:bg-zinc-200 disabled:opacity-50 font-semibold py-3 px-4 rounded-xl text-sm flex items-center justify-center gap-2 hover:shadow-md active:scale-[0.98] transition cursor-pointer"
               >
                 {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : (
@@ -441,7 +428,8 @@ export default function DesktopLogin() {
                   </>
                 )}
               </button>
-            </form>
+              </>}
+            </div>
           ) : step === 'tenant' ? (
             /* STEP 1: Tenant Code Form */
             <form onSubmit={handleTenantNext} className="flex flex-col gap-5">

@@ -51,3 +51,9 @@ exists in one locale only will render as the raw key for the other.
 3. **Tests**: `npm test`
 
 Fix anything these report before committing.
+
+## API-owned data
+
+Follow the API-owned data rule in AGENTS.md. Business options, payment methods,
+deposit accounts, labels, and eligibility must come from the API. Never invent
+client-side fallback records or duplicate backend eligibility rules.

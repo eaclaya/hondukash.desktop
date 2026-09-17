@@ -1,12 +1,24 @@
+import { PaymentAccountFields } from '../../components/desktop/PaymentAccountFields';
+import { CloseRegisterDialog } from '../../components/desktop/CloseRegisterDialog';
+import { CollectPendingPanel } from '../../components/desktop/CollectPendingPanel';
+import {
+  cashManagementEnabled, DRAWER_KICK, fetchRegisterStatus, registerCashAccount, sharedRegisterAfter, terminalReady,
+  type HeldRegister, type RegisterSession, type RegisterWaiver,
+} from '../../lib/register';
+import { canPickSeller, defaultSeller, readSellerSettings } from '../../lib/seller';
+import { changeFor } from '../../lib/collections';
+import { cents } from '../../lib/money';
+import { catalogBelongsToAnotherStore } from '../../lib/store_catalog';
+import { readPaymentConfiguration, availablePaymentMethods as getAvailablePaymentMethods, accountsForMethod, cashPaymentConfiguration, validPaymentBindings, hasCashBinding, canonicalPaymentMethod, type PaymentBindings } from '../../lib/payments';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { 
   Search, Plus, Minus, Trash2, Settings, RefreshCw, UserPlus, 
-  Receipt, CreditCard, DollarSign, Check, X, Landmark,
+  Receipt, CreditCard, Check, X,
   Store, BookOpen, Database, LogOut, Wifi, WifiOff, CheckCircle2, Globe,
   ShoppingBag, Package, Users, FileText, Eye, ShieldCheck,
-  User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft, MoreVertical
+  User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft, MoreVertical, Wallet, Lock
 } from 'lucide-react';
 import { db, overridesForStore, recentInvoices, recentQuotes, searchClients, searchProducts, type LocalProduct, type LocalClient, type LocalPriceList, type PendingInvoice, type LocalQuote } from '../../lib/db';
 import { useSync } from '../../hooks/useSync';
@@ -173,7 +185,7 @@ export default function DesktopPOS() {
   };
 
   // Navigation tab: 'checkout' | 'products' | 'clients' | 'invoices' | 'quotes'
-  const [activeTab, setActiveTab] = useState<'checkout' | 'products' | 'clients' | 'invoices' | 'quotes' | 'sync'>('checkout');
+  const [activeTab, setActiveTab] = useState<'checkout' | 'products' | 'clients' | 'invoices' | 'quotes' | 'sync' | 'collect'>('checkout');
 
   // Checkout View States
   const [checkoutSearchInput, setCheckoutSearchInput] = useState('');
@@ -192,15 +204,23 @@ export default function DesktopPOS() {
   const [cartMenuOpen, setCartMenuOpen] = useState(false);
   const priceListTouchedRef = useRef(false);
   const billingInputRef = useRef<HTMLInputElement>(null);
-  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'TRANSFER'>('CASH');
+  const [paymentMethod, setPaymentMethod] = useState<string>('');
+  const [checkoutAccountId, setCheckoutAccountId] = useState('');
 
   // The accounts this terminal posts takings to, fixed at login. A register
   // that could repoint its drawer mid-shift would split one day's takings
   // across accounts with nothing on the sale saying which was in force.
-  const [paymentAccounts, setPaymentAccounts] = useState<{ cash?: string; credit_card?: string; bank_transfer?: string | null } | null>(null);
+  const [paymentAccounts, setPaymentAccounts] = useState<PaymentBindings>({});
+
+  const heldRegister = useLiveQuery(async () => (await db.syncState.get('cashSession'))?.value ?? null, [], null) as HeldRegister | null;
+  const registerWaiver = useLiveQuery(async () => (await db.syncState.get('registerWaiver'))?.value ?? null, [], null) as RegisterWaiver | null;
+  const cashRegister: RegisterSession | null = heldRegister ?? registerWaiver?.session ?? null;
+  const [closingRegister, setClosingRegister] = useState<HeldRegister | null>(null);
+  const [cashTendered, setCashTendered] = useState('');
+  const [sellerId, setSellerId] = useState('');
 
   // App Configurations & Price Lists
-  const [appConfig, setAppConfig] = useState<any>(null);
+  const appConfig = useLiveQuery(async () => (await db.syncState.get('config'))?.value ?? null);
   const [selectedPriceListId, setSelectedPriceListId] = useState<string>('');
   const priceLists = useLiveQuery(() => db.priceLists.toArray()) || [];
   const priceListProducts = useLiveQuery(
@@ -287,9 +307,7 @@ export default function DesktopPOS() {
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
   const [showRebindPanel, setShowRebindPanel] = useState(false);
   const [rebindStoreId, setRebindStoreId] = useState('');
-  const [rebindCash, setRebindCash] = useState('');
-  const [rebindCard, setRebindCard] = useState('');
-  const [rebindTransfer, setRebindTransfer] = useState('');
+  const [rebindAccounts, setRebindAccounts] = useState<PaymentBindings>({});
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [lastPrintedReceipt, setLastPrintedReceipt] = useState('');
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
@@ -353,6 +371,16 @@ export default function DesktopPOS() {
       }
     }
   }, [clients, selectedClientId]);
+
+  const catalogStoreId = useLiveQuery(async () => (await db.syncState.get('last_sync_store_id'))?.value ?? null, [], undefined);
+  const catalogIsForAnotherStore = Boolean(activeStore?.id) && catalogStoreId !== undefined && catalogBelongsToAnotherStore(catalogStoreId, activeStore.id);
+
+  // Stock and store prices on the terminal belong to the store they were pulled for, so a
+  // store change re-pulls the catalogue at once instead of selling against another store's stock.
+  useEffect(() => {
+    if (!isOnline || !activeStore?.id || !catalogIsForAnotherStore) return;
+    pullAllData(activeStore.id);
+  }, [isOnline, activeStore?.id, catalogIsForAnotherStore]);
 
   // Background Automatic Sync (runs every 3 minutes if online)
   useEffect(() => {
@@ -505,21 +533,30 @@ export default function DesktopPOS() {
       const printerPortRecord = await db.syncState.get('printerPort');
       const configRecord = await db.syncState.get('config');
       const accountsRecord = await db.syncState.get('paymentAccounts');
+      const sessionRecord = await db.syncState.get('cashSession');
+      const waiverRecord = await db.syncState.get('registerWaiver');
+      const storedPayments = readPaymentConfiguration(configRecord?.value?.payments);
 
-      // A terminal that predates the binding, or was never bound, has nowhere
-      // to post a payment — it finishes setup before it can sell.
-      if (!accountsRecord?.value?.cash || !accountsRecord?.value?.credit_card) {
+      // A terminal that was never bound, or whose register is not this user's, finishes setup before it can sell.
+      if (!terminalReady({
+        config: configRecord?.value,
+        storeId: storeRecord?.value?.id,
+        userId: userRecord?.value?.id,
+        held: sessionRecord?.value,
+        waiver: waiverRecord?.value,
+        paymentConfig: storedPayments,
+        hasCashBinding: hasCashBinding(storedPayments, accountsRecord?.value || {}),
+      })) {
         navigate('/');
         return;
       }
-      setPaymentAccounts(accountsRecord.value);
+      setPaymentAccounts(accountsRecord?.value || {});
 
       if (storesRecord?.value) setAssignedStores(storesRecord.value);
       if (userRecord?.value) setCurrentUser(userRecord.value);
       if (storeRecord?.value) setActiveStore(storeRecord.value);
       if (apiUrlRecord?.value) setApiUrl(apiUrlRecord.value);
       if (printerPortRecord?.value) setPrinterPort(printerPortRecord.value);
-      if (configRecord?.value) setAppConfig(configRecord.value);
     };
 
     loadAuth();
@@ -815,9 +852,97 @@ export default function DesktopPOS() {
 
   const activePriceLists = useMemo(() => priceLists.filter(isActivePriceList), [priceLists]);
 
-  const paymentAccountOptions = appConfig?.payments?.accounts ?? [];
-  const cashAccountOptions = paymentAccountOptions.filter((a: any) => a.is_cash_account);
-  const bankAccountOptions = paymentAccountOptions.filter((a: any) => a.is_bank_account);
+  const paymentConfig = useMemo(() => readPaymentConfiguration(appConfig?.payments), [appConfig]);
+  const boundPaymentAccounts = validPaymentBindings(paymentConfig, paymentAccounts);
+  const registerMode = cashManagementEnabled(appConfig);
+  const registerCashAccountId = registerCashAccount(paymentConfig, cashRegister);
+  const cashAccountId = registerMode ? registerCashAccountId : (boundPaymentAccounts[paymentConfig.cash_method || ''] ?? null);
+  const availablePaymentMethods = useMemo(
+    () => getAvailablePaymentMethods(paymentConfig).filter(method => method.value !== paymentConfig.cash_method || cashAccountId !== null),
+    [paymentConfig, cashAccountId],
+  );
+  const selectedPaymentMethod = availablePaymentMethods.find(method => method.value === paymentMethod);
+  const selectedAccountId = paymentMethod === paymentConfig.cash_method ? cashAccountId : checkoutAccountId;
+  const isCashSale = Boolean(paymentConfig.cash_method) && paymentMethod === paymentConfig.cash_method;
+
+  const sellerSettings = useMemo(() => readSellerSettings(appConfig), [appConfig]);
+  const clientSellerId = clientsById.get(selectedClientId)?.salesman_id ?? null;
+  const clientSellerType = clientsById.get(selectedClientId)?.salesman_type ?? null;
+  useEffect(() => {
+    setSellerId(defaultSeller(sellerSettings, { salesman_id: clientSellerId, salesman_type: clientSellerType })?.id ?? '');
+  }, [sellerSettings, selectedClientId, clientSellerId, clientSellerType]);
+  const selectedSeller = sellerSettings.sellers.find(option => option.id === sellerId)
+    ?? (sellerSettings.defaultForCurrentUser?.id === sellerId ? sellerSettings.defaultForCurrentUser : null);
+  const canCollect = Array.isArray(currentUser?.permissions) && currentUser.permissions.includes('invoices:add_payment');
+
+  // The register can be closed or handed over from the web; a terminal that kept selling
+  // into it would only find out when its sales synced as late cash.
+  useEffect(() => {
+    if (!registerMode || !isOnline || !activeStore?.id || !heldRegister?.id) return;
+
+    const check = async () => {
+      try {
+        const status = await fetchRegisterStatus(activeStore.id);
+        if (status.enabled && status.own_session?.id !== heldRegister.id) {
+          await db.syncState.delete('cashSession');
+          setToast({ message: t('registerClosedElsewhere'), type: 'error' });
+        }
+      } catch {
+        return;
+      }
+    };
+
+    check();
+    const interval = setInterval(check, 3 * 60 * 1000);
+    window.addEventListener('focus', check);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', check);
+    };
+  }, [registerMode, isOnline, activeStore?.id, heldRegister?.id]);
+
+  const heldRegisterId = heldRegister?.id ?? null;
+  const waiverUserId = registerWaiver?.user_id ?? null;
+  // The shared register is somebody else's shift; it closes without this terminal hearing of it.
+  useEffect(() => {
+    if (!registerMode || !isOnline || !activeStore?.id || heldRegisterId || !waiverUserId) return;
+
+    const check = async () => {
+      try {
+        const status = await fetchRegisterStatus(activeStore.id);
+        const waiver = (await db.syncState.get('registerWaiver'))?.value as RegisterWaiver | undefined;
+        if (!status.enabled || !waiver) return;
+        const current = waiver.session ?? null;
+        const next = sharedRegisterAfter(status, current);
+        if (next?.id === current?.id && next?.status === current?.status) return;
+
+        await db.syncState.put({ key: 'registerWaiver', value: { ...waiver, session: next } });
+        if (!current) return;
+        const name = (session: RegisterSession) => session.drawer?.name || session.session_number || '—';
+        setToast(next
+          ? { message: t('registerSharedMoved', { register: name(current), next: name(next) }), type: 'success' }
+          : { message: t('registerSharedClosed', { register: name(current) }), type: 'error' });
+      } catch {
+        return;
+      }
+    };
+
+    check();
+    const interval = setInterval(check, 3 * 60 * 1000);
+    window.addEventListener('focus', check);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', check);
+    };
+  }, [registerMode, isOnline, activeStore?.id, heldRegisterId, waiverUserId]);
+
+  const validCheckoutAccount = selectedPaymentMethod && accountsForMethod(paymentConfig, selectedPaymentMethod).some(account => account.id === selectedAccountId);
+
+  useEffect(() => {
+    if (!availablePaymentMethods.some(method => method.value === paymentMethod)) {
+      setPaymentMethod(availablePaymentMethods[0]?.value || '');
+    }
+  }, [availablePaymentMethods, paymentMethod]);
 
   const showLinePriceList = linePriceListLayerEnabled && activePriceLists.length > 0;
 
@@ -948,12 +1073,14 @@ export default function DesktopPOS() {
   // Customer" unless the cashier remembered to re-pick them every time.
   const resetCart = () => {
     setCart([]);
+    setCashTendered('');
     priceListTouchedRef.current = false;
   };
 
   // Full reset — cart, discounts, AND client — reserved for the explicit
   // "Clear Cart" button, where resetting the client is actually intended.
   const clearCart = () => {
+    setCheckoutAccountId('');
     resetCart();
     setSelectedClientId('c-1');
     setEditingInvoiceId(null);
@@ -981,9 +1108,8 @@ export default function DesktopPOS() {
       discountValue: item.manual_discount_value ?? undefined,
     })));
     setSelectedClientId(invoice.client_id);
-    setPaymentMethod(['CASH', 'CARD'].includes(invoice.payment_method)
-      ? invoice.payment_method as 'CASH' | 'CARD' | 'TRANSFER'
-      : 'CASH');
+    setPaymentMethod(canonicalPaymentMethod(invoice.payment_method));
+    setCheckoutAccountId(invoice.payment_account_id || '');
     setEditingInvoiceId(invoice.id);
     setSelectedInvoiceDetails(null);
     setActiveTab('checkout');
@@ -1038,7 +1164,7 @@ export default function DesktopPOS() {
    */
   const reprintInvoice = (invoice: PendingInvoice) => {
     const client = clientsById.get(invoice.client_id);
-    const grossSubtotal = invoice.items.reduce((sum, it) => sum + it.quantity * it.price, 0);
+    const grossSubtotal = cents(invoice.items.reduce((sum, it) => sum + cents(it.quantity * it.price), 0));
     const receipt = buildReceiptText({
       store: activeStore,
       reference: invoice.invoice_number || invoice.id,
@@ -1234,32 +1360,34 @@ export default function DesktopPOS() {
     await db.syncState.put({ key: 'heldCarts', value: heldCarts.filter((h: any) => h.id !== heldId) });
   };
 
-  /**
-   * Repoint this terminal at a different store or set of accounts.
-   *
-   * The binding is fixed for the session so a register cannot repoint its
-   * drawer mid-shift and split one day's takings across accounts. But the only
-   * way to change it was to log out, and logging back in needs the network —
-   * so a cashier who bound the wrong drawer at 08:00 and lost connectivity at
-   * 09:00 was stuck with it, and every sale posted to the wrong account.
-   *
-   * The stores and accounts are already cached locally, so this works offline.
-   * What still must not happen is a rebind under a cart that was priced
-   * against the old store, which is why it refuses while one is open.
-   */
-  const handleRebindTerminal = async (storeId: string, accounts: { cash: string; credit_card: string; bank_transfer: string | null }) => {
+  const handleRebindTerminal = async (storeId: string, accounts: PaymentBindings) => {
     const store = assignedStores.find((s: any) => s.id === storeId);
-    if (!store || !accounts.cash || !accounts.credit_card) return;
+    if (!store || (!registerMode && !hasCashBinding(paymentConfig, accounts))) return;
+    if (registerMode && heldRegister) {
+      setToast({ message: t('rebindCloseRegisterFirst'), type: 'error' });
+      return;
+    }
     if (cart.length > 0) {
       setToast({ message: t('rebindBlockedByCart'), type: 'error' });
       return;
     }
+    if (await db.pendingInvoices.where('is_synced').equals(0).count()) {
+      setToast({ message: t('rebindPendingSales'), type: 'error' });
+      return;
+    }
     if (!window.confirm(t('rebindConfirm'))) return;
 
+    if (registerMode) {
+      await db.syncState.put({ key: 'store', value: store });
+      await db.syncState.delete('registerWaiver');
+      navigate('/');
+      return;
+    }
+
     await db.syncState.put({ key: 'store', value: store });
-    await db.syncState.put({ key: 'paymentAccounts', value: accounts });
+    await db.syncState.put({ key: 'paymentAccounts', value: validPaymentBindings(paymentConfig, accounts) });
     setActiveStore(store);
-    setPaymentAccounts(accounts);
+    setPaymentAccounts(validPaymentBindings(paymentConfig, accounts));
     setToast({ message: t('rebindDone'), type: 'success' });
   };
 
@@ -1347,11 +1475,32 @@ export default function DesktopPOS() {
   // Logout
   const handleLogout = async () => {
     await db.syncState.delete('token');
+    await db.syncState.delete('registerWaiver');
+    navigate('/');
+  };
+
+  /**
+   * Send text to the receipt printer; a cash sale also pulses the drawer. A browser
+   * build has no printer, so it only previews.
+   */
+  const printText = async (text: string, openDrawer = false) => {
+    if (!isTauri() || !invoke) return;
+    const payload = [...(openDrawer ? DRAWER_KICK : []), ...Array.from(new TextEncoder().encode(text))];
+    await invoke('print_raw_escpos', { portPath: printerPort, payload });
+  };
+
+  const openRegisterAgain = async () => {
+    await db.syncState.delete('registerWaiver');
     navigate('/');
   };
 
   // Database Reset
   const handleResetDb = async () => {
+    if (heldRegister) {
+      setShowResetConfirm(false);
+      setToast({ message: t('resetBlockedByRegister'), type: 'error' });
+      return;
+    }
     await db.products.clear();
     await db.clients.clear();
     await db['tax-rates'].clear();
@@ -1395,6 +1544,9 @@ export default function DesktopPOS() {
     balance: t('receiptBalance'),
     notes: t('receiptNotes'),
     provisional: t('receiptProvisional'),
+    seller: t('receiptSeller'),
+    tendered: t('receiptTendered'),
+    change: t('receiptChange'),
   });
 
   const generateReceiptText = (invoiceReference: string, sequence?: any, isProvisional = false) => {
@@ -1408,6 +1560,7 @@ export default function DesktopPOS() {
       issuedAt: new Date(),
       locale: getLanguage() === 'es' ? 'es-HN' : 'en-US',
       cashierName: currentUser?.name || t('receiptActiveRegister'),
+      sellerName: selectedSeller?.name ?? null,
       clientName: client.name,
       clientTaxId: client.identification_number,
       lines: totals.items.map((line: any) => ({
@@ -1423,14 +1576,25 @@ export default function DesktopPOS() {
       discountAmount: totals.discountAmount,
       taxAmount: totals.taxAmount,
       total: totals.total,
-      paymentMethodLabel: paymentMethod === 'CASH' ? t('cashLabel') : t('cardLabel'),
+      paymentMethodLabel: selectedPaymentMethod?.label || paymentMethod,
+      tenderedAmount: isCashSale && cashTendered.trim() !== '' ? Number(cashTendered) : null,
+      changeAmount: isCashSale ? changeFor(totals.total, cashTendered) : null,
       sequence: sequence ?? null,
       isProvisional,
     }, receiptLabels());
   };
 
   const handleCheckoutSubmit = async () => {
-    if (cart.length === 0) return;
+    if (cart.length === 0 || catalogIsForAnotherStore) return;
+    if (!selectedPaymentMethod || !validCheckoutAccount) {
+      setToast({ message: t('paymentSelectionRequired'), type: 'error' });
+      return;
+    }
+
+    if (isCashSale && changeFor(totals.total, cashTendered) === null) {
+      setToast({ message: t('cashTenderedShort'), type: 'error' });
+      return;
+    }
 
     try {
       const localProducts = await db.products.bulkGet(cart.map(item => item.product.id));
@@ -1469,19 +1633,18 @@ export default function DesktopPOS() {
       const invoiceData: PendingInvoice = {
         id: invoiceId,
         client_id: selectedClientId,
-        store_id: activeStore?.id || 'store-demo',
+        store_id: activeStore.id,
         total: totals.total,
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
         price_list_id: selectedPriceListId || null,
         payment_method: paymentMethod,
-        payment_account_id: paymentAccounts
-          ? (paymentMethod === 'CASH'
-              ? paymentAccounts.cash
-              : paymentMethod === 'CARD'
-                ? paymentAccounts.credit_card
-                : paymentAccounts.bank_transfer) || null
-          : null,
+        payment_account_id: selectedAccountId,
+        cash_session_id: registerMode ? (existingInvoice?.cash_session_id || cashRegister?.id || null) : null,
+        cash_tendered: isCashSale && cashTendered.trim() !== '' ? Number(cashTendered) : null,
+        salesman_id: selectedSeller?.id ?? null,
+        salesman_type: selectedSeller?.type ?? null,
+        salesman_name: selectedSeller?.name ?? null,
         items: totals.items.map((tItem: any) => ({
           product_id: tItem.product_id,
           quantity: tItem.quantity,
@@ -1528,6 +1691,8 @@ export default function DesktopPOS() {
         if (syncResult.success && mapping?.invoice_number) {
           invoiceReference = mapping.invoice_number;
           sequence = mapping.sequence ?? null;
+          const warning = (syncResult as any).warnings?.find((entry: any) => entry?.local_id === invoiceId);
+          if (warning?.message) syncError = warning.message;
         } else {
           awaitingSync = true;
           if (!syncResult.connectionError) syncError = syncResult.error;
@@ -1541,11 +1706,8 @@ export default function DesktopPOS() {
       let printFailed = false;
 
       if (isTauri() && invoke) {
-        const encoder = new TextEncoder();
-        const payload = Array.from(encoder.encode(text));
-        
         try {
-          await invoke('print_raw_escpos', { portPath: printerPort, payload });
+          await printText(text, isCashSale);
           setToast({ message: 'Printed receipt to printer successfully.', type: 'success' });
         } catch (printErr: any) {
           console.error(printErr);
@@ -1557,7 +1719,7 @@ export default function DesktopPOS() {
         }
       }
 
-      if (awaitingSync && syncError && !printFailed) {
+      if (syncError && !printFailed) {
         setToast({ message: syncError, type: 'error' });
       }
 
@@ -1582,7 +1744,7 @@ export default function DesktopPOS() {
       const quoteData: LocalQuote = {
         id: quoteId,
         client_id: selectedClientId,
-        store_id: activeStore?.id || 'store-demo',
+        store_id: activeStore.id,
         total: totals.total,
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
@@ -1800,6 +1962,39 @@ export default function DesktopPOS() {
             )}
           </button>
 
+          {registerMode && (
+            heldRegister ? (
+              <button
+                onClick={() => setClosingRegister(heldRegister)}
+                className="px-3 py-1.5 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-bold text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5 cursor-pointer"
+                title={t('registerCloseAction')}
+              >
+                <Wallet className="w-3.5 h-3.5 text-emerald-500" />
+                <span>{heldRegister.drawer?.name || heldRegister.session_number}</span>
+                <span className="text-zinc-400">·</span>
+                <span className="text-red-600 dark:text-red-400">{t('registerCloseAction')}</span>
+              </button>
+            ) : registerWaiver?.session ? (
+              <button
+                onClick={openRegisterAgain}
+                className="px-3 py-1.5 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-bold text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5 cursor-pointer"
+                title={registerWaiver.session.cashier_name || undefined}
+              >
+                <Wallet className="w-3.5 h-3.5 text-emerald-500" />
+                <span>{t('registerSharedChip', { register: registerWaiver.session.drawer?.name || registerWaiver.session.session_number || '—' })}</span>
+              </button>
+            ) : (
+              <button
+                onClick={openRegisterAgain}
+                className="px-3 py-1.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-900 rounded-lg text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5 cursor-pointer"
+                title={t('registerNoneCashDisabled')}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>{t('registerNoneChip')}</span>
+              </button>
+            )
+          )}
+
           {/* Settings Trigger */}
           <button
             onClick={() => setShowSettingsDrawer(true)}
@@ -1895,6 +2090,23 @@ export default function DesktopPOS() {
                 {t('completedInvoices')}
               </span>
             </button>
+
+            {canCollect && (
+              <button
+                onClick={() => setActiveTab('collect')}
+                className={`p-3 rounded-xl transition relative group cursor-pointer ${
+                  activeTab === 'collect'
+                    ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950 shadow-md'
+                    : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
+                }`}
+                aria-label={t('collectTitle')} title={t('collectTitle')}
+              >
+                <Wallet className="w-5.5 h-5.5" />
+                <span className="absolute left-18 px-2 py-1 bg-zinc-900 dark:bg-zinc-800 text-white text-[10px] font-bold rounded opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-50 pointer-events-none">
+                  {t('collectTitle')}
+                </span>
+              </button>
+            )}
 
             {/* Quotes tab */}
             <button
@@ -2472,54 +2684,91 @@ export default function DesktopPOS() {
                     </div>
                   </div>
 
+                  {sellerSettings.enabled && (
+                    <label className="flex flex-col gap-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      {t('sellerLabel')}
+                      <select
+                        value={sellerId}
+                        disabled={!canPickSeller(sellerSettings)}
+                        onChange={event => setSellerId(event.target.value)}
+                        className="w-full rounded-lg border border-zinc-300 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-xs normal-case tracking-normal font-medium disabled:opacity-70"
+                      >
+                        <option value="">{t('sellerNone')}</option>
+                        {sellerSettings.defaultForCurrentUser && !sellerSettings.sellers.some(option => option.id === sellerSettings.defaultForCurrentUser?.id) && (
+                          <option value={sellerSettings.defaultForCurrentUser.id}>{sellerSettings.defaultForCurrentUser.name}</option>
+                        )}
+                        {sellerSettings.sellers.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+                      </select>
+                    </label>
+                  )}
+
+                  {registerMode && !cashRegister && (
+                    <p role="status" className="text-[11px] text-amber-700 dark:text-amber-400">{t('registerNoneCashDisabled')}</p>
+                  )}
+
                   {/* Payment Mode Selector */}
                   <div className="flex flex-col gap-1.5">
                     <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('paymentChannelLabel')}</label>
                     <div className="grid grid-cols-2 gap-2">
-                      <button
-                        onClick={() => setPaymentMethod('CASH')}
-                        className={`py-2 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 border transition cursor-pointer ${
-                          paymentMethod === 'CASH'
-                            ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
-                            : 'bg-white border-zinc-200 text-zinc-500 hover:text-zinc-800 dark:bg-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
-                        }`}
-                      >
-                        <DollarSign className="w-3.5 h-3.5" />
-                        {t('cashLabel')}
-                      </button>
-                      <button
-                        onClick={() => setPaymentMethod('CARD')}
-                        className={`py-2 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 border transition cursor-pointer ${
-                          paymentMethod === 'CARD'
-                            ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
-                            : 'bg-white border-zinc-200 text-zinc-500 hover:text-zinc-800 dark:bg-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
-                        }`}
-                      >
-                        <CreditCard className="w-3.5 h-3.5" />
-                        {t('cardLabel')}
-                      </button>
-                      {/* Only offered when the terminal has somewhere to post
-                          it — an unlinked method would fail at the till. */}
-                      {paymentAccounts?.bank_transfer && (
+                      {availablePaymentMethods.map(method => (
                         <button
-                          onClick={() => setPaymentMethod('TRANSFER')}
-                          className={`py-2 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 border transition cursor-pointer ${
-                            paymentMethod === 'TRANSFER'
-                              ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
-                              : 'bg-white border-zinc-200 text-zinc-500 hover:text-zinc-800 dark:bg-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200'
-                          }`}
+                          key={method.value}
+                          onClick={() => { setPaymentMethod(method.value); setCheckoutAccountId(''); }}
+                          className={`py-2 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 border transition cursor-pointer ${paymentMethod === method.value
+                            ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950'
+                            : 'bg-white border-zinc-200 text-zinc-500 dark:bg-zinc-900 dark:border-zinc-800'}`}
                         >
-                          <Landmark className="w-3.5 h-3.5" />
-                          {t('transferLabel')}
+                          <CreditCard className="w-3.5 h-3.5" />
+                          {method.label}
                         </button>
+                      ))}
+                      {availablePaymentMethods.length === 0 && (
+                        <p role="alert" className="col-span-2 text-xs text-amber-600">{t('paymentSelectionRequired')}</p>
                       )}
                     </div>
                   </div>
 
 
+                  {selectedPaymentMethod && paymentMethod !== paymentConfig.cash_method && (
+                    <label className="flex flex-col gap-2 text-xs text-zinc-500">
+                      {t('checkoutDepositAccount')}
+                      <select value={checkoutAccountId} onChange={event => setCheckoutAccountId(event.target.value)} className="w-full rounded-lg border border-zinc-300 bg-white p-2 dark:bg-zinc-900">
+                        <option value="">{t('selectDepositAccount')}</option>
+                        {accountsForMethod(paymentConfig, selectedPaymentMethod).map(account => <option key={account.id} value={account.id}>{account.label}</option>)}
+                      </select>
+                    </label>
+                  )}
+
+                  {isCashSale && cart.length > 0 && (
+                    <label className="flex flex-col gap-1.5 text-xs text-zinc-500">
+                      {t('cashTenderedLabel')}
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        inputMode="decimal"
+                        value={cashTendered}
+                        onChange={event => setCashTendered(event.target.value)}
+                        placeholder={totals.total.toFixed(2)}
+                        className="w-full rounded-lg border border-zinc-300 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-sm"
+                      />
+                      <span className={changeFor(totals.total, cashTendered) === null ? 'text-red-600 font-bold' : 'text-zinc-700 dark:text-zinc-300 font-bold'}>
+                        {changeFor(totals.total, cashTendered) === null
+                          ? t('cashTenderedShort')
+                          : t('cashChangeDue', { amount: (changeFor(totals.total, cashTendered) ?? 0).toFixed(2) })}
+                      </span>
+                    </label>
+                  )}
+
                   {/* Pinned so the amount due and the way to take it stay
                       reachable however short the window is. */}
                   <div className="sticky bottom-0 -mx-3 px-3 -mb-3 pb-3 pt-2 bg-zinc-50 dark:bg-zinc-950">
+                    {catalogIsForAnotherStore && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('catalogForAnotherStore')}</span>
+                      </div>
+                    )}
                     {totals.failed && (
                       <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-[11px] font-bold text-red-700 dark:text-red-400">
                         <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
@@ -2528,7 +2777,7 @@ export default function DesktopPOS() {
                     )}
                     <button
                       onClick={handleCheckoutSubmit}
-                      disabled={cart.length === 0 || totals.failed}
+                      disabled={cart.length === 0 || catalogIsForAnotherStore || totals.failed || !selectedPaymentMethod || !validCheckoutAccount || (isCashSale && changeFor(totals.total, cashTendered) === null)}
                       className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
                     >
                       <Receipt className="w-4 h-4" />
@@ -2538,6 +2787,18 @@ export default function DesktopPOS() {
                 </div>
               </section>
             </div>
+          )}
+
+          {activeTab === 'collect' && canCollect && activeStore?.id && (
+            <CollectPendingPanel
+              storeId={activeStore.id}
+              isOnline={isOnline}
+              paymentConfig={paymentConfig}
+              methods={availablePaymentMethods}
+              cashAccountId={cashAccountId}
+              cashSessionId={registerMode ? cashRegister?.id ?? null : null}
+              onToast={(message, type) => setToast({ message, type })}
+            />
           )}
 
           {/* TAB 2: PRODUCTS VIEW */}
@@ -2976,7 +3237,7 @@ export default function DesktopPOS() {
                           </td>
                           <td className="py-3.5 px-4 text-center font-bold">
                             <span className="text-[10px] uppercase font-bold text-zinc-750 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded border border-zinc-205 dark:border-zinc-750">
-                              {inv.payment_method || (inv as any).payment_type || 'CASH'}
+                              {paymentConfig.methods.find(method => method.value === canonicalPaymentMethod(inv.payment_method || ''))?.label || inv.payment_method || (inv as any).payment_type || '—'}
                             </span>
                           </td>
                           <td className="py-3.5 px-4 text-right font-mono text-zinc-500 dark:text-zinc-400 dark:text-zinc-450">
@@ -3430,9 +3691,7 @@ export default function DesktopPOS() {
                       type="button"
                       onClick={() => {
                         setRebindStoreId(activeStore?.id || '');
-                        setRebindCash(paymentAccounts?.cash || '');
-                        setRebindCard(paymentAccounts?.credit_card || '');
-                        setRebindTransfer(paymentAccounts?.bank_transfer || '');
+                        setRebindAccounts(validPaymentBindings(paymentConfig, paymentAccounts));
                         setShowRebindPanel(true);
                       }}
                       className="self-start mt-1 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
@@ -3443,9 +3702,6 @@ export default function DesktopPOS() {
                     <div className="mt-2 flex flex-col gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 bg-zinc-50/60 dark:bg-zinc-900/40">
                       {([
                         [t('activeStoreLabel'), rebindStoreId, setRebindStoreId, assignedStores.map((st: any) => ({ id: st.id, name: `${st.name} (${st.code})` })), false],
-                        [t('cashAccountLabel'), rebindCash, setRebindCash, cashAccountOptions, false],
-                        [t('cardAccountLabel'), rebindCard, setRebindCard, bankAccountOptions, false],
-                        [t('transferAccountLabel'), rebindTransfer, setRebindTransfer, bankAccountOptions, true],
                       ] as const).map(([label, value, setValue, options, optional]) => (
                         <div key={label} className="flex flex-col gap-1">
                           <label className="text-[9px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{label}</label>
@@ -3462,16 +3718,17 @@ export default function DesktopPOS() {
                           </select>
                         </div>
                       ))}
+                      {registerMode ? (
+                        heldRegister && <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400">{t('rebindCloseRegisterFirst')}</p>
+                      ) : (
+                        <PaymentAccountFields config={cashPaymentConfiguration(paymentConfig)} bindings={rebindAccounts} onChange={setRebindAccounts} />
+                      )}
                       <div className="flex gap-2 mt-1">
                         <button
                           type="button"
-                          disabled={!rebindStoreId || !rebindCash || !rebindCard || cart.length > 0}
+                          disabled={!rebindStoreId || (registerMode ? Boolean(heldRegister) : !hasCashBinding(paymentConfig, rebindAccounts)) || cart.length > 0}
                           onClick={async () => {
-                            await handleRebindTerminal(rebindStoreId, {
-                              cash: rebindCash,
-                              credit_card: rebindCard,
-                              bank_transfer: rebindTransfer || null,
-                            });
+                            await handleRebindTerminal(rebindStoreId, rebindAccounts);
                             setShowRebindPanel(false);
                           }}
                           className="flex-1 bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 disabled:opacity-40 font-bold py-2 rounded-lg text-[11px] transition cursor-pointer"
@@ -3673,6 +3930,19 @@ export default function DesktopPOS() {
         </div>
       )}
 
+      {closingRegister && (
+        <CloseRegisterDialog
+          held={closingRegister}
+          storeName={activeStore?.name ?? null}
+          cartHasItems={cart.length > 0}
+          isOnline={isOnline}
+          pushQueue={() => pushLocalInvoices()}
+          print={text => printText(text)}
+          onClose={() => setClosingRegister(null)}
+          onClosed={() => { setClosingRegister(null); navigate('/'); }}
+        />
+      )}
+
       {/* Logout Confirmation Modal */}
       {showLogoutConfirm && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-6 bg-black/75 backdrop-blur-sm">
@@ -3683,8 +3953,19 @@ export default function DesktopPOS() {
             <div>
               <h3 className="text-base font-bold text-white">{t('confirmLogoutHeader')}</h3>
               <p className="text-zinc-500 dark:text-zinc-400 dark:text-zinc-400 text-xs mt-1 leading-relaxed">
-                {t('logoutWarningDescription')}
+                {heldRegister
+                  ? t('logoutWithRegisterDescription', { register: heldRegister.drawer?.name || heldRegister.session_number || '—' })
+                  : t('logoutWarningDescription')}
               </p>
+              {heldRegister && (
+                <button
+                  type="button"
+                  onClick={() => { setShowLogoutConfirm(false); setClosingRegister(heldRegister); }}
+                  className="mt-3 text-xs font-bold text-red-600 dark:text-red-400 hover:underline"
+                >
+                  {t('registerCloseAction')}
+                </button>
+              )}
             </div>
             <div className="flex gap-3 w-full mt-2">
               <button
@@ -3957,6 +4238,16 @@ export default function DesktopPOS() {
                     </span>
                   </div>
                 </div>
+
+                {selectedInvoiceDetails.sync_warning && (
+                  <div role="status" className="p-4 rounded-2xl border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-950/20 flex gap-3">
+                    <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-xs font-black text-amber-700 dark:text-amber-300">{t('syncWarningDetailTitle')}</h3>
+                      <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400 mt-1">{selectedInvoiceDetails.sync_warning}</p>
+                    </div>
+                  </div>
+                )}
 
                 {['failed', 'blocked'].includes(documentStatus(selectedInvoiceDetails)) && selectedInvoiceDetails.sync_error && (
                   <div role="alert" className="p-4 rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/20 flex gap-3">

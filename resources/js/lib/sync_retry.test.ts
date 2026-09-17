@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backoffFor, isDueForRetry, RETRY_BACKOFF_MS } from './sync_retry';
+import { backoffFor, isDueForRetry, RETRY_BACKOFF_MS, statusAfterRejection, statusAfterRequestFailure } from './sync_retry';
 
 const NOW = Date.parse('2026-09-03T12:00:00.000Z');
 const agoMs = (ms: number) => new Date(NOW - ms).toISOString();
@@ -68,5 +68,39 @@ describe('isDueForRetry', () => {
   it('does not stall a document whose clock ran backwards', () => {
     const doc = { sync_status: 'failed', sync_attempts: 0, last_sync_attempt_at: new Date(NOW + 60_000).toISOString() };
     expect(isDueForRetry(doc, NOW)).toBe(true);
+  });
+});
+
+describe('statusAfterRejection', () => {
+  it('retries a sale refused only because no register was open yet', () => {
+    expect(statusAfterRejection({ code: 'register_required', retryable: true })).toBe('failed');
+  });
+
+  it('blocks a sale the server will refuse identically', () => {
+    expect(statusAfterRejection({ code: 'invalid', retryable: false })).toBe('blocked');
+    expect(statusAfterRejection({ code: 'rejected', retryable: false })).toBe('blocked');
+  });
+
+  it('blocks a rejection from a server too old to say whether it is retryable', () => {
+    expect(statusAfterRejection({})).toBe('blocked');
+    expect(statusAfterRejection(undefined)).toBe('blocked');
+  });
+});
+
+describe('statusAfterRequestFailure', () => {
+  it('keeps a sale pending when the server was never reached', () => {
+    expect(statusAfterRequestFailure(undefined)).toBe('pending');
+  });
+
+  it('retries server faults, rate limits, timeouts and an expired login', () => {
+    for (const status of [500, 502, 503, 401, 408, 425, 429]) {
+      expect(statusAfterRequestFailure(status)).toBe('failed');
+    }
+  });
+
+  it('blocks a request the server refused outright instead of re-posting it forever', () => {
+    for (const status of [400, 403, 404, 409, 422]) {
+      expect(statusAfterRequestFailure(status)).toBe('blocked');
+    }
   });
 });

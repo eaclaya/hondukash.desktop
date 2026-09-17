@@ -339,25 +339,59 @@ describe('cost floor', () => {
 
 describe('rounding', () => {
   /**
-   * PHP 8.4 rounds the shortest round-trip decimal representation of a value,
-   * half away from zero. Scaling by a power of ten in JS does not: the
-   * multiplication can invent a .5 boundary the value never sat on, and the two
-   * sides then store different numbers for the same line.
+   * Every money figure on a line settles to cents, and PHP 8.4 rounds the shortest round-trip
+   * decimal half away from zero. Scaling by a power of ten in JS does not, so a naive round
+   * would store a cent the backend never computed.
    */
-  it('rounds a tax tie the way the backend does rather than up', () => {
-    const calc = build({ products: [product({ base_price: 33.333 })] });
+  it('settles a line subtotal to cents the way the backend does', () => {
+    const calc = build({ products: [product({ base_price: 1.005 })] });
 
-    const item = calc.preview({ items: [line({ quantity: 3 })] }).items[0];
+    const item = calc.preview({ items: [line()] }).items[0];
 
-    expect(item.tax_amount).toBe(14.9998);
+    expect(item.total).toBe(1.16);
+    expect(item.tax_amount).toBe(0.15);
   });
 
-  it('still rounds a genuine half away from zero', () => {
+  it('rounds a genuine half away from zero, not down', () => {
     const calc = build({ products: [product({ base_price: 0.615 })] });
 
     const item = calc.preview({ items: [line()] }).items[0];
 
-    expect(item.tax_amount).toBe(0.0923);
+    expect(item.tax_amount).toBe(0.09);
+    expect(item.total).toBe(0.71);
+  });
+
+  it('computes tax on the settled subtotal rather than the raw product of price and quantity', () => {
+    const calc = build({ products: [product({ base_price: 33.333 })] });
+
+    const item = calc.preview({ items: [line({ quantity: 3 })] }).items[0];
+
+    expect(item.tax_amount).toBe(15);
+    expect(item.total).toBe(115);
+  });
+
+  it('under tax-inclusive pricing charges the shelf price for any quantity, as the backend does', () => {
+    const calc = build({ products: [product({ base_price: 304.3478 })], settings: { tax_inclusive_pricing: true } });
+
+    const result = calc.preview({ items: [line({ quantity: 7 })] });
+
+    expect(result.totals.total).toBe(2450);
+    expect(result.totals.subtotal).toBe(2130.43);
+    expect(result.totals.tax_amount).toBe(319.57);
+  });
+
+  it('adds document totals from settled lines, so the lines on the receipt add up to the total', () => {
+    const calc = build({ products: [product({ base_price: 304.3478 })] });
+
+    const result = calc.preview({
+      items: [line({ index: 0 }), line({ index: 1 }), line({ index: 2 })],
+    });
+
+    expect(result.items.map((item: any) => item.total)).toEqual([350, 350, 350]);
+    expect(result.totals.subtotal).toBe(913.05);
+    expect(result.totals.gross_subtotal).toBe(913.05);
+    expect(result.totals.tax_amount).toBe(136.95);
+    expect(result.totals.total).toBe(1050);
   });
 });
 

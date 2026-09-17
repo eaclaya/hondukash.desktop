@@ -70,6 +70,9 @@ export interface ReceiptLabels {
   balance: string;
   notes: string;
   provisional: string;
+  seller?: string;
+  tendered?: string;
+  change?: string;
 }
 
 export interface ReceiptDocument {
@@ -78,6 +81,8 @@ export interface ReceiptDocument {
   issuedAt: Date;
   locale?: string;
   cashierName?: string | null;
+  /** Who the sale is credited to, when that is somebody other than the cashier or the tenant tracks sellers. */
+  sellerName?: string | null;
   clientName?: string | null;
   clientTaxId?: string | null;
   lines: ReceiptLine[];
@@ -88,6 +93,9 @@ export interface ReceiptDocument {
   paidAmount?: number;
   balanceAmount?: number;
   paymentMethodLabel?: string | null;
+  /** Cash handed over and the change returned, printed only for a cash tender. */
+  tenderedAmount?: number | null;
+  changeAmount?: number | null;
   notes?: string | null;
   sequence?: ReceiptSequence | null;
   /** Saved locally and not yet numbered by the server. */
@@ -200,6 +208,7 @@ export function buildReceiptText(doc: ReceiptDocument, labels: ReceiptLabels): s
   r += `${labels.invoice}: ${doc.reference}\n`;
   r += `${labels.date}: ${doc.issuedAt.toLocaleString(doc.locale || 'es-HN')}\n`;
   if (doc.cashierName) r += `${labels.cashier}: ${doc.cashierName}\n`;
+  if (doc.sellerName) r += `${labels.seller ?? 'Seller'}: ${doc.sellerName}\n`;
 
   // The fiscal block appears exactly when a sequence issued the number. The
   // terminal never decides that for itself — it prints what the server sent.
@@ -251,6 +260,11 @@ export function buildReceiptText(doc: ReceiptDocument, labels: ReceiptLabels): s
     r += totalLine(labels.balance, money(balance));
   }
 
+  if (doc.tenderedAmount !== null && doc.tenderedAmount !== undefined && doc.tenderedAmount > 0) {
+    r += totalLine(labels.tendered ?? 'Tendered', money(doc.tenderedAmount));
+    r += totalLine(labels.change ?? 'Change', money(doc.changeAmount ?? 0));
+  }
+
   r += `${heavy}\n`;
 
   // ── Footer ─────────────────────────────────────────────────
@@ -272,6 +286,72 @@ export function buildReceiptText(doc: ReceiptDocument, labels: ReceiptLabels): s
 
   r += `${center(labels.thankYou, W)}\n`;
   r += `${center(labels.poweredBy, W)}\n`;
+  r += `${heavy}\n\n\n`;
+
+  return r;
+}
+
+export interface RegisterCloseLabels {
+  title: string;
+  store: string;
+  register: string;
+  session: string;
+  cashier: string;
+  openedAt: string;
+  closedAt: string;
+  openingAmount: string;
+  countedAmount: string;
+  expectedAmount: string;
+  variance: string;
+  status: string;
+  signature: string;
+}
+
+export interface RegisterCloseReport {
+  storeName?: string | null;
+  registerName?: string | null;
+  sessionNumber?: string | null;
+  cashierName?: string | null;
+  openedAt?: string | null;
+  closedAt?: string | null;
+  openingAmount: number;
+  countedAmount: number | null;
+  expectedAmount: number | null;
+  variance: number | null;
+  statusLabel: string;
+  locale?: string;
+}
+
+/**
+ * The paper a cashier signs when their register is counted: what was opened with, what
+ * was counted, what the server expected and the difference. Every figure is the server's.
+ */
+export function buildRegisterCloseText(report: RegisterCloseReport, labels: RegisterCloseLabels): string {
+  const W = RECEIPT_WIDTH;
+  const heavy = '='.repeat(W);
+  const light = '-'.repeat(W);
+  const row = (label: string, value: string) => `${pad(`${label}:`, 30)}${padLeft(value, 12)}\n`;
+  const when = (value?: string | null) => (value ? new Date(value).toLocaleString(report.locale || 'es-HN') : '—');
+  const figure = (value: number | null) => (value === null ? '—' : money(value));
+
+  let r = `${heavy}\n`;
+  r += `${center(labels.title.toUpperCase(), W)}\n`;
+  r += `${center((report.storeName || labels.store).toUpperCase(), W)}\n`;
+  r += `${light}\n`;
+  r += `${labels.register}: ${report.registerName || '—'}\n`;
+  r += `${labels.session}: ${report.sessionNumber || '—'}\n`;
+  r += `${labels.cashier}: ${report.cashierName || '—'}\n`;
+  r += `${labels.openedAt}: ${when(report.openedAt)}\n`;
+  r += `${labels.closedAt}: ${when(report.closedAt)}\n`;
+  r += `${light}\n`;
+  r += row(labels.openingAmount, money(report.openingAmount));
+  r += row(labels.countedAmount, figure(report.countedAmount));
+  r += row(labels.expectedAmount, figure(report.expectedAmount));
+  r += row(labels.variance, figure(report.variance));
+  r += `${light}\n`;
+  r += `${labels.status}: ${report.statusLabel}\n\n\n`;
+  r += `${center('_'.repeat(28), W)}\n`;
+  r += `${center(labels.signature, W)}\n`;
   r += `${heavy}\n\n\n`;
 
   return r;
