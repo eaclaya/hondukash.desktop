@@ -311,7 +311,7 @@ describe('line output', () => {
 });
 
 describe('cost floor', () => {
-  it('clamps a discount that would push the line below cost', () => {
+  it('clamps a discount at a cost net of the line tax, as the server does', () => {
     const calc = build({
       rules: [rule({ value: 90 })],
       settings: { can_deep_discount: false },
@@ -319,9 +319,19 @@ describe('cost floor', () => {
 
     const result = calc.preview({ items: [line()] });
 
-    // base_cost is 40, so at most 60 of discount is allowed.
-    expect(result.totals.discount).toBe(60);
-    expect(result.items[0].below_cost).toBe(true);
+    expect(result.totals.discount).toBe(65.22);
+  });
+
+  it('floors at this store cost rather than the product-wide one', () => {
+    const calc = build({
+      products: [product({ stores: [{ id: 's1', price: null, cost: 70 }] })],
+      rules: [rule({ value: 90 })],
+      settings: { can_deep_discount: false, current_store_id: 's1' },
+    });
+
+    const result = calc.preview({ items: [line()] });
+
+    expect(result.totals.discount).toBe(39.13);
   });
 
   it('allows the deep discount when the permission is present', () => {
@@ -333,7 +343,27 @@ describe('cost floor', () => {
     const result = calc.preview({ items: [line()] });
 
     expect(result.totals.discount).toBe(90);
-    expect(result.items[0].below_cost).toBe(false);
+  });
+
+  it('still says a line is below cost when the permission waived the cap', () => {
+    const calc = build({
+      rules: [rule({ value: 90 })],
+      settings: { can_deep_discount: true },
+    });
+
+    expect(calc.preview({ items: [line()] }).items[0].below_cost).toBe(true);
+  });
+
+  it('flags a line below cost even though no discount was capped', () => {
+    const calc = build({
+      products: [product({ base_cost: 200 })],
+      settings: { can_deep_discount: false },
+    });
+
+    const item = calc.preview({ items: [line()] }).items[0];
+
+    expect(item.discount_amount).toBe(0);
+    expect(item.below_cost).toBe(true);
   });
 });
 
@@ -550,5 +580,203 @@ describe('line-item price list (layer 3)', () => {
     const item = calc.preview({ items: [line({ price_list_id: 'line' })] }).items[0];
 
     expect(item.price_list_id).toBe('line');
+  });
+});
+
+/**
+ * The product grid and the cart line caption price a product through
+ * resolveProductPrice, while the totals come from preview(). When the two were
+ * asked different questions the card advertised one price and the invoice
+ * charged another, so these pin the flag that keeps them the same question.
+ */
+describe('resolveProductPrice agrees with preview', () => {
+  const WHOLESALE: CachedPriceList = {
+    id: 'pl-wholesale',
+    name: 'Mayoreo',
+    is_active: true,
+    is_default: false,
+    overrides: [{ product_id: 'p1', store_id: null, price: 92 }],
+  };
+
+  const PUBLIC_LIST: CachedPriceList = {
+    id: 'pl-public',
+    name: 'Público',
+    is_active: true,
+    is_default: true,
+    overrides: [],
+  };
+
+  const CLIENT: CachedClient = {
+    id: 'cl1',
+    name: 'Ferretería',
+    type: null,
+    tags: [],
+    price_list_id: WHOLESALE.id,
+  };
+
+  const setup = () => build({ clients: [CLIENT], priceLists: [PUBLIC_LIST, WHOLESALE] });
+
+  it('charges the base price when no list is chosen, and says so on the card', () => {
+    const calc = setup();
+    const preview = calc.preview({ client_id: CLIENT.id, price_list_id: null, items: [line()] });
+    const card = calc.resolveProductPrice(product(), CLIENT, null, true);
+
+    expect(preview.items[0].unit_price).toBe(100);
+    expect(card.unit_price).toBe(preview.items[0].unit_price);
+  });
+
+  it('falls through to the client list when one is chosen that has no override', () => {
+    const calc = setup();
+    const preview = calc.preview({ client_id: CLIENT.id, price_list_id: PUBLIC_LIST.id, items: [line()] });
+    const card = calc.resolveProductPrice(product(), CLIENT, PUBLIC_LIST, false);
+
+    expect(preview.items[0].unit_price).toBe(92);
+    expect(card.unit_price).toBe(preview.items[0].unit_price);
+  });
+
+  it('uses the chosen list when it does override the product', () => {
+    const calc = setup();
+    const preview = calc.preview({ client_id: CLIENT.id, price_list_id: WHOLESALE.id, items: [line()] });
+    const card = calc.resolveProductPrice(product(), CLIENT, WHOLESALE, false);
+
+    expect(preview.items[0].unit_price).toBe(92);
+    expect(card.unit_price).toBe(preview.items[0].unit_price);
+  });
+});
+
+/**
+ * A rule conditioned on tags is the case the parity fixtures could not reach:
+ * both implementations agreed on the arithmetic, and the till still charged a
+ * different total, because sync sent no tags and the rule matched nothing here
+ * while matching on the server. Pinning the reads so the field cannot be
+ * dropped again without a failure.
+ */
+describe('tags reach the rule evaluator', () => {
+  const contractorRule = rule({
+    id: 'r-contractor',
+    name: 'Contratista por volumen',
+    rule_type: 'discount_percent',
+    value: 5,
+    is_stackable: true,
+    conditions: {
+      all: [
+        { field: 'client.tags', operator: 'contains', value: 'Contratista' },
+        { field: 'quantity', operator: 'greater_than_or_equal', value: 10 },
+      ],
+    },
+  });
+
+  const contractor: CachedClient = {
+    id: 'cl-1',
+    name: 'Constructora Bográn',
+    type: 'company',
+    tags: ['Contratista'],
+    price_list_id: null,
+  };
+
+  it('applies a client-tag rule the server would apply', () => {
+    const result = build({ clients: [contractor], rules: [contractorRule] })
+      .preview({ client_id: contractor.id, items: [line({ quantity: 10 })] });
+
+    expect(result.totals.gross_subtotal).toBe(1000);
+    expect(result.totals.discount).toBe(50);
+    expect(result.totals.total).toBe(1092.5);
+  });
+
+  it('leaves the line alone when the client carries no such tag', () => {
+    const plain: CachedClient = { ...contractor, id: 'cl-2', tags: ['Ferretería'] };
+    const result = build({ clients: [plain], rules: [contractorRule] })
+      .preview({ client_id: plain.id, items: [line({ quantity: 10 })] });
+
+    expect(result.totals.discount).toBe(0);
+  });
+
+  /** The server reads the product's own tags column, so this must too. */
+  it('reads a product tag from the column sync now sends', () => {
+    const clearance = rule({
+      id: 'r-clearance',
+      value: 10,
+      conditions: { all: [{ field: 'product.tags', operator: 'contains', value: 'Liquidación' }] },
+    });
+    const tagged = product({ tags: ['Liquidación'] });
+
+    const result = build({ products: [tagged], rules: [clearance] })
+      .preview({ items: [line()] });
+
+    expect(result.totals.discount).toBe(10);
+  });
+
+  /** Rows cached before the column was sent kept their tags under attributes. */
+  it('still reads a product tag left behind under attributes', () => {
+    const clearance = rule({
+      id: 'r-clearance',
+      value: 10,
+      conditions: { all: [{ field: 'product.tags', operator: 'contains', value: 'Liquidación' }] },
+    });
+    const legacy = product({ attributes: { tags: ['Liquidación'] } });
+
+    const result = build({ products: [legacy], rules: [clearance] })
+      .preview({ items: [line()] });
+
+    expect(result.totals.discount).toBe(10);
+  });
+});
+
+/**
+ * A special price sets what the line sells for; it is not money off.
+ *
+ * Both sides evaluated it as `base * (1 - value/100)`, an exact duplicate of a
+ * percentage discount under a name that says the opposite, so a rule reading
+ * "special price 99.00" charged 1.50 on a 150.00 product. The backend pins the
+ * same five cases in ASpecialPriceIsThePriceTest.
+ */
+describe('a special price is the price', () => {
+  const override = (value: number, opts: Partial<CachedPricingRule> = {}) =>
+    rule({ id: 'r-override', rule_type: 'special_price', value, ...opts });
+
+  it('sells the line at the price the rule names', () => {
+    const result = build({ products: [product({ base_price: 150 })], rules: [override(99)] })
+      .preview({ items: [line()] });
+
+    expect(result.items[0].unit_price).toBe(99);
+  });
+
+  it('records a price rather than money off', () => {
+    const result = build({ products: [product({ base_price: 150 })], rules: [override(99)] })
+      .preview({ items: [line({ quantity: 2 })] });
+
+    expect(result.totals.discount).toBe(0);
+    expect(result.totals.subtotal).toBe(198);
+  });
+
+  it('applies even when it raises the line', () => {
+    const result = build({ products: [product({ base_price: 100 })], rules: [override(125)] })
+      .preview({ items: [line()] });
+
+    expect(result.items[0].unit_price).toBe(125);
+    expect(result.items[0].discount_amount).toBe(0);
+  });
+
+  it('lets a later stackable discount come off the overridden price', () => {
+    const rules = [
+      override(100, { priority: 100, is_stackable: true }),
+      rule({ id: 'r-pct', rule_type: 'discount_percent', value: 10, priority: 50, is_stackable: true }),
+    ];
+    const result = build({ products: [product({ base_price: 150 })], rules })
+      .preview({ items: [line()] });
+
+    expect(result.totals.discount).toBe(10);
+    expect(result.totals.subtotal).toBe(90);
+  });
+
+  /** Typed in the basis the operator sees, exactly as a fixed discount amount is. */
+  it('treats the typed price as the gross under tax-inclusive pricing', () => {
+    const result = build({
+      products: [product({ base_price: 200 })],
+      rules: [override(115)],
+      settings: { tax_inclusive_pricing: true },
+    }).preview({ items: [line()] });
+
+    expect(Math.round(result.items[0].unit_price * 100) / 100).toBe(100);
   });
 });

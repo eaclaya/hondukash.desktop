@@ -1,7 +1,7 @@
 import Dexie, { type Table } from 'dexie';
-import { searchTokens } from './search_tokens';
+import { foldAccents, searchTermWords, searchTokens, tokensMatchTerm } from './search_tokens';
 
-export { searchTokens };
+export { foldAccents, searchTermWords, searchTokens, tokensMatchTerm };
 
 export interface LocalProduct {
   id: string;
@@ -19,12 +19,14 @@ export interface LocalProduct {
   updated_at: string;
   /** Maintained by {@link searchTokens}; never sent by the server. */
   search_tokens?: string[];
+  /** What a pricing rule conditioned on `product.tags` matches against. */
+  tags?: string[];
   attributes?: {
     tags?: string | string[];
     [key: string]: any;
   } | null;
   category?: { id: string; name: string } | null;
-  stores?: Array<{ id: string; price: number | null }>;
+  stores?: Array<{ id: string; price: number | null; cost?: number | null }>;
   images?: Array<{
     id: string | number;
     url: string;
@@ -306,6 +308,13 @@ const byStockThenName = (a: LocalProduct, b: LocalProduct) => {
  * grid used to list in-stock products first, which cannot be done without
  * reading every row. Stock-first ordering is kept where it is affordable and
  * still useful — within a search's results.
+ *
+ * A term is matched two ways, and either will do. Word by word, so "clavo 2"
+ * finds the two-inch nail; and whole, so a punctuated SKU finds itself. The
+ * second is what makes an exact SKU work at all: the index holds the SKU as one
+ * token, while the term splits on punctuation, so "VAR-12" asked for a token
+ * beginning "12" and the product offered only "1", "2" and "var-12". Six of
+ * fifteen SKUs in one demo catalogue could not be found by typing them out.
  */
 export async function searchProducts(options: ProductSearchOptions = {}): Promise<ProductSearchResult> {
   const { term = '', categoryId = null, activeOnly = false, limit = 100 } = options;
@@ -314,7 +323,7 @@ export async function searchProducts(options: ProductSearchOptions = {}): Promis
     (!activeOnly || Boolean(p.is_active)) &&
     (!categoryId || p.category_id === categoryId);
 
-  const words = term.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const words = searchTermWords(term);
 
   if (words.length === 0) {
     const browse = categoryId
@@ -325,14 +334,12 @@ export async function searchProducts(options: ProductSearchOptions = {}): Promis
     return { products: products.slice(0, limit), truncated: products.length > limit };
   }
 
-  const [first, ...rest] = words;
+  const [first] = words;
   const candidates = await db.products
     .where('search_tokens')
     .startsWithIgnoreCase(first)
     .distinct()
-    .filter(p => passes(p) && rest.every(word =>
-      (p.search_tokens ?? searchTokens(p)).some(token => token.startsWith(word))
-    ))
+    .filter(p => passes(p) && tokensMatchTerm(p.search_tokens ?? searchTokens(p), term))
     .toArray();
 
   candidates.sort(byStockThenName);
@@ -350,7 +357,7 @@ export async function searchProducts(options: ProductSearchOptions = {}): Promis
 export async function searchClients(term: string, limit = 100): Promise<LocalClient[]> {
   if (!term.trim()) return db.clients.orderBy('name').limit(limit).toArray();
 
-  const lower = term.toLowerCase();
+  const lower = foldAccents(term).toLowerCase();
   const byName = await db.clients.where('name').startsWithIgnoreCase(term).limit(limit).toArray();
   const byPhone = await db.clients.where('phone').startsWith(term).limit(limit).toArray();
 
@@ -363,8 +370,8 @@ export async function searchClients(term: string, limit = 100): Promise<LocalCli
   if (results.length < limit) {
     await db.clients.orderBy('name').until(() => results.length >= limit).each(client => {
       if (seen.has(client.id)) return;
-      const matches = client.name.toLowerCase().includes(lower)
-        || (client.email?.toLowerCase().includes(lower) ?? false)
+      const matches = foldAccents(client.name).toLowerCase().includes(lower)
+        || (client.email ? foldAccents(client.email).toLowerCase().includes(lower) : false)
         || (client.identification_number?.includes(term) ?? false);
       if (matches) { seen.add(client.id); results.push(client); }
     });
@@ -560,6 +567,46 @@ class HondukashLocalDB extends Dexie {
           if (deduped) doc.items = deduped;
         });
       }
+    });
+    /**
+     * Re-indexes products now that search tokens are folded.
+     *
+     * Tokens written before this kept their accents, so a terminal that has
+     * already synced would still answer "lamina" with nothing until its next
+     * full catalogue pull rewrote every row.
+     */
+    this.version(9).stores({}).upgrade(async transaction => {
+      await transaction.table('products').toCollection().modify(product => {
+        product.search_tokens = searchTokens(product);
+      });
+    });
+
+    /**
+     * Drop the catalogue watermark so the next sync re-pulls every product.
+     *
+     * Store rows were cached as {id, price} and the cost the server had been
+     * sending all along was discarded, so the discount floor fell back to the
+     * product's global cost and let a line be sold under what it cost this
+     * store. Existing rows cannot be repaired in place — the figure was never
+     * written — so the watermark goes and the catalogue comes down again.
+     */
+    this.version(10).stores({}).upgrade(async transaction => {
+      await transaction.table('syncState').delete('last_sync_timestamp');
+      await transaction.table('syncState').delete('last_sync_store_id');
+    });
+    /**
+     * Drops the watermark again so the catalogue comes down carrying tags.
+     *
+     * Sync never sent a product's or a client's tags, so a rule conditioned on
+     * `client.tags` or `product.tags` matched nothing here while the server
+     * matched it — the till priced the line with no rule applied, and the push
+     * stores whatever the till computed. Terminals already holding a catalogue
+     * have rows with no tags and a watermark saying they are current, so only a
+     * forced re-pull makes the rules evaluable.
+     */
+    this.version(11).stores({}).upgrade(async transaction => {
+      await transaction.table('syncState').delete('last_sync_timestamp');
+      await transaction.table('syncState').delete('last_sync_store_id');
     });
   }
 }

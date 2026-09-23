@@ -13,11 +13,12 @@ import {
  * Puts the signed-in user behind a register before the till opens: resume their own, open one
  * with a counted float, or, when they owe none, take cash into an open register of the store.
  */
-export function RegisterSetup({ storeId, user, paymentConfig, onReady }: {
+export function RegisterSetup({ storeId, user, paymentConfig, onReady, onBusyChange }: {
   storeId: string;
   user: { id: string; name?: string | null; permissions?: string[] };
   paymentConfig: PaymentConfiguration;
   onReady: () => void;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const [status, setStatus] = useState<RegisterStatus | null>(null);
   const [held, setHeld] = useState<HeldRegister | null>(null);
@@ -28,6 +29,11 @@ export function RegisterSetup({ storeId, user, paymentConfig, onReady }: {
   const [openingAmount, setOpeningAmount] = useState('');
   const [sharedId, setSharedId] = useState('');
   const openAttemptKey = useRef<string>(newClientUuid());
+
+  useEffect(() => {
+    onBusyChange?.(loading || submitting);
+    return () => onBusyChange?.(false);
+  }, [loading, submitting, onBusyChange]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -63,7 +69,7 @@ export function RegisterSetup({ storeId, user, paymentConfig, onReady }: {
   const handleOpen = async (event: React.FormEvent) => {
     event.preventDefault();
     const amount = Number(openingAmount);
-    if (!drawerId || openingAmount.trim() === '' || !Number.isFinite(amount) || amount < 0) return;
+    if (!drawerId || !status?.openable_drawers.find(drawer => drawer.id === drawerId)?.deposit_account_id || openingAmount.trim() === '' || !Number.isFinite(amount) || amount < 0) return;
 
     setSubmitting(true);
     setError(null);
@@ -73,7 +79,13 @@ export function RegisterSetup({ storeId, user, paymentConfig, onReady }: {
     } catch (err) {
       const message = axios.isAxiosError(err) ? Object.values(err.response?.data?.errors ?? {}).flat()[0] : null;
       if (axios.isAxiosError(err) && err.response) openAttemptKey.current = newClientUuid();
-      setError(typeof message === 'string' ? message : t('cashSessionUnavailable'));
+      const serverMessage = axios.isAxiosError(err) ? err.response?.data?.message : null;
+      const httpStatus = axios.isAxiosError(err) ? err.response?.status : undefined;
+      setError(httpStatus === 403 ? t('registerOpenForbidden')
+        : httpStatus === 401 ? t('registerLoginExpired')
+        : typeof message === 'string' && message.trim() ? message
+        : typeof serverMessage === 'string' && serverMessage.trim() ? serverMessage
+        : axios.isAxiosError(err) && !err.response ? t('registerNeedsConnection') : t('cashSessionUnavailable'));
     } finally {
       setSubmitting(false);
     }
@@ -88,7 +100,24 @@ export function RegisterSetup({ storeId, user, paymentConfig, onReady }: {
     onReady();
   };
 
+  const selectedDrawer = status?.openable_drawers.find(drawer => drawer.id === drawerId);
+  const missingDepositAccount = Boolean(selectedDrawer && !selectedDrawer.deposit_account_id);
+
+  /**
+   * Whether this user may open a drawer themselves.
+   *
+   * `openable_drawers` lists what the store has, not what the caller is allowed
+   * to do with it, so a seller without the permission was shown the float form
+   * and a live Open button whose only outcome was a 403. A server that sends no
+   * permissions at all keeps the old behaviour rather than locking every
+   * cashier out of their own register.
+   */
+  const canOpenRegister = Array.isArray(user.permissions)
+    ? user.permissions.includes('cash_management:open_session')
+    : true;
+
   const sharedSession = status?.store_sessions.find(open => open.id === sharedId) ?? null;
+  const sharedSessionUnusable = Boolean(sharedSession && !registerCashAccount(paymentConfig, sharedSession));
   const sharedLabel = (session: RegisterSession) => t('registerSharedOption', {
     register: session.drawer?.name || session.session_number || '—',
     cashier: session.cashier_name || '—',
@@ -122,7 +151,7 @@ export function RegisterSetup({ storeId, user, paymentConfig, onReady }: {
     <div className="flex flex-col gap-4">
       {error && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{error}</p>}
 
-      {!status && (
+      {(!status || error) && (
         <button type="button" onClick={load} className="self-start text-sm font-semibold text-indigo-600">{t('paymentConfigurationRetry')}</button>
       )}
 
@@ -148,7 +177,11 @@ export function RegisterSetup({ storeId, user, paymentConfig, onReady }: {
         </div>
       )}
 
-      {status?.enabled && !status.own_session && status.openable_drawers.length > 0 && (
+      {status?.enabled && !status.own_session && status.openable_drawers.length > 0 && !canOpenRegister && (
+        <p role="alert" className="text-xs text-amber-600">{t('registerOpenNotAllowed')}</p>
+      )}
+
+      {status?.enabled && !status.own_session && status.openable_drawers.length > 0 && canOpenRegister && (
         <form onSubmit={handleOpen} className="flex flex-col gap-3">
           <label className="flex flex-col gap-2 text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">
             {t('registerDrawerLabel')}
@@ -178,9 +211,10 @@ export function RegisterSetup({ storeId, user, paymentConfig, onReady }: {
             />
             <span className="normal-case tracking-normal font-normal text-zinc-500">{t('registerOpeningAmountHint')}</span>
           </label>
+          {missingDepositAccount && <p role="alert" className="text-xs text-amber-700 dark:text-amber-400">{t('registerDrawerNeedsAccount')}</p>}
           <button
             type="submit"
-            disabled={submitting || !drawerId || openingAmount.trim() === ''}
+            disabled={submitting || !drawerId || missingDepositAccount || openingAmount.trim() === ''}
             className="w-full bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 disabled:opacity-50 font-semibold py-3 px-4 rounded-xl text-sm flex items-center justify-center gap-2 transition cursor-pointer"
           >
             {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <>{t('registerOpen')} <ArrowRight className="w-4 h-4" /></>}
@@ -192,37 +226,44 @@ export function RegisterSetup({ storeId, user, paymentConfig, onReady }: {
         <p role="alert" className="text-xs text-amber-600">{t('registerNoneAvailable')}</p>
       )}
 
-      {status?.enabled && !status.own_session && !status.on_duty && status.store_sessions.length > 0 && (
+      {status?.enabled && !status.own_session && !status.on_duty && (
         <div className="flex flex-col gap-3">
-          <p className="text-xs text-zinc-600 dark:text-zinc-300">{t('registerSharedDescription')}</p>
-          <label className="flex flex-col gap-2 text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">
-            {t('registerSharedLabel')}
-            <select
-              required
-              value={sharedId}
-              onChange={event => setSharedId(event.target.value)}
-              className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-800 dark:text-zinc-300 text-xs normal-case"
-            >
-              {status.store_sessions.map(open => <option key={open.id} value={open.id}>{sharedLabel(open)}</option>)}
-            </select>
-          </label>
-          <button
-            type="button"
-            disabled={!sharedSession}
-            onClick={() => sellWithoutRegister(sharedSession)}
-            className="w-full bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 disabled:opacity-50 font-semibold py-3 px-4 rounded-xl text-sm flex items-center justify-center gap-2 transition cursor-pointer"
-          >
-            {t('registerSharedContinue')} <ArrowRight className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+          {status.store_sessions.length > 0 ? (
+            <>
+              <p className="text-xs text-zinc-600 dark:text-zinc-300">{t('registerSharedDescription')}</p>
+              <label className="flex flex-col gap-2 text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">
+                {t('registerSharedLabel')}
+                <select
+                  required
+                  value={sharedId}
+                  onChange={event => setSharedId(event.target.value)}
+                  className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-800 dark:text-zinc-300 text-xs normal-case"
+                >
+                  {status.store_sessions.map(open => <option key={open.id} value={open.id}>{sharedLabel(open)}</option>)}
+                </select>
+              </label>
+              {sharedSessionUnusable && (
+                <p role="alert" className="text-xs text-amber-700 dark:text-amber-400">{t('registerAccountUnavailable')}</p>
+              )}
+              <button
+                type="button"
+                disabled={!sharedSession || sharedSessionUnusable}
+                onClick={() => sellWithoutRegister(sharedSession)}
+                className="w-full bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 disabled:opacity-50 font-semibold py-3 px-4 rounded-xl text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                {t('registerSharedContinue')} <ArrowRight className="w-4 h-4" />
+              </button>
+            </>
+          ) : (
+            <p className="text-xs text-amber-600">{t('registerSharedNone')}</p>
+          )}
 
-      {status?.enabled && !status.own_session && !status.on_duty && status.store_sessions.length === 0 && (
-        <div className="flex flex-col gap-2">
-          <p className="text-xs text-amber-600">{t('registerSharedNone')}</p>
-          <button type="button" onClick={() => sellWithoutRegister(null)} className="self-start text-xs font-semibold text-zinc-600 dark:text-zinc-400 hover:underline">
-            {t('registerSellWithout')}
-          </button>
+          <div className="flex flex-col gap-1">
+            <button type="button" onClick={() => sellWithoutRegister(null)} className="self-start text-xs font-semibold text-zinc-600 dark:text-zinc-400 hover:underline">
+              {t('registerSellWithout')}
+            </button>
+            <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{t('registerSellWithoutHint')}</span>
+          </div>
         </div>
       )}
     </div>

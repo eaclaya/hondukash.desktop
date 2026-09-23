@@ -11,11 +11,12 @@ export interface CachedProduct {
   base_cost: number;
   tax_rate_id: string | null;
   category: { id: string; name: string } | null;
+  tags?: string[] | string | null;
   attributes: {
     tags?: string | string[];
     [key: string]: any;
   } | null;
-  stores?: Array<{ id: string; price: number | null }>;
+  stores?: Array<{ id: string; price: number | null; cost?: number | null }>;
 }
 
 export interface CachedClient {
@@ -427,10 +428,13 @@ export class OfflinePricingCalculator {
         continue;
       }
 
-      const candidatePrice = Math.max(this.applyRuleToPrice(rule, effectivePrice), 0);
+      const ruleValue = rule.rule_type === 'discount_fixed' || rule.rule_type === 'special_price'
+        ? this.fixedDiscountToTaxExclusive(rule.value, this.resolveItemTaxRateValue(item, product))
+        : rule.value;
+      const candidatePrice = Math.max(this.applyRuleToPrice(rule, effectivePrice, ruleValue), 0);
       const perUnitDiscount = Math.max(effectivePrice - candidatePrice, 0);
 
-      if (perUnitDiscount <= 0) continue;
+      if (perUnitDiscount <= 0 && rule.rule_type !== 'special_price') continue;
 
       const lineDiscount = this.cents(perUnitDiscount * quantity);
       let discountPercentage: number | null = null;
@@ -442,7 +446,7 @@ export class OfflinePricingCalculator {
       } else if (rule.rule_type === 'discount_fixed') {
         displayText = `$${rule.value.toFixed(2)} off`;
       } else if (rule.rule_type === 'special_price') {
-        displayText = `${rule.value.toFixed(2)}% override`;
+        displayText = `Sale price ${rule.value.toFixed(2)}`;
       }
 
       const ruleEntry = {
@@ -522,15 +526,19 @@ export class OfflinePricingCalculator {
     const existingDiscount = Math.max(item.discount_amount || 0, 0);
     let totalDiscount = this.cents(Math.min(existingDiscount + rulesDiscount + manualDiscount, quantity * unitPrice));
 
-    const costPrice = product ? product.base_cost : null;
-    let belowCost = false;
+    const costPrice = this.netUnitCost(product, item);
 
     if (costPrice !== null && costPrice > 0 && quantity > 0 && !this.settings.can_deep_discount) {
       const maxAllowedDiscount = Math.max((unitPrice - costPrice) * quantity, 0);
       if (totalDiscount > maxAllowedDiscount + 0.001) {
         totalDiscount = this.cents(maxAllowedDiscount);
-        belowCost = true;
       }
+    }
+
+    let belowCost = false;
+    if (costPrice !== null && costPrice > 0 && quantity > 0) {
+      const effectiveUnitPrice = (quantity * unitPrice - totalDiscount) / quantity;
+      belowCost = effectiveUnitPrice < costPrice - 0.001;
     }
 
     const lineNet = Math.max(quantity * unitPrice - totalDiscount, 0);
@@ -658,17 +666,70 @@ export class OfflinePricingCalculator {
     }
   }
 
-  private applyRuleToPrice(rule: CachedPricingRule, basePrice: number): number {
+  /**
+   * What one unit of a line actually cost this store, ready to sit next to a
+   * net price. Port of LineCostFloor::netUnitCost() and CostingPolicy.
+   *
+   * Two conversions have to happen and the till was doing neither. The store's
+   * own cost wins over the product's global one, so a product costing 40.00
+   * everywhere and 70.00 here was floored at 40.00 and sold below what it cost.
+   * And costs are *stored* tax-inclusive while prices are net, so a cost of
+   * 46.00 on a 15% line is 40.00 of goods — comparing the stored figure floored
+   * the wrong prices by the tax.
+   *
+   * A fixed-amount tax has no proportional factor to remove, so the stored
+   * figure is left alone; the resulting floor understates, which is the safe
+   * direction, and it is what the server does.
+   */
+  private netUnitCost(product: CachedProduct | null, item: any): number | null {
+    if (!product) return null;
+
+    const storeId = this.settings.current_store_id;
+    const storeRow = storeId ? (product.stores || []).find(store => store.id === storeId) : undefined;
+    const storedCost = storeRow?.cost !== undefined && storeRow?.cost !== null
+      ? Number(storeRow.cost)
+      : (product.base_cost ?? null);
+
+    if (storedCost === null || !Number.isFinite(storedCost)) return null;
+
+    const ratePercent = this.resolveItemTaxRateValue(item, product);
+
+    return ratePercent > 0 ? storedCost / (1 + ratePercent / 100) : storedCost;
+  }
+
+  /**
+   * @param ruleValue the rule's value already converted to the basis the line
+   *   is computed in, which is not always the value the operator typed.
+   */
+  private applyRuleToPrice(rule: CachedPricingRule, basePrice: number, ruleValue: number): number {
     switch (rule.rule_type) {
       case 'discount_percent':
-        return basePrice * (1 - rule.value / 100);
+        return basePrice * (1 - ruleValue / 100);
       case 'discount_fixed':
-        return Math.max(0, basePrice - rule.value);
+        return Math.max(0, basePrice - ruleValue);
       case 'special_price':
-        return Math.max(0, basePrice * (1 - rule.value / 100));
+        return Math.max(0, ruleValue);
       default:
         return basePrice;
     }
+  }
+
+  /**
+   * A fixed discount amount is typed in the basis the operator is looking at.
+   *
+   * Port of FixedDiscountBasis::toTaxExclusive(). Lines are always computed net
+   * and taxed afterwards, but under tax-inclusive pricing the prices on screen
+   * are gross, so "50 off" means the customer pays 50 less than the figure they
+   * were quoted. The manual discount below already converted; a rule-driven one
+   * did not, so the same rule took 50.00 off the net here and 43.48 on the
+   * server. A percentage needs no conversion.
+   */
+  private fixedDiscountToTaxExclusive(amount: number, taxRatePercent: number): number {
+    if (amount <= 0 || taxRatePercent <= 0 || !this.settings.tax_inclusive_pricing) {
+      return amount;
+    }
+
+    return amount / (1 + taxRatePercent / 100);
   }
 
   private resolveItemTax(product: CachedProduct | null, item: any, lineSubtotal: number, quantity: number): any {
@@ -841,9 +902,18 @@ export class OfflinePricingCalculator {
     };
   }
 
+  /**
+   * The tags a rule conditioned on `product.tags` matches against.
+   *
+   * The server reads the product's own `tags` column; this read only
+   * `attributes.tags`, which sync has never populated. A tenant tagging
+   * products for a rule therefore had it apply on the web and not at the till.
+   * `attributes` stays as a fallback so a terminal holding rows cached before
+   * the column was sent keeps whatever it had.
+   */
   private extractProductTags(product: CachedProduct | null): string[] {
     if (!product) return [];
-    const tagsVal = product.attributes?.tags || product.attributes?.tag || [];
+    const tagsVal = product.tags ?? product.attributes?.tags ?? product.attributes?.tag ?? [];
     if (typeof tagsVal === 'string') {
       return tagsVal.split(',').map(t => t.trim()).filter(t => t !== '');
     }

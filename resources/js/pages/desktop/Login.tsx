@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import {
-  User, Lock, Server, QrCode, ArrowRight, Loader2, Key, Globe, ArrowLeft, Sun, Moon
+  User, Lock, Server, QrCode, ArrowRight, Loader2, Key, Globe, ArrowLeft, Sun, Moon, RefreshCw
 } from 'lucide-react';
 import { db } from '../../lib/db';
 import api from '../../lib/axios';
@@ -12,6 +12,7 @@ import { cashManagementEnabled, terminalReady } from '../../lib/register';
 import { readPaymentConfiguration, paymentConfigurationNeedsUpdate, availablePaymentMethods, cashPaymentConfiguration, validPaymentBindings, hasCashBinding, type PaymentConfiguration, type PaymentBindings } from '../../lib/payments';
 import { t, getLanguage, setLanguage } from '../../lib/i18n';
 import { getTheme, setTheme, type Theme } from '../../lib/theme';
+import { resolveTenantUrl } from '../../lib/tenant_url';
 
 function getLoginErrorMessage(err: unknown, apiUrl: string, qrLogin = false): string {
   if (!axios.isAxiosError(err)) {
@@ -80,6 +81,8 @@ export default function DesktopLogin() {
   const [isQrMode, setIsQrMode] = useState(false);
   const [qrToken, setQrToken] = useState('');
   const [loading, setLoading] = useState(false);
+  const [verifyingTenant, setVerifyingTenant] = useState(false);
+  const [registerBusy, setRegisterBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
 
@@ -94,6 +97,7 @@ export default function DesktopLogin() {
     db.syncState.get('apiUrl').then((record) => {
       if (record?.value) {
         setApiUrl(record.value);
+        setStep(current => (current === 'tenant' ? 'credentials' : current));
       }
     });
     db.syncState.get('tenantCode').then((record) => {
@@ -135,6 +139,21 @@ export default function DesktopLogin() {
     const existing = await db.syncState.get('paymentAccounts');
     setPaymentBindings(validPaymentBindings(config, existing?.value || {}));
     setStep('terminal');
+  };
+
+  const returnToLogin = async () => {
+    setLoading(true);
+    try {
+      await db.syncState.delete('token');
+      setPassword('');
+      setQrToken('');
+      setError(null);
+      setStep('credentials');
+    } catch {
+      setError(t('loginUnexpectedError'));
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleTerminalConfirm = async () => {
@@ -193,33 +212,53 @@ export default function DesktopLogin() {
   }, []);
 
   // Handle Tenant Code Verification step
+  /**
+   * Resolve the tenant code, prove the server on the other end speaks this
+   * API, and only then let the cashier type a password.
+   *
+   * The button has always said "verify"; it used to save the resolved URL and
+   * advance without a single request, so a typo was only discovered after the
+   * credentials had already been posted to whatever host the code resolved to.
+   * An unauthenticated /api/v1/config answers 401 — that is the proof wanted
+   * here: the host exists and serves the API. Only a missing endpoint or an
+   * unreachable host is rejected.
+   */
   const handleTenantNext = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!tenantCode.trim()) return;
+    if (!tenantCode.trim() || verifyingTenant) return;
 
     setError(null);
-    let resolvedUrl = '';
-    
-    // Determine the URL based on tenant code
-    const code = tenantCode.trim().toLowerCase();
-    if (code.startsWith('http://') || code.startsWith('https://')) {
-      resolvedUrl = code;
-    } else if (code === 'localhost') {
-      resolvedUrl = 'http://localhost:8000';
-    } else {
-      resolvedUrl = `https://${code}.hondukash.com`;
-    }
 
-    setApiUrl(resolvedUrl);
-    
+    const code = tenantCode.trim().toLowerCase();
+    const resolvedUrl = resolveTenantUrl(code);
+
+    setVerifyingTenant(true);
     try {
-      // Save details locally in database
+      const probe = await axios.get(`${resolvedUrl}/api/v1/config`, {
+        timeout: 15000,
+        headers: { Accept: 'application/json' },
+        validateStatus: () => true,
+      });
+
+      if (probe.status === 404) {
+        setError(t('loginEndpointError', { apiUrl: resolvedUrl }));
+        return;
+      }
+      if (probe.status >= 500) {
+        setError(t('loginServerError', { status: probe.status }));
+        return;
+      }
+
       await db.syncState.put({ key: 'tenantCode', value: code });
       await db.syncState.put({ key: 'apiUrl', value: resolvedUrl });
-      
+      setApiUrl(resolvedUrl);
+      setPassword('');
+      setQrToken('');
       setStep('credentials');
-    } catch (err: any) {
-      setError('Failed to configure local settings: ' + err.message);
+    } catch (err: unknown) {
+      setError(getLoginErrorMessage(err, resolvedUrl));
+    } finally {
+      setVerifyingTenant(false);
     }
   };
 
@@ -361,6 +400,14 @@ export default function DesktopLogin() {
           {step === 'terminal' ? (
             /* STEP 3: Bind this terminal to a store and its accounts */
             <div className="flex flex-col gap-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800 pb-3">
+                <button type="button" onClick={returnToLogin} disabled={loading || registerBusy} className="flex items-center gap-1 text-xs font-semibold text-zinc-600 dark:text-zinc-300 disabled:opacity-50">
+                  <ArrowLeft className="w-3.5 h-3.5" /> {t('terminalBackToLogin')}
+                </button>
+                <button type="button" onClick={() => window.location.reload()} disabled={loading || registerBusy} className="flex items-center gap-1 text-xs font-semibold text-zinc-600 dark:text-zinc-300 disabled:opacity-50">
+                  <RefreshCw className="w-3.5 h-3.5" /> {t('terminalReload')}
+                </button>
+              </div>
               <div className="flex flex-col gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                   <Server className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
@@ -378,6 +425,7 @@ export default function DesktopLogin() {
                 <select
                   required
                   value={selectedStoreId}
+                  disabled={loading || registerBusy}
                   onChange={(e) => setSelectedStoreId(e.target.value)}
                   className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-800 dark:text-zinc-300 text-xs focus:border-zinc-900 dark:focus:border-zinc-100 outline-none transition"
                 >
@@ -390,7 +438,7 @@ export default function DesktopLogin() {
 
               {cashManagementEnabled(appConfig) ? (
                 selectedStoreId && signedInUser?.id
-                  ? <RegisterSetup key={selectedStoreId} storeId={selectedStoreId} user={signedInUser} paymentConfig={paymentConfig} onReady={handleRegisterReady} />
+                  ? <RegisterSetup key={selectedStoreId} storeId={selectedStoreId} user={signedInUser} paymentConfig={paymentConfig} onReady={handleRegisterReady} onBusyChange={setRegisterBusy} />
                   : <p className="text-xs text-zinc-500">{t('registerPickStoreFirst')}</p>
               ) : <>
               <PaymentAccountFields config={cashPaymentConfiguration(paymentConfig)} bindings={paymentBindings} onChange={setPaymentBindings} unavailableMessage={paymentConfigError || undefined} />
@@ -454,14 +502,32 @@ export default function DesktopLogin() {
                     placeholder={t('tenantCodePlaceholder')}
                   />
                 </div>
+                {tenantCode.trim() && (
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-normal mt-0.5 break-all">
+                    {t('tenantResolvesTo')}{' '}
+                    <span className="font-mono font-semibold text-zinc-700 dark:text-zinc-300">
+                      {resolveTenantUrl(tenantCode)}
+                    </span>
+                  </p>
+                )}
               </div>
 
               <button
                 type="submit"
-                className="w-full mt-2 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-semibold py-3 px-4 rounded-xl text-sm flex items-center justify-center gap-2 hover:shadow-md hover:shadow-zinc-200 dark:hover:shadow-none active:scale-[0.98] transition cursor-pointer"
+                disabled={verifyingTenant || !tenantCode.trim()}
+                className="w-full mt-2 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-50 font-semibold py-3 px-4 rounded-xl text-sm flex items-center justify-center gap-2 hover:shadow-md hover:shadow-zinc-200 dark:hover:shadow-none active:scale-[0.98] transition cursor-pointer"
               >
-                {t('verifyConnect')}
-                <ArrowRight className="w-4 h-4" />
+                {verifyingTenant ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    {t('verifyingTenant')}
+                  </>
+                ) : (
+                  <>
+                    {t('verifyConnect')}
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
               </button>
             </form>
           ) : (
