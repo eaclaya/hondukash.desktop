@@ -1,3 +1,5 @@
+import { vi } from 'vitest';
+vi.mock('./i18n', () => ({ t: (key: string) => key }));
 import { describe, expect, it } from 'vitest';
 import { mergeSyncedItem } from '../hooks/useSync';
 

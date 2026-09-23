@@ -1,3 +1,4 @@
+import { prepareDocumentClients, isLocalClient } from '../lib/client_sync';
 import { settledLineTotal, settledSubtotal } from '../lib/money';
 import { catalogBelongsToAnotherStore, STORE_SCOPED_SYNC_KEYS, storeQuantity } from '../lib/store_catalog';
 import { canonicalPaymentMethod } from '../lib/payments';
@@ -5,6 +6,7 @@ import { useState } from 'react';
 import api from '../lib/axios';
 import { db, priceListProductStoreKey, searchTokens } from '../lib/db';
 import { isDueForRetry, statusAfterRejection, statusAfterRequestFailure } from '../lib/sync_retry';
+import { localIssueDate } from '../lib/issue_date';
 
 // Module-level, not component state: POS.tsx's auto-sync interval never
 // checked the hook's `syncing` state before firing again, and a full sync
@@ -283,9 +285,12 @@ export function useSync() {
                 const price = row.stock.price !== undefined && row.stock.price !== null
                   ? Number(row.stock.price)
                   : null;
+                const cost = row.stock.cost !== undefined && row.stock.cost !== null
+                  ? Number(row.stock.cost)
+                  : null;
                 const at = stores.findIndex((st: any) => st.id === storeId);
-                if (at > -1) stores[at] = { id: storeId, price };
-                else stores.push({ id: storeId, price });
+                if (at > -1) stores[at] = { id: storeId, price, cost };
+                else stores.push({ id: storeId, price, cost });
               }
               const { stock: _stock, price_overrides: _priceOverrides, ...productFields } = row;
               const merged = {
@@ -321,11 +326,12 @@ export function useSync() {
               if (targetStoreId) {
                 const index = currentStores.findIndex(s => s.id === targetStoreId);
                 const storePrice = (ps.price !== undefined && ps.price !== null) ? Number(ps.price) : null;
-                
+                const storeCost = (ps.cost !== undefined && ps.cost !== null) ? Number(ps.cost) : null;
+
                 if (index > -1) {
-                  currentStores[index] = { id: targetStoreId, price: storePrice };
+                  currentStores[index] = { id: targetStoreId, price: storePrice, cost: storeCost };
                 } else {
-                  currentStores.push({ id: targetStoreId, price: storePrice });
+                  currentStores.push({ id: targetStoreId, price: storePrice, cost: storeCost });
                 }
               }
               const rawStockQuantity = ps.current_stock_quantity ?? ps.quantity;
@@ -623,11 +629,14 @@ export function useSync() {
    */
   const pushLocalInvoicesInternal = async (invoiceId?: string) => {
     const now = Date.now();
-    const unsynced = invoiceId
+    let unsynced = invoiceId
       ? [await db.pendingInvoices.get(invoiceId)].filter((invoice): invoice is NonNullable<typeof invoice> => Boolean(invoice && invoice.is_synced === 0))
       : (await db.pendingInvoices.where('is_synced').equals(0).toArray())
-          .filter(invoice => isDueForRetry(invoice, now));
+          .filter(invoice => isDueForRetry(invoice, now) || (isLocalClient(invoice.client_id) && invoice.sync_error?.includes(invoice.client_id)));
     if (unsynced.length === 0) return { success: true, count: 0, mappings: {} };
+    const clients = await prepareDocumentClients(unsynced, 'invoices');
+    unsynced = clients.ready;
+    if (!unsynced.length) return { success: false, count: 0, mappings: {}, error: clients.failures[0] };
 
     const attemptTime = new Date().toISOString();
     await db.transaction('rw', db.pendingInvoices, async () => {
@@ -643,23 +652,15 @@ export function useSync() {
 
     const storeId = unsynced[0].store_id;
 
-    const localClients = await db.clients.toArray();
-    const defaultClientId = localClients.length > 0 ? localClients[0].id : null;
-
     // Map each unsynced invoice to the format expected by the Laravel backend
     const createdInvoices = unsynced.map(invoice => {
-      const issueDate = new Date(invoice.created_at).toISOString().split('T')[0];
+      const issueDate = localIssueDate(invoice.created_at);
       const invoiceSubtotal = settledSubtotal(invoice.total, invoice.tax_amount);
-
-      let finalClientId = invoice.client_id;
-      if ((finalClientId === 'c-1' || finalClientId.length < 10) && defaultClientId) {
-        finalClientId = defaultClientId;
-      }
 
       return {
         id: invoice.id,
         client_uuid: invoice.id,
-        client_id: finalClientId,
+        client_id: invoice.client_id,
         payment_type: invoice.payment_method.toLowerCase() === 'credit' ? 'credit' : 'cash',
         issue_date: issueDate,
         due_date: issueDate,
@@ -694,7 +695,19 @@ export function useSync() {
             discount_amount: itemDiscount,
             tax_amount: item.tax_amount,
             tax_rate: taxRate,
+            // The rate's id, not just its number: a fixed-amount or compound
+            // rate is a shape the bare percentage cannot carry, and the server
+            // was left inferring it from the product — which loses a line that
+            // overrode its own rate.
+            tax_rate_id: (item as any).tax_rate_id ?? null,
             price_list_id: (item as any).price_list_id ?? null,
+            // Why the discount happened. The server has always stored these;
+            // the till simply never sent them, so a pushed line showed an
+            // amount with no explanation on the invoice, the PDF or any
+            // discount report.
+            applied_rules: (item as any).applied_rules ?? [],
+            manual_discount_type: (item as any).manual_discount_type ?? 'none',
+            manual_discount_value: Number((item as any).manual_discount_value ?? 0),
             total: item.total ?? settledLineTotal(item.price, item.quantity, itemDiscount, item.tax_amount),
           };
         })
@@ -753,7 +766,7 @@ export function useSync() {
 
         const successCount = unsynced.filter(invoice => idMappings[invoice.id]?.server_id).length;
         if (successCount === unsynced.length) {
-          return { success: true, count: unsynced.length, mappings: idMappings, warnings };
+          return { success: clients.failures.length === 0, count: unsynced.length, mappings: idMappings, warnings, error: clients.failures[0] };
         } else {
           const failureCount = unsynced.length - successCount;
           const firstFailedInvoice = unsynced.find(invoice => !idMappings[invoice.id]?.server_id);
@@ -802,9 +815,12 @@ export function useSync() {
     quotePushInFlight = true;
     try {
       const quoteRetryNow = Date.now();
-      const unsynced = (await db.quotes.where('is_synced').equals(0).toArray())
+      let unsynced = (await db.quotes.where('is_synced').equals(0).toArray())
         .filter(quote => isDueForRetry(quote, quoteRetryNow));
       if (unsynced.length === 0) return { success: true, count: 0 };
+      const clients = await prepareDocumentClients(unsynced, 'quotes');
+      unsynced = clients.ready;
+      if (!unsynced.length) return { success: false, count: 0, error: clients.failures[0] };
 
       const attemptTime = new Date().toISOString();
       await db.transaction('rw', db.quotes, async () => {
@@ -818,17 +834,12 @@ export function useSync() {
         }
       });
 
-      const localClients = await db.clients.toArray();
-      const defaultClientId = localClients[0]?.id || null;
       const created = unsynced.map(quote => {
-        const clientId = (quote.client_id === 'c-1' || quote.client_id.length < 10) && defaultClientId
-          ? defaultClientId
-          : quote.client_id;
         return {
           id: quote.id,
           client_uuid: quote.id,
-          client_id: clientId,
-          client_server_id: clientId,
+          client_id: quote.client_id,
+          client_server_id: quote.client_id,
           status: quote.status || 'draft',
           issue_date: quote.created_at.split('T')[0],
           expiry_date: quote.valid_until.split('T')[0],
@@ -887,11 +898,11 @@ export function useSync() {
         const successCount = Object.keys(idMappings).length;
         const failureCount = unsynced.length - successCount;
         return {
-          success: failureCount === 0,
+          success: failureCount === 0 && clients.failures.length === 0,
           count: successCount,
           error: failureCount > 0
             ? `${failureCount} ${failureCount === 1 ? 'cotización no pudo' : 'cotizaciones no pudieron'} sincronizarse.`
-            : undefined,
+            : clients.failures[0],
         };
       } catch (error: any) {
         const message = formatRequestError(error).replace(/factura/g, 'cotización');
