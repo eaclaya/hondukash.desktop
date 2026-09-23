@@ -18,7 +18,7 @@ import {
   Receipt, CreditCard, Check, X,
   Store, BookOpen, Database, LogOut, Wifi, WifiOff, CheckCircle2, Globe,
   ShoppingBag, Package, Users, FileText, Eye, ShieldCheck,
-  User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft, MoreVertical, Wallet, Lock
+  User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft, MoreVertical, Wallet, Lock, Loader2
 } from 'lucide-react';
 import { db, overridesForStore, recentInvoices, recentQuotes, searchClients, searchProducts, type LocalProduct, type LocalClient, type LocalPriceList, type PendingInvoice, type LocalQuote } from '../../lib/db';
 import { useSync } from '../../hooks/useSync';
@@ -143,6 +143,19 @@ const hasDeepDiscountPermission = (user: any): boolean =>
   user?.permissions?.includes('invoices:apply_deep_discount') === true ||
   user?.can_deep_discount === true;
 
+/**
+ * Whether the signed-in user may discount a line at all.
+ *
+ * `invoices:apply_deep_discount` only lifts the tenant's approval threshold, so
+ * reading it alone left the base right unchecked: a seller holding neither
+ * permission was still offered every preset rate up to the threshold, and the
+ * sync endpoint stored what they chose. Deep discount implies the base right,
+ * so a role granted only the stronger permission keeps working.
+ */
+const hasDiscountPermission = (user: any): boolean =>
+  user?.permissions?.includes('invoices:apply_discount') === true ||
+  hasDeepDiscountPermission(user);
+
 const isTauri = () => {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 };
@@ -170,7 +183,6 @@ export default function DesktopPOS() {
 
   // Route protection & auth load
   const [currentUser, setCurrentUser] = useState<any>(null);
-  const [assignedStores, setAssignedStores] = useState<any[]>([]);
   const [activeStore, setActiveStore] = useState<any>(null);
   const [apiUrl, setApiUrl] = useState('http://localhost:8000');
   const [printerPort, setPrinterPort] = useState('');
@@ -196,7 +208,14 @@ export default function DesktopPOS() {
   // setting (invoicesSettings.discount_type below), matching the web app —
   // the user picks the value, not the unit, per line.
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [selectedClientId, setSelectedClientId] = useState('c-1');
+
+  // No client until a cashier names one. This used to seed a hardcoded 'c-1'
+  // that exists in no tenant, so the reconciliation effect below fell through
+  // to clients[0] — whichever client Dexie happened to hold first — and every
+  // walk-in was billed to that account, at that account's price list.
+  const [selectedClientId, setSelectedClientId] = useState('');
+
+
   const [billingSearchQuery, setBillingSearchQuery] = useState('');
   const [isBillingDropdownOpen, setIsBillingDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -204,6 +223,28 @@ export default function DesktopPOS() {
   const [cartMenuOpen, setCartMenuOpen] = useState(false);
   const priceListTouchedRef = useRef(false);
   const billingInputRef = useRef<HTMLInputElement>(null);
+
+  /**
+   * One sale, one local id.
+   *
+   * The id doubles as the `client_uuid` the sync sends, which the server keys
+   * its replay on: a retry carrying an id it has already written gets that
+   * first invoice back instead of a second one. Minting a fresh id per submit
+   * defeated that, so a double-click on Charge booked the customer twice.
+   * Held here until the cart is cleared, and guarded by checkoutInFlightRef so
+   * the second click never reaches the network in the first place.
+   */
+  const saleKeyRef = useRef<string | null>(null);
+  const checkoutInFlightRef = useRef(false);
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({});
+
+  const nextSaleKey = () => {
+    if (!saleKeyRef.current) {
+      saleKeyRef.current = 'inv-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
+    }
+    return saleKeyRef.current;
+  };
   const [paymentMethod, setPaymentMethod] = useState<string>('');
   const [checkoutAccountId, setCheckoutAccountId] = useState('');
 
@@ -306,7 +347,6 @@ export default function DesktopPOS() {
   const [showNewClientModal, setShowNewClientModal] = useState(false);
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
   const [showRebindPanel, setShowRebindPanel] = useState(false);
-  const [rebindStoreId, setRebindStoreId] = useState('');
   const [rebindAccounts, setRebindAccounts] = useState<PaymentBindings>({});
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [lastPrintedReceipt, setLastPrintedReceipt] = useState('');
@@ -328,6 +368,17 @@ export default function DesktopPOS() {
   const [selectedInvoiceDetails, setSelectedInvoiceDetails] = useState<PendingInvoice | null>(null);
   const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
   const [retryingInvoiceId, setRetryingInvoiceId] = useState<string | null>(null);
+
+  /**
+   * The sale in progress, kept across a restart.
+   *
+   * The cart used to live only in React state, so a reload, a crash or an
+   * update lost a basket that had already been rung up in front of the
+   * customer. Written on every change once the first restore has run —
+   * cartRestoredRef stops the empty initial render from erasing what is
+   * stored before it has been read back.
+   */
+  const cartRestoredRef = useRef(false);
   const [invoiceSearchQuery, setInvoiceSearchQuery] = useState('');
   const [invoicePendingDelete, setInvoicePendingDelete] = useState<PendingInvoice | null>(null);
   const [selectedQuoteDetails, setSelectedQuoteDetails] = useState<LocalQuote | null>(null);
@@ -363,13 +414,126 @@ export default function DesktopPOS() {
   }, [billingSearchQuery, selectedClientId]) || [];
   const quotesList = useLiveQuery(() => recentQuotes(100)) || [];
 
+  /**
+   * Stock still sellable for the lines in the cart, counted as checkout counts it.
+   *
+   * Mirrors the guard in handleCheckoutSubmit — the product's own quantity less
+   * whatever unsynced sales already claim — but read live, so a line can say it
+   * is over stock while the cart is being built instead of only when the
+   * customer has already been quoted a total and handed over cash.
+   */
+  const cartStock = useLiveQuery(async () => {
+    const ids = cart.filter(item => Number(item.product.is_service) !== 1).map(item => item.product.id);
+    if (ids.length === 0) return new Map<string, number>();
+
+    const [stocked, unsynced] = await Promise.all([
+      db.products.bulkGet(ids),
+      db.pendingInvoices.where('is_synced').equals(0).toArray(),
+    ]);
+
+    const reserved = new Map<string, number>();
+    unsynced.filter(invoice => invoice.id !== editingInvoiceId).forEach(invoice => {
+      invoice.items.forEach(item => reserved.set(item.product_id, (reserved.get(item.product_id) || 0) + item.quantity));
+    });
+
+    const available = new Map<string, number>();
+    ids.forEach((id, index) => {
+      const stock = Number(stocked[index]?.quantity || 0);
+      available.set(id, Math.max(0, stock - (reserved.get(id) || 0)));
+    });
+    return available;
+  }, [cart.map(item => `${item.product.id}:${item.quantity}`).join(','), editingInvoiceId], new Map<string, number>());
+
+  const lineAvailableStock = (item: CartItem): number | null => {
+    if (Number(item.product.is_service) === 1) return null;
+    return cartStock.has(item.product.id) ? cartStock.get(item.product.id) ?? 0 : null;
+  };
+
+  const overstockedLines = cart.filter(item => {
+    const available = lineAvailableStock(item);
+    return available !== null && item.quantity > available;
+  });
+
   useEffect(() => {
-    if (clients.length > 0) {
-      const exists = clients.some(c => c.id === selectedClientId);
-      if (!exists) {
-        setSelectedClientId(clients[0].id);
+    if (cartRestoredRef.current) return;
+    const cartOwnerId = currentUser?.id;
+    if (!cartOwnerId) return;
+
+    (async () => {
+      try {
+        const stored = (await db.syncState.get('activeCart'))?.value as any;
+        if (!stored || !Array.isArray(stored.cart) || stored.cart.length === 0) return;
+        if (stored.userId !== cartOwnerId) {
+          await db.syncState.delete('activeCart');
+          return;
+        }
+
+        const fresh = await db.products.bulkGet(stored.cart.map((line: any) => line?.product?.id).filter(Boolean));
+        const byId = new Map(fresh.filter(Boolean).map(product => [product!.id, product!]));
+        const lines: CartItem[] = stored.cart
+          .filter((line: any) => line?.product?.id && byId.has(line.product.id) && Number(line.quantity) > 0)
+          .map((line: any) => ({
+            product: byId.get(line.product.id)!,
+            quantity: Number(line.quantity),
+            discountValue: typeof line.discountValue === 'number' ? line.discountValue : undefined,
+            priceListId: typeof line.priceListId === 'string' ? line.priceListId : null,
+          }));
+        if (lines.length === 0) return;
+
+        setCart(lines);
+        if (typeof stored.clientId === 'string') setSelectedClientId(stored.clientId);
+        if (typeof stored.priceListId === 'string') setSelectedPriceListId(stored.priceListId);
+        if (stored.priceListTouched) priceListTouchedRef.current = true;
+        if (typeof stored.editingInvoiceId === 'string') setEditingInvoiceId(stored.editingInvoiceId);
+        if (typeof stored.saleKey === 'string') saleKeyRef.current = stored.saleKey;
+      } finally {
+        cartRestoredRef.current = true;
       }
+    })();
+  }, [currentUser?.id]);
+
+  useEffect(() => {
+    if (!cartRestoredRef.current) return;
+    const cartOwnerId = currentUser?.id;
+    if (!cartOwnerId) return;
+    if (cart.length === 0) {
+      db.syncState.delete('activeCart');
+      return;
     }
+    db.syncState.put({
+      key: 'activeCart',
+      value: {
+        userId: cartOwnerId,
+        cart,
+        clientId: selectedClientId,
+        priceListId: selectedPriceListId,
+        priceListTouched: priceListTouchedRef.current,
+        editingInvoiceId,
+        saleKey: saleKeyRef.current,
+      },
+    });
+  }, [cart, selectedClientId, selectedPriceListId, editingInvoiceId, currentUser?.id]);
+
+  /**
+   * Keep the chosen client pointing at a record that still exists.
+   *
+   * A client created offline is followed to its server id once the sync maps
+   * it. Anything else that no longer resolves is dropped back to no selection
+   * rather than substituted: picking a stand-in here is what put walk-in sales
+   * on a named trade account.
+   */
+  useEffect(() => {
+    if (clients.length === 0 || selectedClientId === '') return;
+    if (clients.some(c => c.id === selectedClientId)) return;
+
+    if (selectedClientId.startsWith('c-local-')) {
+      db.syncState.get(`clientMapping:${selectedClientId}`).then(record => {
+        if (typeof record?.value === 'string') setSelectedClientId(current => current === selectedClientId ? record.value : current);
+      });
+      return;
+    }
+
+    setSelectedClientId('');
   }, [clients, selectedClientId]);
 
   const catalogStoreId = useLiveQuery(async () => (await db.syncState.get('last_sync_store_id'))?.value ?? null, [], undefined);
@@ -509,6 +673,16 @@ export default function DesktopPOS() {
     lastSyncError: undefined
   };
 
+  /**
+   * Whether the terminal is reaching its own server, not merely a network.
+   *
+   * navigator.onLine only reports that an interface is up, so a till pointed
+   * at a dead server address kept showing a green "Online" while nothing it
+   * sent arrived. The last sync's verdict is the closest honest answer the
+   * terminal already has.
+   */
+  const serverUnreachable = isOnline && (dbCounts.lastSyncStatus === 'failed' || dbCounts.lastSyncStatus === 'partial');
+
   // Toast auto-clear
   useEffect(() => {
     if (toast) {
@@ -526,7 +700,6 @@ export default function DesktopPOS() {
         return;
       }
 
-      const storesRecord = await db.syncState.get('stores');
       const userRecord = await db.syncState.get('user');
       const storeRecord = await db.syncState.get('store');
       const apiUrlRecord = await db.syncState.get('apiUrl');
@@ -552,7 +725,6 @@ export default function DesktopPOS() {
       }
       setPaymentAccounts(accountsRecord?.value || {});
 
-      if (storesRecord?.value) setAssignedStores(storesRecord.value);
       if (userRecord?.value) setCurrentUser(userRecord.value);
       if (storeRecord?.value) setActiveStore(storeRecord.value);
       if (apiUrlRecord?.value) setApiUrl(apiUrlRecord.value);
@@ -696,6 +868,7 @@ export default function DesktopPOS() {
         base_cost: p.base_cost || 0,
         tax_rate_id: p.tax_rate_id,
         category: cat ? { id: cat.id, name: cat.name } : null,
+        tags: p.tags || [],
         attributes: p.attributes || {},
         stores: p.stores || [],
       });
@@ -711,6 +884,16 @@ export default function DesktopPOS() {
     );
   };
 
+  /**
+   * The price a product card and a cart line show, as the invoice will charge it.
+   *
+   * The last argument must track what preview() derives for the checkout
+   * payload — `('price_list_id' in payload) && invoicePriceList === null` —
+   * because the payload always carries the key. Passing a hardcoded false
+   * here let the card fall through to the client's own price list while the
+   * cart did not, so the shelf price and the invoice total disagreed by
+   * exactly that list's discount.
+   */
   const getProductDisplayPrice = (product: LocalProduct) => {
     const calc = getPricingCalculatorForProducts([product]);
     const client = clients.find(c => c.id === selectedClientId) || null;
@@ -725,6 +908,7 @@ export default function DesktopPOS() {
       base_cost: product.base_cost || 0,
       tax_rate_id: product.tax_rate_id,
       category: cat ? { id: cat.id, name: cat.name } : null,
+      tags: product.tags || [],
       attributes: product.attributes || {},
       stores: product.stores || [],
     };
@@ -751,8 +935,8 @@ export default function DesktopPOS() {
         })),
     } : null;
 
-    const resolved = calc.resolveProductPrice(cachedProd, cachedClient, cachedInvoicePriceList, false);
-    
+    const resolved = calc.resolveProductPrice(cachedProd, cachedClient, cachedInvoicePriceList, cachedInvoicePriceList === null);
+
     let price = resolved.unit_price;
     const isTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
     if (isTaxInclusive) {
@@ -760,6 +944,30 @@ export default function DesktopPOS() {
       price = price * (1 + rate / 100);
     }
     return price;
+  };
+
+  /**
+   * What a cart row shows, taken from the line the calculator actually settled.
+   *
+   * The row used to price itself through getProductDisplayPrice, which knows
+   * only the invoice's price list — not the row's own list, its discount, or any
+   * pricing rule. The totals beneath came from the calculator, which knows all
+   * three, so a line carrying any of them displayed one figure and was charged
+   * another, and the rows stopped summing to the total printed under them.
+   */
+  const cartLineFigures = (item: CartItem): { unitPrice: number; lineTotal: number } => {
+    const computed = totals.items?.find((line: any) => line.product_id === item.product.id);
+
+    if (!computed) {
+      const fallback = getProductDisplayPrice(item.product);
+      return { unitPrice: fallback, lineTotal: fallback * item.quantity };
+    }
+
+    const isTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
+    const rate = isTaxInclusive ? getTaxRate(item.product.tax_rate_id) : 0;
+    const unitPrice = Number(computed.unit_price ?? 0) * (1 + rate / 100);
+
+    return { unitPrice, lineTotal: Number(computed.total ?? 0) };
   };
 
   const getProductGeneralDisplayPrice = (product: LocalProduct) => {
@@ -790,6 +998,7 @@ export default function DesktopPOS() {
       base_cost: product.base_cost || 0,
       tax_rate_id: product.tax_rate_id,
       category: cat ? { id: cat.id, name: cat.name } : null,
+      tags: product.tags || [],
       attributes: product.attributes || {},
       stores: product.stores || [],
     };
@@ -822,7 +1031,7 @@ export default function DesktopPOS() {
 
   const getClientName = (clientId: string) => {
     const client = clients.find(c => c.id === clientId);
-    return client ? client.name : 'Walk-in Customer';
+    return client ? client.name : t('receiptWalkInCustomer');
   };
 
   // Discount configuration is tenant-wide (which unit a line's discount value
@@ -832,7 +1041,8 @@ export default function DesktopPOS() {
   // regardless of what the tenant actually configured server-side.
   const invoicesSettings = appConfig?.module_settings?.invoices || appConfig?.invoices || {};
   const canApplyDeepDiscount = hasDeepDiscountPermission(currentUser);
-  const discountUiEnabled = invoicesSettings.discount_enabled ?? false;
+  const canApplyDiscount = hasDiscountPermission(currentUser);
+  const discountUiEnabled = (invoicesSettings.discount_enabled ?? false) && canApplyDiscount;
   const discountType: 'percentage' | 'fixed' = invoicesSettings.discount_type === 'fixed' ? 'fixed' : 'percentage';
   const discountApprovalThreshold: number | null = invoicesSettings.discount_approval_threshold ?? null;
   const predefinedDiscountRates: number[] = Array.isArray(invoicesSettings.predefined_discount_rates)
@@ -1027,7 +1237,8 @@ export default function DesktopPOS() {
   };
 
   const updateQuantity = (productId: string, delta: number) => {
-    setCart(prev => 
+    clearQuantityDraft(productId);
+    setCart(prev =>
       prev.map(item => {
         if (item.product.id === productId) {
           const newQty = item.quantity + delta;
@@ -1036,6 +1247,30 @@ export default function DesktopPOS() {
         return item;
       }).filter(Boolean) as any
     );
+  };
+
+  const clearQuantityDraft = (productId: string) => {
+    setQuantityDrafts(prev => {
+      if (!(productId in prev)) return prev;
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+  };
+
+  /**
+   * Type a line quantity instead of clicking the stepper once per unit.
+   *
+   * The draft holds what is in the field so it can be emptied mid-edit; the
+   * cart only moves on a whole number above zero, and the draft is dropped on
+   * blur so the field falls back to the quantity that was actually accepted.
+   */
+  const setLineQuantity = (productId: string, raw: string) => {
+    setQuantityDrafts(prev => ({ ...prev, [productId]: raw }));
+    if (!/^\d+$/.test(raw)) return;
+    const parsed = Number.parseInt(raw, 10);
+    if (parsed < 1) return;
+    setCart(prev => prev.map(item => item.product.id === productId ? { ...item, quantity: parsed } : item));
   };
 
   const removeFromCart = (productId: string) => {
@@ -1054,9 +1289,29 @@ export default function DesktopPOS() {
     setLastRemovedLine(null);
   };
 
+  /**
+   * The largest discount this user may put on a line, in whichever unit the
+   * tenant bills discounts.
+   *
+   * The preset dropdown carries the approval threshold in percentage mode, but
+   * the fixed-amount input never consulted it, so the threshold did not exist
+   * at all for a tenant billing in amounts. The ceiling is measured against
+   * `quantity * unit_price`, the same basis the backend validates on.
+   */
+  const lineDiscountCeiling = (productId: string): number | null => {
+    if (canApplyDeepDiscount || !discountApprovalThreshold) return null;
+    if (discountType === 'percentage') return discountApprovalThreshold;
+
+    const computed = totals.items?.find((line: any) => line.product_id === productId);
+    const gross = Number(computed?.quantity ?? 0) * Number(computed?.unit_price ?? 0);
+    return gross > 0 ? (gross * discountApprovalThreshold) / 100 : null;
+  };
+
   const setLineDiscount = (productId: string, value: number) => {
+    const ceiling = lineDiscountCeiling(productId);
+    const allowed = ceiling === null ? value : Math.min(value, ceiling);
     setCart(prev => prev.map(item =>
-      item.product.id === productId ? { ...item, discountValue: value > 0 ? value : undefined } : item
+      item.product.id === productId ? { ...item, discountValue: allowed > 0 ? allowed : undefined } : item
     ));
   };
 
@@ -1075,6 +1330,7 @@ export default function DesktopPOS() {
     setCart([]);
     setCashTendered('');
     priceListTouchedRef.current = false;
+    saleKeyRef.current = null;
   };
 
   // Full reset — cart, discounts, AND client — reserved for the explicit
@@ -1082,7 +1338,7 @@ export default function DesktopPOS() {
   const clearCart = () => {
     setCheckoutAccountId('');
     resetCart();
-    setSelectedClientId('c-1');
+    setSelectedClientId('');
     setEditingInvoiceId(null);
   };
 
@@ -1360,13 +1616,19 @@ export default function DesktopPOS() {
     await db.syncState.put({ key: 'heldCarts', value: heldCarts.filter((h: any) => h.id !== heldId) });
   };
 
-  const handleRebindTerminal = async (storeId: string, accounts: PaymentBindings) => {
-    const store = assignedStores.find((s: any) => s.id === storeId);
-    if (!store || (!registerMode && !hasCashBinding(paymentConfig, accounts))) return;
-    if (registerMode && heldRegister) {
-      setToast({ message: t('rebindCloseRegisterFirst'), type: 'error' });
-      return;
-    }
+  /**
+   * Rebind the deposit accounts this terminal posts to. The store is not
+   * rebindable and is never written here.
+   *
+   * A signed-in terminal is bound to one store for the whole session: stock,
+   * store prices and price-list overrides are all pulled for it, and documents
+   * already rung carry it. Switching underneath a live session meant the
+   * catalogue, the open register and the sales just taken could each belong to a
+   * different store for a moment, so the store is chosen once at terminal setup
+   * and changing it means signing out.
+   */
+  const handleRebindAccounts = async (accounts: PaymentBindings) => {
+    if (!hasCashBinding(paymentConfig, accounts)) return;
     if (cart.length > 0) {
       setToast({ message: t('rebindBlockedByCart'), type: 'error' });
       return;
@@ -1377,16 +1639,7 @@ export default function DesktopPOS() {
     }
     if (!window.confirm(t('rebindConfirm'))) return;
 
-    if (registerMode) {
-      await db.syncState.put({ key: 'store', value: store });
-      await db.syncState.delete('registerWaiver');
-      navigate('/');
-      return;
-    }
-
-    await db.syncState.put({ key: 'store', value: store });
     await db.syncState.put({ key: 'paymentAccounts', value: validPaymentBindings(paymentConfig, accounts) });
-    setActiveStore(store);
     setPaymentAccounts(validPaymentBindings(paymentConfig, accounts));
     setToast({ message: t('rebindDone'), type: 'success' });
   };
@@ -1406,7 +1659,7 @@ export default function DesktopPOS() {
     if (!clientName.trim()) return;
 
     try {
-      const newId = 'c-local-' + Math.random().toString(36).substring(2, 9);
+      const newId = 'c-local-' + crypto.randomUUID();
       const newClient: LocalClient = {
         id: newId,
         name: clientName,
@@ -1473,9 +1726,23 @@ export default function DesktopPOS() {
   };
 
   // Logout
+  /**
+   * Hand the terminal back.
+   *
+   * The signed-in user is cleared along with the token: a till is shared between
+   * shifts, and leaving the record behind kept the previous cashier's name, role
+   * and permission array on the machine until someone else finished signing in.
+   * The cart stays on disk but is stamped with its owner, so only they get it
+   * back. Confirmation belongs to the modal that calls this — a second native
+   * `confirm` here asked twice and, wherever native dialogs are suppressed, made
+   * the button do nothing at all.
+   */
   const handleLogout = async () => {
     await db.syncState.delete('token');
     await db.syncState.delete('registerWaiver');
+    await db.syncState.delete('user');
+    await db.syncState.delete('store');
+    await db.syncState.delete('stores');
     navigate('/');
   };
 
@@ -1585,7 +1852,13 @@ export default function DesktopPOS() {
   };
 
   const handleCheckoutSubmit = async () => {
+    if (checkoutInFlightRef.current) return;
     if (cart.length === 0 || catalogIsForAnotherStore) return;
+    if (!selectedClientId) {
+      setToast({ message: t('billingClientRequired'), type: 'error' });
+      setIsBillingDropdownOpen(true);
+      return;
+    }
     if (!selectedPaymentMethod || !validCheckoutAccount) {
       setToast({ message: t('paymentSelectionRequired'), type: 'error' });
       return;
@@ -1595,6 +1868,9 @@ export default function DesktopPOS() {
       setToast({ message: t('cashTenderedShort'), type: 'error' });
       return;
     }
+
+    checkoutInFlightRef.current = true;
+    setCheckoutBusy(true);
 
     try {
       const localProducts = await db.products.bulkGet(cart.map(item => item.product.id));
@@ -1628,8 +1904,8 @@ export default function DesktopPOS() {
       }
 
       const existingInvoice = editingInvoiceId ? await db.pendingInvoices.get(editingInvoiceId) : undefined;
-      const invoiceId = editingInvoiceId || 'inv-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
-      
+      const invoiceId = editingInvoiceId || nextSaleKey();
+
       const invoiceData: PendingInvoice = {
         id: invoiceId,
         client_id: selectedClientId,
@@ -1651,6 +1927,7 @@ export default function DesktopPOS() {
           price: tItem.unit_price,
           tax_amount: tItem.tax_amount,
           tax_rate: tItem.tax_rate_value,
+          tax_rate_id: tItem.tax_rate_id ?? null,
           discount_amount: tItem.discount_amount,
           total: tItem.total,
           price_list_id: tItem.price_list_id ?? null,
@@ -1658,6 +1935,10 @@ export default function DesktopPOS() {
           name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null,
           list_price: tItem.list_price ?? null,
           base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null,
+          applied_rules: tItem.applied_rules ?? [],
+          manual_discount_type: (cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? 0) > 0
+            ? discountType
+            : 'none',
           manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
         })),
         created_at: existingInvoice?.created_at || new Date().toISOString(),
@@ -1729,6 +2010,9 @@ export default function DesktopPOS() {
     } catch (err: any) {
       console.error(err);
       setToast({ message: 'Checkout transaction failed: ' + err.message, type: 'error' });
+    } finally {
+      checkoutInFlightRef.current = false;
+      setCheckoutBusy(false);
     }
   };
 
@@ -1755,6 +2039,7 @@ export default function DesktopPOS() {
           price: tItem.unit_price,
           tax_amount: tItem.tax_amount,
           tax_rate: tItem.tax_rate_value,
+          tax_rate_id: tItem.tax_rate_id ?? null,
           discount_amount: tItem.discount_amount,
           total: tItem.total,
           price_list_id: tItem.price_list_id ?? null,
@@ -1762,6 +2047,10 @@ export default function DesktopPOS() {
           name: cart.find(c => c.product.id === tItem.product_id)?.product.name ?? null,
           list_price: tItem.list_price ?? null,
           base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null,
+          applied_rules: tItem.applied_rules ?? [],
+          manual_discount_type: (cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? 0) > 0
+            ? discountType
+            : 'none',
           manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
         })),
         created_at: new Date().toISOString(),
@@ -1934,15 +2223,20 @@ export default function DesktopPOS() {
 
           {/* Connection status indicator */}
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-semibold text-zinc-750 dark:text-zinc-300">
-            {isOnline ? (
-              <>
-                <Wifi className="w-3.5 h-3.5 text-emerald-500" />
-                <span className="text-emerald-600 dark:text-emerald-400">{t('online')}</span>
-              </>
-            ) : (
+            {!isOnline ? (
               <>
                 <WifiOff className="w-3.5 h-3.5 text-red-500" />
                 <span className="text-red-500 dark:text-red-400">{t('offlineCache')}</span>
+              </>
+            ) : serverUnreachable ? (
+              <>
+                <WifiOff className="w-3.5 h-3.5 text-amber-500" />
+                <span className="text-amber-600 dark:text-amber-400" title={dbCounts.lastSyncError || undefined}>{t('serverUnreachable')}</span>
+              </>
+            ) : (
+              <>
+                <Wifi className="w-3.5 h-3.5 text-emerald-500" />
+                <span className="text-emerald-600 dark:text-emerald-400">{t('online')}</span>
               </>
             )}
           </div>
@@ -2401,7 +2695,7 @@ export default function DesktopPOS() {
                     <div className="min-w-0 flex flex-col gap-1 relative" ref={dropdownRef}>
                       <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('billingClientLabel') || 'Cliente de Facturación'}</label>
                       {(() => {
-                        const currentClient = clients.find(c => c.id === selectedClientId) || { name: 'Walk-in Customer', identification_number: null };
+                        const currentClient = clients.find(c => c.id === selectedClientId) || { name: t('billingClientNone'), identification_number: null };
                         return (
                           <>
                             {/* Trigger Button */}
@@ -2508,7 +2802,7 @@ export default function DesktopPOS() {
                         <option value="">{t('defaultPriceListOption') || 'Precio General'}</option>
                         {activePriceLists.map(pl => (
                           <option key={pl.id} value={pl.id}>
-                            {pl.name} {pl.is_default ? ' (Predeterminada)' : ''}
+                            {pl.name}{pl.is_default ? ` (${t('priceListDefaultSuffix')})` : ''}
                           </option>
                         ))}
                       </select>
@@ -2517,7 +2811,7 @@ export default function DesktopPOS() {
                 </div>
 
                 {/* Cart list panel */}
-                <div className="flex-1 min-h-[min(13rem,30vh)] overflow-y-auto p-3 space-y-2.5 scrollbar">
+                <div className="flex-1 shrink-[4] min-h-0 overflow-y-auto p-3 space-y-2.5 scrollbar">
                   {cart.length === 0 ? (
                     <div className="h-full flex flex-col items-center justify-center py-20 text-center">
                       <div className="w-12 h-12 rounded-full bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 flex items-center justify-center mb-3">
@@ -2538,7 +2832,7 @@ export default function DesktopPOS() {
                         <div className="flex-1 min-w-0 pr-2 flex flex-col gap-0.5">
                           <span className="font-bold text-zinc-800 dark:text-zinc-200 text-xs line-clamp-1">{item.product.name}</span>
                           <span className="text-[10px] text-zinc-550 dark:text-zinc-500 dark:text-zinc-400 font-semibold font-sans">
-                            {getProductDisplayPrice(item.product).toFixed(2)} / unit
+                            {t('perUnitPrice', { price: cartLineFigures(item).unitPrice.toFixed(2) })}
                           </span>
                           {(() => {
                             const computedItem = totals.items?.find((ti: any) => ti.product_id === item.product.id);
@@ -2550,6 +2844,15 @@ export default function DesktopPOS() {
                               );
                             }
                             return null;
+                          })()}
+                          {(() => {
+                            const available = lineAvailableStock(item);
+                            if (available === null || item.quantity <= available) return null;
+                            return (
+                              <span className="text-[9px] font-bold text-amber-700 bg-amber-50 dark:bg-amber-950/20 dark:text-amber-400 px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-900/50 self-start mt-0.5">
+                                ⚠️ {t('stockLineShort', { available, requested: item.quantity })}
+                              </span>
+                            );
                           })()}
                         </div>
 
@@ -2564,7 +2867,17 @@ export default function DesktopPOS() {
                             >
                               <Minus className="w-3 h-3" />
                             </button>
-                            <span className="px-2 text-xs font-extrabold font-sans text-zinc-800 dark:text-zinc-200">{item.quantity}</span>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={quantityDrafts[item.product.id] ?? String(item.quantity)}
+                              onChange={event => setLineQuantity(item.product.id, event.target.value)}
+                              onBlur={() => clearQuantityDraft(item.product.id)}
+                              onFocus={event => event.target.select()}
+                              aria-label={t('quantityLabel')}
+                              title={t('quantityLabel')}
+                              className="w-10 mx-1 bg-transparent text-center text-xs font-extrabold font-sans text-zinc-800 dark:text-zinc-200 rounded outline-none focus:ring-1 focus:ring-zinc-900 dark:focus:ring-zinc-100"
+                            />
                             <button
                               onClick={() => addToCart(item.product)}
                               aria-label={t('increaseQuantity')}
@@ -2577,7 +2890,7 @@ export default function DesktopPOS() {
 
                           <div className="text-right w-16">
                             <span className="font-extrabold text-xs text-zinc-900 dark:text-white font-sans">
-                              {(getProductDisplayPrice(item.product) * item.quantity).toFixed(2)}
+                              {cartLineFigures(item).lineTotal.toFixed(2)}
                             </span>
                           </div>
 
@@ -2661,9 +2974,9 @@ export default function DesktopPOS() {
                 </div>
 
                 {/* Calculations Block */}
-                <div className="p-3 border-t border-zinc-200 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-950/80 flex flex-col gap-3 min-h-0 overflow-y-auto scrollbar">
-                  {/* Calculations breakdown */}
-                  <div className="flex flex-col gap-1.5 border-t border-b border-zinc-200 dark:border-zinc-800/60 py-3 font-sans text-xs">
+                <div className="p-3 border-t border-zinc-200 dark:border-zinc-900 bg-zinc-50/50 dark:bg-zinc-950/80 flex flex-col gap-3 min-h-0 max-h-[70%]">
+                  {/* Amount due — pinned, so choosing how to take payment never scrolls it away */}
+                  <div className="shrink-0 flex flex-col gap-1.5 border-t border-b border-zinc-200 dark:border-zinc-800/60 py-3 font-sans text-xs">
                     <div className="flex justify-between text-zinc-500 dark:text-zinc-400 font-medium">
                       <span>{t('subtotalLabel')}</span>
                       <span>{totals.subtotal.toFixed(2)}</span>
@@ -2684,6 +2997,7 @@ export default function DesktopPOS() {
                     </div>
                   </div>
 
+                  <div className="flex-1 min-h-0 overflow-y-auto scrollbar flex flex-col gap-3">
                   {sellerSettings.enabled && (
                     <label className="flex flex-col gap-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                       {t('sellerLabel')}
@@ -2760,9 +3074,11 @@ export default function DesktopPOS() {
                     </label>
                   )}
 
-                  {/* Pinned so the amount due and the way to take it stay
-                      reachable however short the window is. */}
-                  <div className="sticky bottom-0 -mx-3 px-3 -mb-3 pb-3 pt-2 bg-zinc-50 dark:bg-zinc-950">
+                  </div>
+
+                  {/* Pinned below the scrolling middle, so the charge button is
+                      always reachable and never covers the payment channels. */}
+                  <div className="shrink-0 -mx-3 px-3 -mb-3 pb-3 pt-2 bg-zinc-50 dark:bg-zinc-950 border-t border-zinc-200 dark:border-zinc-900">
                     {catalogIsForAnotherStore && (
                       <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
                         <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
@@ -2775,13 +3091,34 @@ export default function DesktopPOS() {
                         <span>{t('priceCheckFailed')}</span>
                       </div>
                     )}
+                    {overstockedLines.length > 0 && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('stockCartBlocked', { count: overstockedLines.length })}</span>
+                      </div>
+                    )}
+                    {cart.length > 0 && !selectedClientId && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('billingClientRequired')}</span>
+                      </div>
+                    )}
                     <button
                       onClick={handleCheckoutSubmit}
-                      disabled={cart.length === 0 || catalogIsForAnotherStore || totals.failed || !selectedPaymentMethod || !validCheckoutAccount || (isCashSale && changeFor(totals.total, cashTendered) === null)}
+                      disabled={checkoutBusy || cart.length === 0 || !selectedClientId || overstockedLines.length > 0 || catalogIsForAnotherStore || totals.failed || !selectedPaymentMethod || !validCheckoutAccount || (isCashSale && changeFor(totals.total, cashTendered) === null)}
                       className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
                     >
-                      <Receipt className="w-4 h-4" />
-                      {t('payPrintButton')} ({totals.total.toFixed(2)})
+                      {checkoutBusy ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          {t('payPrintBusy')}
+                        </>
+                      ) : (
+                        <>
+                          <Receipt className="w-4 h-4" />
+                          {t('payPrintButton')} ({totals.total.toFixed(2)})
+                        </>
+                      )}
                     </button>
                   </div>
                 </div>
@@ -3010,7 +3347,7 @@ export default function DesktopPOS() {
 
                       {/* PRECIOS POR LISTA */}
                       <div className="flex flex-col gap-1.5 mt-1">
-                        <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">Precios por Lista</span>
+                        <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase">{t('priceListPricesLabel')}</span>
                         <div className="flex flex-col gap-2 bg-zinc-50 dark:bg-zinc-50/50 dark:bg-zinc-950/40 p-3 rounded-xl border border-zinc-200 dark:border-zinc-800/60 text-[11px]">
                           {getProductPriceListPrices(selectedProductDetails).map(lp => (
                             <div key={lp.id} className="flex justify-between items-center text-zinc-500 dark:text-zinc-400">
@@ -3686,49 +4023,26 @@ export default function DesktopPOS() {
                     {t('storeLockedHint')}
                   </p>
 
-                  {!showRebindPanel ? (
+                  {!registerMode && (!showRebindPanel ? (
                     <button
                       type="button"
                       onClick={() => {
-                        setRebindStoreId(activeStore?.id || '');
                         setRebindAccounts(validPaymentBindings(paymentConfig, paymentAccounts));
                         setShowRebindPanel(true);
                       }}
                       className="self-start mt-1 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                     >
-                      {t('rebindTerminal')}
+                      {t('rebindAccounts')}
                     </button>
                   ) : (
                     <div className="mt-2 flex flex-col gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 bg-zinc-50/60 dark:bg-zinc-900/40">
-                      {([
-                        [t('activeStoreLabel'), rebindStoreId, setRebindStoreId, assignedStores.map((st: any) => ({ id: st.id, name: `${st.name} (${st.code})` })), false],
-                      ] as const).map(([label, value, setValue, options, optional]) => (
-                        <div key={label} className="flex flex-col gap-1">
-                          <label className="text-[9px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{label}</label>
-                          <select
-                            value={value}
-                            onChange={(e) => setValue(e.target.value)}
-                            aria-label={label}
-                            className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg py-2 px-2 text-xs text-zinc-800 dark:text-zinc-200 outline-none focus:border-zinc-950 dark:focus:border-zinc-100"
-                          >
-                            <option value="">{optional ? '—' : t('selectPlaceholder')}</option>
-                            {options.map((opt: any) => (
-                              <option key={opt.id} value={opt.id}>{opt.name}</option>
-                            ))}
-                          </select>
-                        </div>
-                      ))}
-                      {registerMode ? (
-                        heldRegister && <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400">{t('rebindCloseRegisterFirst')}</p>
-                      ) : (
-                        <PaymentAccountFields config={cashPaymentConfiguration(paymentConfig)} bindings={rebindAccounts} onChange={setRebindAccounts} />
-                      )}
+                      <PaymentAccountFields config={cashPaymentConfiguration(paymentConfig)} bindings={rebindAccounts} onChange={setRebindAccounts} />
                       <div className="flex gap-2 mt-1">
                         <button
                           type="button"
-                          disabled={!rebindStoreId || (registerMode ? Boolean(heldRegister) : !hasCashBinding(paymentConfig, rebindAccounts)) || cart.length > 0}
+                          disabled={!hasCashBinding(paymentConfig, rebindAccounts) || cart.length > 0}
                           onClick={async () => {
-                            await handleRebindTerminal(rebindStoreId, rebindAccounts);
+                            await handleRebindAccounts(rebindAccounts);
                             setShowRebindPanel(false);
                           }}
                           className="flex-1 bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 disabled:opacity-40 font-bold py-2 rounded-lg text-[11px] transition cursor-pointer"
@@ -3747,7 +4061,7 @@ export default function DesktopPOS() {
                         <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400">{t('rebindBlockedByCart')}</p>
                       )}
                     </div>
-                  )}
+                  ))}
                 </div>
 
                 {/* API URL Config */}
@@ -3797,11 +4111,11 @@ export default function DesktopPOS() {
                     </div>
                     <div className="bg-zinc-100 dark:bg-zinc-900/60 p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-900">
                       <p className="text-sm font-black text-white">{dbCounts.priceListsCount}</p>
-                      <p className="mt-0.5 text-zinc-500 dark:text-zinc-400 font-medium">Listas</p>
+                      <p className="mt-0.5 text-zinc-500 dark:text-zinc-400 font-medium">{t('priceListsLabel')}</p>
                     </div>
                     <div className="bg-zinc-100 dark:bg-zinc-900/60 p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-900 col-span-2">
                       <p className="text-sm font-black text-white">{dbCounts.priceListProductsCount}</p>
-                      <p className="mt-0.5 text-zinc-500 dark:text-zinc-400 font-medium">Precios por Lista</p>
+                      <p className="mt-0.5 text-zinc-500 dark:text-zinc-400 font-medium">{t('priceListPricesLabel')}</p>
                     </div>
                   </div>
 
@@ -3957,6 +4271,11 @@ export default function DesktopPOS() {
                   ? t('logoutWithRegisterDescription', { register: heldRegister.drawer?.name || heldRegister.session_number || '—' })
                   : t('logoutWarningDescription')}
               </p>
+              {cart.length > 0 && (
+                <p className="text-zinc-500 dark:text-zinc-400 text-xs mt-2 leading-relaxed">
+                  {t('logoutCartHeldDescription', { count: cart.length })}
+                </p>
+              )}
               {heldRegister && (
                 <button
                   type="button"

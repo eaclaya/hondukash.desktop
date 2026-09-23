@@ -18,6 +18,7 @@ const paymentConfig = readPaymentConfiguration({
 
 const session = {
   id: 'session', session_number: 'S-1', store_id: 'store', status: 'open',
+  cashier_id: null, cashier_name: null,
   drawer: { id: 'drawer', identifier: 'CAJ-1', name: 'Caja 1', deposit_account_id: 'till' },
   opened_at: '2026-09-16T08:00:00-06:00', opening_amount: 500, closed_at: null,
   closing_amount: null, expected_amount: null, variance: null,
