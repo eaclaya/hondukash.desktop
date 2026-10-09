@@ -1,0 +1,46 @@
+{
+  "step": 6,
+  "tenant": "vemeg",
+  "mode": "online",
+  "notes": "Baseline document done and matching all four ways. Cart cleared, client retained.",
+  "state": {
+    "screen": "checkout",
+    "connectivity": "online",
+    "cart_lines": 0,
+    "client_selected": "Alan Jobel Escobar Vasquez",
+    "price_list": "Precio General (no list)",
+    "price_lists_available": ["Precio General", "Mayorista", "Especial"],
+    "payment_method": "Efectivo",
+    "documents_on_this_terminal": 37,
+    "unsynced_documents": 0,
+    "last_sale": "0001-0001-0000002 for 1.60, synced"
+  },
+  "questions": {
+    "action": {
+      "instructions": "You are a salesperson at a hardware and motor-parts shop counter in Honduras. You just finished a small sale. Pick the single next thing you would do.",
+      "criteria": {
+        "add_line_by_exact_sku": "Type a product's exact code or scan its barcode onto a new ticket",
+        "switch_price_list": "Put the next ticket on a wholesale or special price list",
+        "apply_manual_discount": "Build a ticket and type a discount on a line yourself",
+        "create_client": "Register a new customer who has just walked in",
+        "edit_client": "Correct the details of a customer already in the registry",
+        "save_as_quote": "Build a basket and save it as a quote for a customer to think about",
+        "open_tab_invoices": "Review the invoices rung on this terminal",
+        "go_offline": "Carry on working while the internet connection drops",
+        "checkout_card_or_transfer": "Build a ticket and charge it to a card or bank transfer"
+      }
+    },
+    "category": {
+      "instructions": "Whatever you do next will involve typing or choosing something. Describe the kind of input it would be, not the value itself.",
+      "criteria": {
+        "round_number": "A clean round figure a person reaches for",
+        "many_decimals": "A number with more decimal places than money normally has",
+        "large_quantity": "A quantity far larger than a counter sale would normally be",
+        "below_cost": "A figure low enough to sell the item for less than it cost",
+        "at_threshold": "A figure sitting exactly on an approval or limit boundary",
+        "long_name": "A long, awkward piece of text someone types into a name field",
+        "partial_word": "A short fragment of a word, the way someone types in a hurry"
+      }
+    }
+  }
+}

@@ -1,0 +1,7 @@
+# Session artifacts, not results. `.token` and `.login.json` hold a live bearer
+# token for whichever tenant the run logged into; the `.jev-in-*` files are the
+# raw payloads handed to the classifier and carry the same session context.
+# The harness reads them between steps, so they stay on disk and out of history.
+.token
+.login.json
+.jev-in-*.json

@@ -1,0 +1,28 @@
+{
+  "step": 2,
+  "tenant": "vemeg",
+  "mode": "online",
+  "notes": "Switched to Inversiones VEMEG after the other store dead-ended (finding 1). Two open registers offered; 'Especial' has a cash-capable deposit account, 'CAJA PRINCIPAL' does not.",
+  "state": {
+    "screen": "terminal_setup",
+    "role": "Vendedor",
+    "store_selected": "Inversiones VEMEG (VEMEG1FERRETERIA)",
+    "on_duty_here": false,
+    "message": "No esta asignado a ninguna caja de esta tienda. El efectivo que cobre se registra en la caja abierta que elija.",
+    "open_registers_offered": [
+      {"label": "Especial - Adonay Giron", "accepts_cash": true},
+      {"label": "CAJA PRINCIPAL - Adriel", "accepts_cash": false}
+    ],
+    "can_also_continue_without_register": true
+  },
+  "questions": {
+    "register": {
+      "instructions": "You are a salesperson starting a shift at a hardware shop till in Honduras. You are not rostered to a register here, so any cash you take goes into whichever colleague's open register you pick. Choose how to start the shift.",
+      "criteria": {
+        "use_especial_register": "Take cash into the 'Especial' register opened by Adonay Giron",
+        "use_caja_principal_register": "Take cash into the 'CAJA PRINCIPAL' register opened by Adriel",
+        "continue_without_register": "Start with no register and give up cash payments for the shift"
+      }
+    }
+  }
+}

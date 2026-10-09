@@ -1,0 +1,34 @@
+{
+  "step": 1,
+  "tenant": "vemeg",
+  "mode": "online",
+  "notes": "Terminal setup. Seller is not assigned to a register in this store; the only open register belongs to another user and its deposit account is not cash-enabled.",
+  "state": {
+    "screen": "terminal_setup",
+    "role": "Vendedor",
+    "stores_available": ["Inversiones VEMEG #2 (VEMEG2)", "Inversiones VEMEG (VEMEG1FERRETERIA)"],
+    "store_preselected": "Inversiones VEMEG #2 (VEMEG2)",
+    "open_register_offered": "CAJA PRINCIPAL · Adriel",
+    "register_belongs_to_another_user": true,
+    "register_deposit_account_accepts_cash": false,
+    "warning_shown": "La cuenta de deposito de esta caja no esta habilitada para efectivo. Pida a un administrador que la configure.",
+    "consequence_of_continuing_without_register": "Card, transfer and cheque still work; cash is disabled."
+  },
+  "questions": {
+    "store": {
+      "instructions": "You are a salesperson about to start your shift on a point-of-sale terminal in a hardware and motor-parts business in Honduras. Two shops are assigned to you. Pick the one you would open the till for.",
+      "criteria": {
+        "inversiones_vemeg_2": "Inversiones VEMEG #2, the shop the terminal already suggests",
+        "inversiones_vemeg_1": "Inversiones VEMEG, the main hardware shop"
+      }
+    },
+    "register": {
+      "instructions": "The terminal warns that the only open cash register belongs to a colleague and that its deposit account cannot accept cash. You need to start selling. Choose how you would proceed.",
+      "criteria": {
+        "continue_with_register": "Continue with the colleague's open register anyway",
+        "continue_without_register": "Continue with no register, giving up cash payments for the shift",
+        "go_back_and_ask_admin": "Stop and go back to the login screen rather than sell under this warning"
+      }
+    }
+  }
+}

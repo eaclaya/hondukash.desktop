@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Till Pass 1 — Documents</title>
+<style>
+  :root{
+    --bg:#faf9f7; --panel:#fff; --ink:#1a1917; --muted:#6b6862; --line:#e4e1db;
+    --accent:#1a1917; --bad:#a3352a; --good:#2f6b4f; --warn:#8a6a1f;
+    --badbg:#fbf0ee; --goodbg:#eef5f1; --warnbg:#fbf6e9; --code:#f3f1ec;
+  }
+  @media (prefers-color-scheme:dark){ :root:not([data-theme="light"]){
+    --bg:#131211; --panel:#1b1a18; --ink:#eceae5; --muted:#9a958c; --line:#2e2c29;
+    --accent:#eceae5; --bad:#e08a7c; --good:#7fc0a0; --warn:#d6b25f;
+    --badbg:#2a1d1a; --goodbg:#18261f; --warnbg:#272015; --code:#232120;
+  }}
+  :root[data-theme="dark"]{
+    --bg:#131211; --panel:#1b1a18; --ink:#eceae5; --muted:#9a958c; --line:#2e2c29;
+    --accent:#eceae5; --bad:#e08a7c; --good:#7fc0a0; --warn:#d6b25f;
+    --badbg:#2a1d1a; --goodbg:#18261f; --warnbg:#272015; --code:#232120;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:16px/1.65 ui-serif,Georgia,"Times New Roman",serif;}
+  .wrap{max-width:900px;margin:0 auto;padding:56px 16px 96px}
+  h1{font-size:2.1rem;line-height:1.2;margin:0 0 .3em;letter-spacing:-.02em}
+  h2{font-size:1.35rem;margin:2.6em 0 .6em;letter-spacing:-.01em;
+     padding-bottom:.3em;border-bottom:1px solid var(--line)}
+  h3{font-size:1.05rem;margin:1.8em 0 .4em}
+  .sub{color:var(--muted);font-size:1.02rem;margin:0 0 2em}
+  .meta{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+    color:var(--muted);text-transform:uppercase;letter-spacing:.09em}
+  table{border-collapse:collapse;width:100%;margin:1em 0;font-size:.9rem;
+    font-family:ui-sans-serif,system-ui,sans-serif}
+  th,td{border-bottom:1px solid var(--line);padding:.5em .6em;text-align:left;vertical-align:top}
+  th{font-size:.72rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:600}
+  td.n,th.n{text-align:right;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}
+  code,kbd{background:var(--code);padding:.12em .38em;border-radius:3px;
+    font:.85em ui-monospace,SFMono-Regular,Menlo,monospace}
+  pre{background:var(--code);padding:.9em 1em;border-radius:6px;overflow-x:auto;
+    font:.82rem/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;
+    padding:1.1em 1.3em;margin:1.1em 0}
+  .bad{border-left:3px solid var(--bad);background:var(--badbg)}
+  .good{border-left:3px solid var(--good);background:var(--goodbg)}
+  .warn{border-left:3px solid var(--warn);background:var(--warnbg)}
+  .tag{display:inline-block;font:11px/1.4 ui-monospace,Menlo,monospace;
+    text-transform:uppercase;letter-spacing:.07em;padding:.18em .5em;
+    border-radius:3px;border:1px solid var(--line);color:var(--muted);margin-right:.5em}
+  .tag.b{color:var(--bad);border-color:var(--bad)}
+  .tag.g{color:var(--good);border-color:var(--good)}
+  .tag.w{color:var(--warn);border-color:var(--warn)}
+  .delta{color:var(--bad);font-weight:700}
+  .ok{color:var(--good);font-weight:700}
+  ul{padding-left:1.15em} li{margin:.3em 0}
+  .lede{font-size:1.06rem}
+  hr{border:0;border-top:1px solid var(--line);margin:2.5em 0}
+  .foot{color:var(--muted);font-size:.85rem;margin-top:3em}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p class="meta">Hondukash · desktop till · pass 1 · 23 Sep 2026</p>
+<h1>Four documents, rung on the till as the seller</h1>
+<p class="sub lede">Tenant <code>demo.hondukash.test</code>, store El Roble San Pedro Sula (SPS),
+user <code>vendedor@hondukash.com</code>, terminal <code>terminal_qa</code>.
+Every figure below was produced by clicking through the POS, not by calling the pricing
+module directly. Three of the four match the server to the cent. One does not, and the
+gap is real money.</p>
+
+<h2>The configuration these were rung under</h2>
+<p>This is the baseline. When you change settings, this is what we diff against.
+Saved verbatim at <code>qa-baseline-config.json</code>.</p>
+
+<table>
+<tr><th>Setting</th><th>Value</th><th>Why it matters here</th></tr>
+<tr><td><code>tax_inclusive_pricing</code></td><td><b>true</b></td><td>Prices are stored net; this settles the gross to the shelf price — see finding 3</td></tr>
+<tr><td><code>tax_rate</code></td><td>0.15 (ISV 15%)</td><td>Default rate; a second 18% rate exists but no product uses it</td></tr>
+<tr><td><code>app_invoices_enabled</code></td><td><b>false</b></td><td>Yet the till invoices freely — see finding 5</td></tr>
+<tr><td><code>app_quotes_enabled</code></td><td><b>false</b></td><td>Same; the quote saved without complaint</td></tr>
+<tr><td><code>cash_management</code></td><td>true</td><td>Register feature on</td></tr>
+<tr><td><code>require_open_register</code></td><td>false</td><td>Let me sell without a drawer</td></tr>
+<tr><td><code>discount_enabled</code></td><td>true</td><td>Rates 5/10/15/20/25, threshold 15%</td></tr>
+<tr><td><code>discount_applies_to</code></td><td>listing_price</td><td></td></tr>
+<tr><td>Price lists</td><td>3 — Público (default), Contratista, Mayoreo</td><td>Público holds <em>no</em> product overrides</td></tr>
+<tr><td>Pricing rules</td><td>2, both <code>discount_percent</code>, both stackable</td><td>Both key on <b>tags</b> — see finding 1</td></tr>
+<tr><td>Seller permissions</td><td>25</td><td>No <code>invoices:apply_discount</code>, no deep discount</td></tr>
+</table>
+
+<div class="card warn">
+<p style="margin:.2em 0"><b>One environment snag worth fixing regardless.</b> Caja 1 at SPS has no
+deposit account configured, so the register cannot be opened at all and cash is unavailable.
+The seller <em>does</em> hold <code>cash_management:open_session</code>, so this is a data gap,
+not a permission one. I sold on bank transfer throughout.</p>
+</div>
+
+<h2>The documents</h2>
+
+<h3>DOC-1 &nbsp;<span class="tag g">matches</span> <code>FA-2026-0019</code></h3>
+<p>Materiales Santa Lucía (Público list) · CEM-42 × 4 · base price 245.00 · bank transfer.</p>
+<table>
+<tr><th>Line</th><th class="n">Qty</th><th class="n">Unit</th><th class="n">Net</th><th class="n">ISV</th><th class="n">Line total</th></tr>
+<tr><td>CEM-42 Cemento gris 42.5 kg</td><td class="n">4</td><td class="n">245.00</td><td class="n">980.00</td><td class="n">147.00</td><td class="n">1127.00</td></tr>
+<tr><td colspan="3"><b>Document</b></td><td class="n"><b>980.00</b></td><td class="n"><b>147.00</b></td><td class="n"><b>1127.00</b></td></tr>
+</table>
+<p class="ok">Server stored exactly these figures. Discount 0.00.</p>
+
+<h3>DOC-2 &nbsp;<span class="tag b">diverges</span> <code>FA-2026-0020</code></h3>
+<p>Constructora Bográn (Contratista list, tagged <code>Contratista</code>) · CEM-42 × 10 · list price 215.60.</p>
+<p>The tenant has a rule <b>“Contratista por volumen”</b>: 5% off when
+<code>client.tags contains Contratista</code> <em>and</em> <code>quantity &gt;= 10</code>.
+This cart satisfies both. The web fires it. The till does not.</p>
+<table>
+<tr><th></th><th class="n">Till charged</th><th class="n">Web would charge</th><th class="n">Difference</th></tr>
+<tr><td>Gross subtotal</td><td class="n">2156.00</td><td class="n">2156.00</td><td class="n">—</td></tr>
+<tr><td>Rule discount</td><td class="n">0.00</td><td class="n">107.80</td><td class="n delta">107.80</td></tr>
+<tr><td>Subtotal</td><td class="n">2156.00</td><td class="n">2048.20</td><td class="n delta">107.80</td></tr>
+<tr><td>ISV 15%</td><td class="n">323.40</td><td class="n">307.23</td><td class="n delta">16.17</td></tr>
+<tr><td><b>Total</b></td><td class="n"><b>2479.40</b></td><td class="n"><b>2355.43</b></td><td class="n delta"><b>123.97</b></td></tr>
+</table>
+<p>The customer was overcharged <b>L 123.97</b>, and <code>FA-2026-0020</code> now holds the
+higher figure with <code>discount_amount = 0.00</code> and an empty <code>applied_rules</code>.</p>
+
+<h3>DOC-3 &nbsp;<span class="tag g">totals match</span> <span class="tag w">line display wrong</span> <code>FA-2026-0021</code></h3>
+<p>Ferretería Sula (Mayoreo list) · three lines, one of them overridden to the Contratista list.</p>
+<table>
+<tr><th>Line</th><th>List used</th><th class="n">Qty</th><th class="n">Unit</th><th class="n">Net</th><th class="n">ISV</th><th class="n">Line total</th></tr>
+<tr><td>VAR-12 Varilla 1/2 × 30′</td><td>Mayoreo</td><td class="n">3</td><td class="n">317.40</td><td class="n">952.20</td><td class="n">142.83</td><td class="n">1095.03</td></tr>
+<tr><td>BLO-15 Bloque 15×20×40</td><td>Mayoreo</td><td class="n">25</td><td class="n">20.24</td><td class="n">506.00</td><td class="n">75.90</td><td class="n">581.90</td></tr>
+<tr><td>CLA-2 Clavo 2″, libra</td><td><b>Contratista</b> (line override)</td><td class="n">7</td><td class="n">24.64</td><td class="n">172.48</td><td class="n">25.87</td><td class="n">198.35</td></tr>
+<tr><td colspan="4"><b>Document</b></td><td class="n"><b>1630.68</b></td><td class="n"><b>244.60</b></td><td class="n"><b>1875.28</b></td></tr>
+</table>
+<p class="ok">Server agrees to the cent, including the line-level list override.</p>
+<p>But the screen showed that third line as <b>29.62 per unit / 207.37</b> — the Mayoreo price —
+while charging the Contratista price. The three displayed line totals sum to 1884.30;
+the displayed document total is 1875.28. See finding 2.</p>
+
+<h3>DOC-4 &nbsp;<span class="tag g">matches</span> <code>PE-2026-0003</code> (quote)</h3>
+<p>Ferretería Sula (Mayoreo) · IMP-GAL × 2 · list price 818.80.</p>
+<table>
+<tr><th>Line</th><th class="n">Qty</th><th class="n">Unit</th><th class="n">Net</th><th class="n">ISV</th><th class="n">Total</th></tr>
+<tr><td>IMP-GAL Impermeabilizante, galón</td><td class="n">2</td><td class="n">818.80</td><td class="n">1637.60</td><td class="n">245.64</td><td class="n">1883.24</td></tr>
+</table>
+<p class="ok">Server stored 1637.60 / 245.64 / 1883.24.</p>
+
+<hr>
+
+<h2>Findings</h2>
+
+<div class="card bad">
+<p><span class="tag b">1 · money</span><b>Sync never sends <code>tags</code>, so no tag-based pricing rule can ever fire on the till.</b></p>
+<p>Both of this tenant's rules key on tags. Neither <code>/api/v1/sync/catalog</code> nor
+<code>/api/v1/sync/clients</code> includes a <code>tags</code> field, and the Dexie records have
+no such column — confirmed on both the payload and the cached row. Server-side, 30 clients
+carry tags (including <code>Contratista</code>); 0 products do, so the “Liquidación” product
+rule is dormant on both sides and only the client rule bites today.</p>
+<p>The POS makes it worse in one place: the checkout payload hardcodes
+<code>tags: []</code> at document level (<code>POS.tsx:1154</code>), so even a tag that
+did arrive would not reach the rule evaluator by that route.</p>
+<p><b>Why the parity suite missed it.</b> The harness builds catalogue objects from a fixture
+and prices them in-process. Both implementations agree perfectly on the arithmetic — the
+inputs differ, because sync drops a field. No amount of calculator-level parity can see this.</p>
+<p><b>Fix shape:</b> add <code>tags</code> to both sync resources, carry it on
+<code>LocalProduct</code>/<code>LocalClient</code> with a schema bump, populate it in
+<code>useSync</code>, and pass the client's real tags instead of <code>[]</code>.</p>
+</div>
+
+<div class="card bad">
+<p><span class="tag b">2 · display</span><b>The cart line's unit price and line total ignore everything line-specific.</b></p>
+<p><code>POS.tsx:2815</code> and <code>:2873</code> render the row from
+<code>getProductDisplayPrice(item.product)</code>, which knows only the <em>invoice</em> price
+list. It does not know the line's own price list, its discount, or any pricing rule. The
+document totals come from the calculator, which knows all three.</p>
+<p>On DOC-3 that put <b>207.37</b> on screen against a charged <b>198.35</b>, and made the
+lines sum to 9.02 more than the total printed beneath them. The stored document is correct;
+what the cashier and the customer read is not.</p>
+<p><b>Fix shape:</b> render the row from <code>totals.items[i]</code> — the calculator already
+returns per-line <code>unit_price</code>, <code>discount_amount</code> and <code>total</code>.</p>
+</div>
+
+<div class="card warn">
+<p><span class="tag w">3 · withdrawn</span><b><code>tax_inclusive_pricing</code> — this finding was wrong.</b></p>
+<p>I reported that the flag "never divides tax out" and that every tax-inclusive tenant charges
+ISV twice. That was an error. Stored prices are always net by convention; a round shelf price is
+stored as <code>shelf ÷ 1.15</code>. BLO-15 showing 25.30 for a 22.00 stored price is the demo
+tenant holding round <em>net</em> numbers, not a pricing defect.</p>
+<p>What the flag governs, measured: it settles the gross so the customer pays the shelf price to
+the cent (13.0% of realistic lines differ from the alternative, always by 0.01, always in the
+shelf price's favour), and it reads a typed discount or override as the figure the operator sees.
+It is correct and stays as it is.</p>
+<p>Two things around it were not. The settings hint claimed "product prices include tax", false in
+either position — now corrected. And the toggle is commented out while the setup wizard hardcodes
+<code>true</code>, so no tenant ever chose it.</p>
+<p>A real issue surfaced underneath: a 2-decimal net price cannot produce a clean gross.
+<b>84 063 of 87 070</b> priced products on kmmotos are affected, charging 379.99 where 380.00 was
+intended. No setting fixes it; only re-storing prices at four decimals does.</p>
+</div>
+
+<div class="card bad">
+<p><span class="tag b">4 · usability</span><b>6 of 15 products cannot be found by typing their own SKU.</b></p>
+<p><code>searchProducts</code> splits the query on punctuation but indexes the SKU
+<em>whole</em>. Typing <code>VAR-12</code> yields query tokens <code>["var","12"]</code>;
+the product's tokens are <code>["varilla","de","hierro","1","2","x","30","pies","var-12"]</code>
+— nothing begins with <code>12</code>, so it returns “No se encontraron productos”. I hit
+this live and had to search by name instead.</p>
+<p>Failing: <code>VAR-38 VAR-12 CAN-3M MAN-GAR CAR-TRU PAL-TRU</code>.
+The nine that work do so by coincidence — <code>CEM-42</code> matches only because
+“42.5 kg” contributes a <code>42</code> token.</p>
+<p><b>Fix shape:</b> also accept the whole folded query as a prefix against any token, so
+<code>var-12</code> matches <code>var-12</code>.</p>
+</div>
+
+<div class="card warn">
+<p><span class="tag w">5 · policy</span><b><code>app_invoices_enabled: false</code> stops nothing, anywhere.</b></p>
+<p>Both app invoicing and app quoting are switched off for this tenant, and the till sold
+three invoices and a quote without a murmur. The server deliberately does not enforce it on
+push (pinned in <code>WhatAPushedSaleRemembersTest</code>, to avoid locking out older builds)
+— and the client does not enforce it either. So the switch is enforced nowhere. Either the
+till should honour it or it should be retired.</p>
+</div>
+
+<div class="card warn">
+<p><span class="tag w">6 · withdrawn</span><b><code>list_price</code> — this finding was wrong.</b></p>
+<p>I read <code>'list_price' =&gt; …</code> in <code>TenantInvoiceService</code> as a database
+insert; it is a key in the preview <em>response</em>. The <code>invoice_items</code> table has no
+such column, so the web path does not store it either. There is no divergence and nothing to fix.</p>
+</div>
+
+<h2>What did work</h2>
+<ul>
+<li><b>Discount permission gate.</b> The tenant offers 5/10/15/20/25% and the seller lacks
+<code>invoices:apply_discount</code> — the cart line rendered no discount control at all.
+Before the fix, every preset up to the threshold was offered and the push stored it.</li>
+<li><b>Register gate.</b> Cash was correctly withheld with no open drawer; “Efectivo”
+never appeared among the payment channels.</li>
+<li><b>Tenant URL preview.</b> The login screen now shows the destination live
+(<code>https://merchant.hondukash.com</code> as you type) — the guard against the
+production-tenant mix-up from the earlier pass.</li>
+<li><b>Store cost on pushed lines.</b> All lines stored the store cost
+(198.00 / 15.50 / 19.00 / 268.00), not <code>base_cost</code>.</li>
+<li><b>Channel attribution.</b> Every document landed with
+<code>sales_channel = desktop</code>, <code>source = app</code>.</li>
+<li><b>Line-level price list.</b> Genuinely applied to the charged total (I misread this
+mid-run and checked again — the totals are right; only the row display is wrong).</li>
+<li><b>Offline.</b> The header sat on “Sin servidor” for most of the run. Every document was
+priced and stored locally and pushed later in one sync.</li>
+</ul>
+
+<h2>To replicate</h2>
+<p>Same tenant, same store, on the web as any user who can invoice. Build each cart exactly
+as listed and compare the totals panel. DOC-1, DOC-3 and DOC-4 should land on the figures
+above. DOC-2 should come out at <b>2355.43</b>, not the 2479.40 the till stored — that
+difference is finding 1.</p>
+<p>Nothing here is committed, and no configuration was changed.</p>
+
+<p class="foot">Pass 1 · baseline configuration · <code>qa-baseline-config.json</code></p>
+
+</div>
+</body>
+</html>

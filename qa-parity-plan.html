@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desktop/Web Parity — Jev-Driven Test Plan</title>
+<style>
+  :root{
+    --bg:#faf9f7; --panel:#fff; --ink:#1a1917; --muted:#6b6862; --line:#e4e1db;
+    --accent:#1a1917; --bad:#a3352a; --good:#2f6b4f; --warn:#8a6a1f;
+    --badbg:#fbf0ee; --goodbg:#eef5f1; --warnbg:#fbf6e9; --code:#f3f1ec;
+  }
+  @media (prefers-color-scheme:dark){ :root:not([data-theme="light"]){
+    --bg:#131211; --panel:#1b1a18; --ink:#eceae5; --muted:#9a958c; --line:#2e2c29;
+    --accent:#eceae5; --bad:#e08a7c; --good:#7fc0a0; --warn:#d6b25f;
+    --badbg:#2a1d1a; --goodbg:#18261f; --warnbg:#272015; --code:#232120;
+  }}
+  :root[data-theme="dark"]{
+    --bg:#131211; --panel:#1b1a18; --ink:#eceae5; --muted:#9a958c; --line:#2e2c29;
+    --accent:#eceae5; --bad:#e08a7c; --good:#7fc0a0; --warn:#d6b25f;
+    --badbg:#2a1d1a; --goodbg:#18261f; --warnbg:#272015; --code:#232120;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:16px/1.65 ui-serif,Georgia,"Times New Roman",serif;}
+  .wrap{max-width:900px;margin:0 auto;padding:56px 16px 96px}
+  h1{font-size:2.1rem;line-height:1.2;margin:0 0 .3em;letter-spacing:-.02em}
+  h2{font-size:1.35rem;margin:2.6em 0 .6em;letter-spacing:-.01em;
+     padding-bottom:.3em;border-bottom:1px solid var(--line)}
+  h3{font-size:1.05rem;margin:1.8em 0 .4em}
+  .sub{color:var(--muted);font-size:1.02rem;margin:0 0 2em}
+  .meta{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+    color:var(--muted);text-transform:uppercase;letter-spacing:.09em}
+  table{border-collapse:collapse;width:100%;margin:1em 0;font-size:.9rem;
+    font-family:ui-sans-serif,system-ui,sans-serif}
+  th,td{border-bottom:1px solid var(--line);padding:.5em .6em;text-align:left;vertical-align:top}
+  th{font-size:.72rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:600}
+  td.n,th.n{text-align:right;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}
+  code,kbd{background:var(--code);padding:.12em .38em;border-radius:3px;
+    font:.85em ui-monospace,SFMono-Regular,Menlo,monospace}
+  pre{background:var(--code);padding:.9em 1em;border-radius:6px;overflow-x:auto;
+    font:.82rem/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;
+    padding:1.1em 1.3em;margin:1.1em 0}
+  .bad{border-left:3px solid var(--bad);background:var(--badbg)}
+  .good{border-left:3px solid var(--good);background:var(--goodbg)}
+  .warn{border-left:3px solid var(--warn);background:var(--warnbg)}
+  .tag{display:inline-block;font:11px/1.4 ui-monospace,Menlo,monospace;
+    text-transform:uppercase;letter-spacing:.07em;padding:.18em .5em;
+    border-radius:3px;border:1px solid var(--line);color:var(--muted);margin-right:.5em}
+  .tag.b{color:var(--bad);border-color:var(--bad)}
+  .tag.g{color:var(--good);border-color:var(--good)}
+  .tag.w{color:var(--warn);border-color:var(--warn)}
+  .delta{color:var(--bad);font-weight:700}
+  .ok{color:var(--good);font-weight:700}
+  ul{padding-left:1.15em} li{margin:.3em 0}
+  .lede{font-size:1.06rem}
+  hr{border:0;border-top:1px solid var(--line);margin:2.5em 0}
+  .foot{color:var(--muted);font-size:.85rem;margin-top:3em}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p class="meta">Hondukash · desktop till vs web · plan · 9 Oct 2026</p>
+<h1>Letting Jev drive the till, and checking the web agrees</h1>
+<p class="sub lede">Three tenants, two connectivity modes, six CRUD operations. Jev picks what a
+cashier would do next; our code executes it through the real POS and checks the arithmetic; you hold
+the web app's settings and ring the same documents there. I judge the result. Nothing in this plan is
+built until you have corrected the action menu in &sect;5.</p>
+
+<h2>1. Roles, fixed for the whole run</h2>
+
+<p>Carried over verbatim from the web app's <code>jev-fuzz</code> skill, because the split is the
+reason that harness finds anything.</p>
+
+<table>
+<thead><tr><th>Who</th><th>Does</th><th>Never does</th></tr></thead>
+<tbody>
+<tr><td><strong>Jev</strong></td><td>Driver. Picks the next action and the <em>category</em> of input from a fixed menu.</td><td>Generate a value. Judge an outcome.</td></tr>
+<tr><td><strong>Harness code</strong></td><td>Turns a category into a concrete value from a seeded table, executes it through the real till UI, snapshots state, checks invariants.</td><td>Decide what to do next.</td></tr>
+<tr><td><strong>You</strong></td><td>Settings authority on the web app. Ring the same document on the web and hand me its figures.</td><td>—</td></tr>
+<tr><td><strong>Me</strong></td><td>Oracle. Diff the four sources in &sect;7, rule expected / bug / undocumented, reproduce before reporting.</td><td>Guess a ruling. Report an unreproduced finding.</td></tr>
+</tbody>
+</table>
+
+<div class="card warn">
+<p><span class="tag w">why</span> A classifier that is right most of the time must not be the judge:
+it would hide exactly the bugs this exists to find. Jev chooses; it never scores.</p>
+</div>
+
+<h2>2. What can actually match 100%, and what cannot</h2>
+
+<p>You asked for create / edit / delete on invoices and clients. Three of those six reach the server
+at all. I read the till's code before writing this, so these are not predictions:</p>
+
+<table>
+<thead><tr><th>Operation</th><th>Till implements</th><th>Reaches the server</th><th>Parity testable</th></tr></thead>
+<tbody>
+<tr><td>Invoice create</td><td>yes</td><td>yes, <code>changes.created</code></td><td class="ok">yes — hard 100%</td></tr>
+<tr><td>Invoice edit</td><td>only while unsynced <span class="tag">POS.tsx:1345</span></td><td>the final version only</td><td class="ok">yes — final document must match</td></tr>
+<tr><td>Invoice delete</td><td>only while unsynced</td><td>never — a local discard</td><td class="tag w">partial — expectation is absence</td></tr>
+<tr><td>Client create</td><td>yes, as <code>c-local-&hellip;</code></td><td>lazily, only when a document using it syncs</td><td class="ok">yes, with the caveat below</td></tr>
+<tr><td>Client edit</td><td>yes — IndexedDB only <span class="tag">POS.tsx:2126</span></td><td class="delta">never</td><td class="delta">no — guaranteed divergence</td></tr>
+<tr><td>Client delete</td><td class="delta">not implemented</td><td>n/a</td><td class="delta">no</td></tr>
+</tbody>
+</table>
+
+<div class="card bad">
+<p><span class="tag b">finding, pre-run</span> <code>handleEditClientSubmit</code> writes the edited
+client to Dexie and stops there. The till's only client push is
+<code>client_sync.ts:25</code>, which sends <code>changes.created</code> and nothing else — while the
+backend's <code>AppSyncService::pushClients</code> already accepts a <code>changes.updated</code>
+branch. So a client edited on the till diverges from the web the moment it is saved, and stays
+diverged. There is no client delete in the till at all.</p>
+<p>This is a real gap, not a test artefact. I will still exercise both operations and log what each
+side holds, but they belong in the findings table rather than the parity table — and ruling 3 in
+&sect;10 decides which way they get closed.</p>
+</div>
+
+<div class="card warn">
+<p><span class="tag w">caveat</span> A client created offline and never put on a document never
+reaches the server: <code>resolveClientId</code> only fires while pushing a document that references
+it. "Create a client, sync, check the web" is therefore <em>two</em> distinct tests — with and
+without a document behind it.</p>
+</div>
+
+<h2>3. Environment, fixed</h2>
+
+<table>
+<thead><tr><th>Piece</th><th>Setting</th></tr></thead>
+<tbody>
+<tr><td>Till</td><td><code>npm run desktop:dev</code> &rarr; <code>http://localhost:5173</code>, driven in the browser pane</td></tr>
+<tr><td>Tenant URL typed at login</td><td><code>http://demo.hondukash.test</code> — <strong>the full URL, every time</strong></td></tr>
+<tr><td>Web app</td><td>the same local host, your browser</td></tr>
+<tr><td>Oracle</td><td><code>TenantInvoiceService::preview()</code> / <code>TenantQuoteService::preview()</code> via tinker</td></tr>
+<tr><td>Jev</td><td><code>php artisan fuzz:jev-step &lt;input.json&gt;</code> in <code>~/Herd/hondukash</code> — shelled out to, so the key and the retry logic stay in one place</td></tr>
+<tr><td>Printing</td><td>browser, not Tauri — a reprint reports <code>toastRePrintTrigger</code> instead of hitting ESC/POS. Receipt <em>text</em> is still built and diffable.</td></tr>
+</tbody>
+</table>
+
+<div class="card bad">
+<p><span class="tag b">trap</span> <code>resolveTenantUrl</code> sends a bare <code>demo</code> to
+<code>https://demo.hondukash.com</code> — the live host, which answers and then reports itself
+healthy. All three codes resolve to real production tenants. Typing the scheme is not optional.</p>
+</div>
+
+<p>Jev was reachable when this plan was written: asked what a cashier with an empty cart would do, it
+answered <code>select_client</code> at 0.68 confidence. The command works from this repo.</p>
+
+<h2>4. Three tenants, as a difficulty ladder</h2>
+
+<p>Read from the local schemas just now. They happen to cover the pricing surface almost perfectly,
+so the order matters: if <code>demo</code> diverges, nothing further is worth running.</p>
+
+<table>
+<thead><tr><th>Tenant</th><th class="n">Products</th><th class="n">Clients</th><th class="n">Invoices</th><th class="n">Price lists</th><th class="n">Rules</th><th class="n">Stores</th><th>What it is for</th></tr></thead>
+<tbody>
+<tr><td><code>demo</code><br><span class="meta">Distribuidora Demo</span></td><td class="n">28</td><td class="n">6</td><td class="n">1</td><td class="n">0</td><td class="n">0</td><td class="n">2</td><td>Clean baseline. No rules, no price lists — a divergence here is pure tax arithmetic.</td></tr>
+<tr><td><code>vemeg</code></td><td class="n">9,896</td><td class="n">292</td><td class="n">61</td><td class="n">2</td><td class="n">4</td><td class="n">3</td><td>Rule stacking, mixed fixed and percent, catalogue paging, the search-token index under load.</td></tr>
+<tr><td><code>smd</code></td><td class="n">637</td><td class="n">1,148</td><td class="n">6,749</td><td class="n">3</td><td class="n">1</td><td class="n">4</td><td>Volume. Client search at 1,148 rows, invoice list paging, a <em>default</em> price list, four stores.</td></tr>
+</tbody>
+</table>
+
+<h3>The landmines already visible in the data</h3>
+<ul>
+<li><code>smd</code> &middot; <strong>MULTIAUTO</strong> is <code>special_price</code> with value
+<code>0.0000</code>. Either that prices a line at L&nbsp;0.00 or it is inert, and both sides must
+agree. Ruling 1.</li>
+<li><code>vemeg</code> &middot; <strong>Descuento Independencia</strong> (40%, stackable) and
+<strong>NOVIEMBRE</strong> (20%, non-stackable) share <code>priority 1</code>. A tie between a
+stackable and a non-stackable rule is the sharpest divergence candidate in the set. Ruling 2.</li>
+<li><code>vemeg</code> &middot; <strong>Descuento fijo</strong> is <code>discount_fixed 10</code> at
+priority 0 and stackable — a flat discount meeting tax-inclusive pricing.</li>
+<li><code>smd</code>'s <strong>Mayoreo C</strong> is the default price list; <code>vemeg</code> has
+two lists and no default; <code>demo</code> has none. Three different default-resolution paths.</li>
+<li><code>demo</code> has zero rules and zero price lists, so it is the null case for the
+API-owned-data rule in <code>AGENTS.md</code>: the till must offer no selector and invent no
+fallback. Ruling 5.</li>
+<li>Every tenant has ISV 15% default plus an 18% rate. Products on the non-default rate exercise
+per-line tax resolution rather than the tenant default.</li>
+</ul>
+
+<h2>5. The action menu — review this before I build anything</h2>
+
+<p>Phase 1 of the skill is recon with no code, and you correct the menu first. Draft:</p>
+
+<table>
+<thead><tr><th>Group</th><th>Actions Jev chooses from</th></tr></thead>
+<tbody>
+<tr><td>Cart</td><td><code>add_line_by_search</code> &middot; <code>add_line_by_exact_sku</code> &middot; <code>bump_quantity</code> &middot; <code>remove_line</code> &middot; <code>clear_cart</code></td></tr>
+<tr><td>Pricing</td><td><code>switch_price_list</code> &middot; <code>apply_manual_discount</code> &middot; <code>change_line_price</code></td></tr>
+<tr><td>Client</td><td><code>select_existing_client</code> &middot; <code>create_client</code> &middot; <code>edit_client</code> &middot; <code>switch_client_mid_cart</code></td></tr>
+<tr><td>Document</td><td><code>checkout_cash</code> &middot; <code>checkout_card_or_transfer</code> &middot; <code>save_as_quote</code> &middot; <code>convert_quote_to_invoice</code></td></tr>
+<tr><td>Lifecycle</td><td><code>edit_pending_invoice</code> &middot; <code>delete_pending_invoice</code> &middot; <code>retry_failed_invoice</code> &middot; <code>void_and_rering</code> &middot; <code>reprint</code></td></tr>
+<tr><td>Connectivity</td><td><code>go_soft_offline</code> &middot; <code>go_hard_offline</code> &middot; <code>go_online</code> &middot; <code>sync_now</code></td></tr>
+<tr><td>Navigation</td><td><code>open_tab</code> &rarr; products / clients / invoices / quotes / sync / collect</td></tr>
+<tr><td>Register</td><td><code>open_register</code> &middot; <code>close_register</code></td></tr>
+</tbody>
+</table>
+
+<h3>Value categories — our code generates these, Jev only names one</h3>
+<p><code>typical</code> &middot; <code>quantity_one</code> &middot; <code>many_decimals</code> &middot;
+<code>large_quantity</code> &middot; <code>zero_or_empty</code> &middot;
+<code>discount_at_threshold</code> &middot; <code>discount_over_threshold</code> &middot;
+<code>below_cost</code> &middot; <code>duplicate_scan</code> &middot; <code>accented_search</code>
+&middot; <code>exact_sku</code> &middot; <code>comma_decimal</code> &middot; <code>long_name</code></p>
+
+<div class="card warn">
+<p><span class="tag w">keep</span> The cooldown from the web harness: actions used in the last 3 steps
+and categories in the last 8 are withheld from the menu. Without it Jev settles on
+<code>checkout</code> / <code>typical</code> and the run stops exploring. Jev's confidence <em>and</em>
+its full probability map get logged, not just the choice, so a trace can be re-read for where the
+driver was merely guessing.</p>
+</div>
+
+<h2>6. Offline is two different states, not one</h2>
+
+<p>The till distinguishes them in code, so the plan does too. There is no service worker, so these
+are the only two.</p>
+
+<table>
+<thead><tr><th>Mode</th><th>How it is induced</th><th>What it exercises</th></tr></thead>
+<tbody>
+<tr><td><strong>online</strong></td><td>normal</td><td>push on checkout, id mapping, sequence assignment</td></tr>
+<tr><td><strong>soft offline</strong></td><td>override <code>navigator.onLine</code> to false and dispatch <code>offline</code></td><td>what the till actually gates on — the whole <code>isOnline</code> family, provisional receipts, queued documents</td></tr>
+<tr><td><strong>hard offline</strong></td><td>leave <code>navigator.onLine</code> true, make XHR fail</td><td><code>serverUnreachable</code> <span class="tag">POS.tsx:684</span>, <code>sync_status: 'failed'</code>, the retry backoff, the <code>failed</code> vs <code>blocked</code> distinction</td></tr>
+</tbody>
+</table>
+
+<p>Hard offline is the one that matters most and the one a manual tester never reaches: it is the
+only way to produce a <code>failed</code> document, and <code>failed</code> is the state where
+void-and-re-ring can double a sale.</p>
+
+<h2>7. Every document gets compared four ways</h2>
+
+<table>
+<thead><tr><th>#</th><th>Source</th><th>Answers</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>Till IndexedDB</td><td>what the cashier saw, and what will be pushed</td></tr>
+<tr><td>2</td><td><code>preview()</code> on identical inputs</td><td>what the server would have computed — no login, line by line</td></tr>
+<tr><td>3</td><td>Stored tenant rows after push</td><td>what was actually persisted</td></tr>
+<tr><td>4</td><td>Your web-app document</td><td>what the web UI produces for the same cart</td></tr>
+</tbody>
+</table>
+
+<p>The pairs localise the fault: <strong>1≠2</strong> is the pricing port in
+<code>pricing_calculator.ts</code>; <strong>2≠3</strong> is the push path; <strong>3≠4</strong> is the
+web UI. Per CLAUDE.md the sync endpoint stores what the till computes without recalculating, so a
+1≠2 break is a data problem, not a display one.</p>
+
+<h2>8. Invariants, checked in code after every step</h2>
+<ul>
+<li>Line totals sum to the document total, settled to cents; tax equals the sum of line tax.</li>
+<li>No line priced below cost unless the acting user holds <code>invoices:apply_deep_discount</code>.</li>
+<li><code>discount_amount</code> splits into rule-driven and manual, and
+<code>manual_discount_value</code> replays to the same figure — re-ringing must not double-count.</li>
+<li>A document the server refused changed nothing locally except <code>sync_status</code> /
+<code>sync_error</code> / <code>last_sync_attempt_at</code>.</li>
+<li>No stored document holds two lines for one product — the bug the v8 migration cleaned up.</li>
+<li>An unsynced document carries neither <code>invoice_number</code> nor <code>sequence</code>.</li>
+<li>One <code>c-local-</code> row per client created, until a document referencing it syncs; then
+exactly one server-id row and no local twin.</li>
+<li>A trace note beginning <code>harness:</code> is the runner failing, not a finding.</li>
+</ul>
+
+<h2>9. Everything gets logged</h2>
+
+<pre>qa/&lt;run-id&gt;/
+  config-&lt;tenant&gt;.json     /api/v1/config snapshot, taken before each pass
+  trace.jsonl              one line per step
+  documents/&lt;ref&gt;.json     the four-way comparison, per document
+  screens/&lt;step&gt;.png       every saved document and every refusal
+  findings.html            the report, in the style of your earlier passes</pre>
+
+<p>A <code>trace.jsonl</code> line holds: seed, step number, tenant, mode, state before, the question
+put to Jev, its choice + confidence + probabilities, the category, the concrete value our code built
+from it, the UI result or validation message, state after, and every invariant result. The seed plus
+Jev's choice fully determine the value, so any step replays.</p>
+
+<p>Config is snapshotted from the API rather than SQL, because <code>/api/v1/config</code> is what the
+till actually reads — the same shape as the existing <code>qa-baseline-config.json</code>. You will be
+changing these settings mid-run; each change starts a new snapshot and a new pass, so no document is
+ever compared against the wrong baseline.</p>
+
+<h2>10. Phases</h2>
+
+<table>
+<thead><tr><th>Phase</th><th>Who</th><th>What</th></tr></thead>
+<tbody>
+<tr><td><strong>0 · Setup</strong></td><td>me</td><td>Dev server up, config snapshot for all three tenants, run directory, seed chosen and printed. Jev already verified.</td></tr>
+<tr><td><strong>1 · Menu review</strong></td><td class="delta">you</td><td>Correct &sect;5 and &sect;8, and answer the rulings in &sect;11. <strong>Nothing is built before this.</strong></td></tr>
+<tr><td><strong>2 · Interactive pass</strong></td><td>both</td><td>~20–25 Jev steps per tenant per mode. I drive the browser pane, you mirror each saved document on the web, we diff on the spot. Order: <code>demo</code>, then <code>vemeg</code>, then <code>smd</code>.</td></tr>
+<tr><td><strong>3 · Judge</strong></td><td>me</td><td>Read the whole trace, not just the invariant failures. Each step ruled expected / bug / undocumented; each bug reproduced from its seed and step before it is reported.</td></tr>
+<tr><td><strong>4 · Harness</strong></td><td>me</td><td>Build <code>e2e/fuzz/</code> with <code>@playwright/test</code> so the agreed menu runs unattended at 200+ steps per tenant and mode, same trace format, kept out of the default suite.</td></tr>
+<tr><td><strong>5 · Regressions</strong></td><td>me</td><td>Every confirmed bug gets a test named for the behaviour — vitest here, phpunit on the backend when the divergence is the backend's. The fuzz run is not the regression suite.</td></tr>
+</tbody>
+</table>
+
+<p>Budget, following the web harness: ~30 Jev steps is a smoke run, ~200 a full one. Phase 2 is
+deliberately nearer the smoke end, because its value is you and I looking at the same two numbers;
+Phase 4 is where step count gets spent.</p>
+
+<h2>11. Rulings I need from you</h2>
+
+<p>Per the skill: never guess a ruling. Each answer becomes an invariant or a documented exception.</p>
+
+<ol>
+<li><strong>smd's MULTIAUTO is <code>special_price 0.0000</code>.</strong> Should a zero special price
+put the line at L&nbsp;0.00, or is it inert? Right now I do not know what either side does with it.</li>
+<li><strong>vemeg's two priority-1 rules.</strong> <code>Descuento Independencia</code> (40%,
+stackable) vs <code>NOVIEMBRE</code> (20%, non-stackable). Which wins, and does the non-stackable one
+suppress the other once it applies?</li>
+<li><strong>Client edit never leaves the till.</strong> Should it push <code>changes.updated</code>,
+which the backend already accepts — or is local-only deliberate, with the web authoritative?</li>
+<li><strong>A <code>failed</code> sale may have committed.</strong> If the response was lost after the
+server wrote the row, void-and-re-ring doubles the sale. In scope for this run, or logged and
+deferred?</li>
+<li><strong>demo has no price lists and no rules.</strong> Confirm the till must show no price-list
+selector there at all, rather than a default.</li>
+</ol>
+
+<h2>12. What I will not do without asking</h2>
+<ul>
+<li>Touch any tenant other than <code>demo</code>, <code>vemeg</code>, <code>smd</code> on
+<code>*.hondukash.test</code> — the domain is asserted at the start of every pass.</li>
+<li>Point the till at <code>*.hondukash.com</code>. You declined the hosted run; if we want the
+hosted smoke later it is a separate, agreed list.</li>
+<li>Change a tenant setting. Settings are yours; I read <code>/api/v1/config</code> and record it.</li>
+<li>Commit or push. Work is left staged.</li>
+</ul>
+
+<p class="foot">Written from the till's source, the backend's sync routes and the three local tenant
+schemas on 9 Oct 2026. Sibling documents: <code>qa-pass1-documents.html</code>,
+<code>desktop-qa-findings.html</code>, <code>desktop-qa-findings-seller.html</code>,
+<code>parity-run-results.html</code>.</p>
+
+</div>
+</body>
+</html>
