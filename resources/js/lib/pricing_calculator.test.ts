@@ -730,53 +730,65 @@ describe('tags reach the rule evaluator', () => {
  * "special price 99.00" charged 1.50 on a 150.00 product. The backend pins the
  * same five cases in ASpecialPriceIsThePriceTest.
  */
-describe('a special price is the price', () => {
-  const override = (value: number, opts: Partial<CachedPricingRule> = {}) =>
+/**
+ * `special_price` is a percentage off the price, not a price. The settings screen
+ * labels it "Sale price adjustment (% off)" and PricingRule::applyToPrice clamps the
+ * value to 0..100, so a rule naming 10 takes 10% off rather than selling at 10.00.
+ */
+describe('a sale price adjustment lowers the price', () => {
+  const adjust = (value: number, opts: Partial<CachedPricingRule> = {}) =>
     rule({ id: 'r-override', rule_type: 'special_price', value, ...opts });
 
-  it('sells the line at the price the rule names', () => {
-    const result = build({ products: [product({ base_price: 150 })], rules: [override(99)] })
+  it('takes its value off the price as a percentage', () => {
+    const result = build({ products: [product({ base_price: 150 })], rules: [adjust(10)] })
       .preview({ items: [line()] });
 
-    expect(result.items[0].unit_price).toBe(99);
+    expect(result.items[0].unit_price).toBe(135);
   });
 
   it('records a price rather than money off', () => {
-    const result = build({ products: [product({ base_price: 150 })], rules: [override(99)] })
+    const result = build({ products: [product({ base_price: 150 })], rules: [adjust(10)] })
       .preview({ items: [line({ quantity: 2 })] });
 
     expect(result.totals.discount).toBe(0);
-    expect(result.totals.subtotal).toBe(198);
+    expect(result.totals.subtotal).toBe(270);
   });
 
-  it('applies even when it raises the line', () => {
-    const result = build({ products: [product({ base_price: 100 })], rules: [override(125)] })
+  it('leaves the line alone at zero percent and records no rule', () => {
+    const result = build({ products: [product({ base_price: 150 })], rules: [adjust(0)] })
       .preview({ items: [line()] });
 
-    expect(result.items[0].unit_price).toBe(125);
-    expect(result.items[0].discount_amount).toBe(0);
+    expect(result.items[0].unit_price).toBe(150);
+    expect(result.items[0].applied_rules).toEqual([]);
   });
 
-  it('lets a later stackable discount come off the overridden price', () => {
+  it('clamps a value above a hundred rather than inverting the line', () => {
+    const result = build({ products: [product({ base_price: 150 })], rules: [adjust(120)] })
+      .preview({ items: [line()] });
+
+    expect(result.items[0].unit_price).toBe(0);
+  });
+
+  it('lets a later stackable discount come off the adjusted price', () => {
     const rules = [
-      override(100, { priority: 100, is_stackable: true }),
+      adjust(20, { priority: 100, is_stackable: true }),
       rule({ id: 'r-pct', rule_type: 'discount_percent', value: 10, priority: 50, is_stackable: true }),
     ];
-    const result = build({ products: [product({ base_price: 150 })], rules })
+    const result = build({ products: [product({ base_price: 100 })], rules })
       .preview({ items: [line()] });
 
-    expect(result.totals.discount).toBe(10);
-    expect(result.totals.subtotal).toBe(90);
+    expect(result.totals.discount).toBe(8);
+    expect(result.totals.subtotal).toBe(72);
   });
 
-  /** Typed in the basis the operator sees, exactly as a fixed discount amount is. */
-  it('treats the typed price as the gross under tax-inclusive pricing', () => {
+  /** A percentage needs no basis conversion, unlike a fixed amount off. */
+  it('is not re-based under tax-inclusive pricing', () => {
     const result = build({
       products: [product({ base_price: 200 })],
-      rules: [override(115)],
+      rules: [adjust(15)],
       settings: { tax_inclusive_pricing: true },
     }).preview({ items: [line()] });
 
-    expect(Math.round(result.items[0].unit_price * 100) / 100).toBe(100);
+    expect(result.items[0].unit_price).toBe(170);
   });
 });

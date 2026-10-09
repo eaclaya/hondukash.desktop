@@ -17,6 +17,18 @@ export function cents(value: number): number {
 }
 
 /**
+ * The precision a figure derived from a gross amount keeps: four decimals, the same as a unit
+ * price. Settling a discount to cents on the net side moves the gross it produces, so a discount
+ * stays here until the line it came off has settled.
+ */
+export function precise(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const scaled = Number((Math.abs(value) * 10000).toFixed(6));
+  const rounded = Math.floor(scaled) + (scaled - Math.floor(scaled) >= 0.5 ? 1 : 0);
+  return (value < 0 ? -1 : 1) * (rounded / 10000);
+}
+
+/**
  * Percentage tax on a line whose net amount is `net`. Under tax-inclusive pricing the gross line
  * settles first, so the customer pays the shelf price rather than a cent either side of it.
  */

@@ -1,4 +1,4 @@
-import { cents, percentageTax } from './money';
+import { cents, percentageTax, precise } from './money';
 
 // TypeScript Reference Implementation of the Offline Pricing Calculator
 // This code aligns 1-to-1 with the Laravel backend calculation logic.
@@ -428,15 +428,15 @@ export class OfflinePricingCalculator {
         continue;
       }
 
-      const ruleValue = rule.rule_type === 'discount_fixed' || rule.rule_type === 'special_price'
+      const ruleValue = rule.rule_type === 'discount_fixed'
         ? this.fixedDiscountToTaxExclusive(rule.value, this.resolveItemTaxRateValue(item, product))
         : rule.value;
       const candidatePrice = Math.max(this.applyRuleToPrice(rule, effectivePrice, ruleValue), 0);
       const perUnitDiscount = Math.max(effectivePrice - candidatePrice, 0);
 
-      if (perUnitDiscount <= 0 && rule.rule_type !== 'special_price') continue;
+      if (perUnitDiscount <= 0) continue;
 
-      const lineDiscount = this.cents(perUnitDiscount * quantity);
+      const lineDiscount = this.precise(perUnitDiscount * quantity);
       let discountPercentage: number | null = null;
       let displayText = '';
 
@@ -446,7 +446,7 @@ export class OfflinePricingCalculator {
       } else if (rule.rule_type === 'discount_fixed') {
         displayText = `$${rule.value.toFixed(2)} off`;
       } else if (rule.rule_type === 'special_price') {
-        displayText = `Sale price ${rule.value.toFixed(2)}`;
+        displayText = `Sale price -${rule.value.toFixed(2)}%`;
       }
 
       const ruleEntry = {
@@ -499,14 +499,10 @@ export class OfflinePricingCalculator {
       } else if (manualDiscountType === 'percentage') {
         manualDiscount = this.cents(unitPrice * quantity * (manualDiscountValue / 100));
       } else {
-        let fixedAmount = manualDiscountValue;
-        if (this.settings.tax_inclusive_pricing) {
-          const taxRateVal = this.resolveItemTaxRateValue(item, product);
-          if (taxRateVal > 0) {
-            fixedAmount = fixedAmount / (1 + taxRateVal / 100);
-          }
-        }
-        manualDiscount = this.cents(fixedAmount);
+        manualDiscount = this.precise(this.fixedDiscountToTaxExclusive(
+          manualDiscountValue,
+          this.resolveItemTaxRateValue(item, product),
+        ));
       }
 
       if (manualDiscount > 0) {
@@ -524,7 +520,7 @@ export class OfflinePricingCalculator {
     }
 
     const existingDiscount = Math.max(item.discount_amount || 0, 0);
-    let totalDiscount = this.cents(Math.min(existingDiscount + rulesDiscount + manualDiscount, quantity * unitPrice));
+    let totalDiscount = this.precise(Math.min(existingDiscount + rulesDiscount + manualDiscount, quantity * unitPrice));
 
     const costPrice = this.netUnitCost(product, item);
 
@@ -708,7 +704,7 @@ export class OfflinePricingCalculator {
       case 'discount_fixed':
         return Math.max(0, basePrice - ruleValue);
       case 'special_price':
-        return Math.max(0, ruleValue);
+        return basePrice * (1 - Math.min(Math.max(ruleValue, 0), 100) / 100);
       default:
         return basePrice;
     }
@@ -929,5 +925,9 @@ export class OfflinePricingCalculator {
   /** Money on a sales document settles to whole cents, as App\Support\Pricing\Money does on the server. */
   private cents(val: number): number {
     return cents(val);
+  }
+
+  private precise(val: number): number {
+    return precise(val);
   }
 }
