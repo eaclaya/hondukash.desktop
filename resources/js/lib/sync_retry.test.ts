@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backoffFor, isDueForRetry, RETRY_BACKOFF_MS, statusAfterRejection, statusAfterRequestFailure } from './sync_retry';
+import { RETRY_BACKOFF_MS, backoffFor, canModifyLocally, isDueForRetry, statusAfterRejection, statusAfterRequestFailure } from './sync_retry';
 
 const NOW = Date.parse('2026-09-03T12:00:00.000Z');
 const agoMs = (ms: number) => new Date(NOW - ms).toISOString();
@@ -102,5 +102,31 @@ describe('statusAfterRequestFailure', () => {
     for (const status of [400, 403, 404, 409, 422]) {
       expect(statusAfterRequestFailure(status)).toBe('blocked');
     }
+  });
+});
+
+describe('a document the server may already hold is not the terminal to delete', () => {
+  it('allows a sale that has never been sent', () => {
+    expect(canModifyLocally({ sync_status: 'pending', sync_attempts: 0 })).toBe(true);
+  });
+
+  it('refuses a sale whose push was never answered', () => {
+    expect(canModifyLocally({ sync_status: 'pending', sync_attempts: 1 })).toBe(false);
+  });
+
+  it('refuses a sale the server faulted on, which may still have written it', () => {
+    expect(canModifyLocally({ sync_status: 'failed', sync_attempts: 2 })).toBe(false);
+  });
+
+  it('allows a sale the server read and refused', () => {
+    expect(canModifyLocally({ sync_status: 'blocked', sync_attempts: 1 })).toBe(true);
+  });
+
+  it('refuses one that is already synced', () => {
+    expect(canModifyLocally({ sync_status: 'synced', sync_attempts: 1 })).toBe(false);
+  });
+
+  it('treats a missing attempt count as never sent', () => {
+    expect(canModifyLocally({ sync_status: 'pending' })).toBe(true);
   });
 });

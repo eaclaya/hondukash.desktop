@@ -77,3 +77,49 @@ export async function prepareDocumentClients<T extends { id: string; client_id: 
   }
   return { ready, failures };
 }
+
+/**
+ * Send the clients this terminal edited to the server.
+ *
+ * The edit form wrote the row and said "saved"; nothing pushed it, so a change
+ * to a client the server already knows about never left the terminal and the
+ * two copies diverged silently — the RTN among them.
+ *
+ * `changes.updated` has always been accepted: AppSyncService applies name,
+ * type, tax_id, email, phone and address, and keeps its own copy when the
+ * server's `updated_at` is newer. It drops nulls, so clearing a field here does
+ * not clear it there.
+ */
+export async function pushClientEdits(storeId: string): Promise<{ sent: number; refused: number }> {
+  const dirty = (await db.clients.toArray()).filter(
+    client => client.sync_status === 'pending' && !isLocalClient(client.id)
+  );
+  if (dirty.length === 0) return { sent: 0, refused: 0 };
+
+  const response = await api.post('/api/v1/sync/clients', {
+    store_id: storeId,
+    changes: {
+      updated: dirty.map(client => ({
+        server_id: client.id,
+        name: client.name,
+        email: client.email,
+        phone: client.phone,
+        tax_id: client.identification_number,
+        updated_at: client.updated_at,
+      })),
+    },
+  });
+
+  const refused = new Set<string>(
+    (response.data?.errors ?? [])
+      .filter((entry: any) => entry?.action === 'updated' && typeof entry?.local_id === 'string')
+      .map((entry: any) => entry.local_id as string)
+  );
+
+  const accepted = dirty.filter(client => !refused.has(client.id));
+  if (accepted.length > 0) {
+    await db.clients.bulkPut(accepted.map(client => ({ ...client, sync_status: 'synced' as const })));
+  }
+
+  return { sent: accepted.length, refused: refused.size };
+}

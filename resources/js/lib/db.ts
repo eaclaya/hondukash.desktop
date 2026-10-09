@@ -42,6 +42,8 @@ export interface LocalClient {
   identification_number: string | null;
   price_list_id: string | null;
   updated_at: string;
+  /** 'pending' means this terminal edited the row and the server has not been told yet. */
+  sync_status?: 'pending' | 'synced';
   type?: string | null;
   tags?: string[];
   salesman_id?: string | null;
@@ -607,6 +609,25 @@ class HondukashLocalDB extends Dexie {
     this.version(11).stores({}).upgrade(async transaction => {
       await transaction.table('syncState').delete('last_sync_timestamp');
       await transaction.table('syncState').delete('last_sync_store_id');
+    });
+    /**
+     * Puts each cached client's RTN under the name the terminal reads it by.
+     *
+     * The sync API's field is `tax_id` and `LocalClient`'s is
+     * `identification_number`. The pull stored the server's spelling, so a
+     * pulled client had no RTN at all: it never printed on a receipt and never
+     * matched a search, though the field was there under the other name all
+     * along. The pull now translates, but an incremental one never mentions an
+     * unchanged client again, so rows already held have to be repaired in place
+     * rather than waiting for a re-pull the terminal may never make.
+     */
+    this.version(12).stores({}).upgrade(async transaction => {
+      await transaction.table('clients').toCollection().modify((client: any) => {
+        if (client.identification_number == null && client.tax_id != null) {
+          client.identification_number = client.tax_id;
+        }
+        delete client.tax_id;
+      });
     });
   }
 }

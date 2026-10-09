@@ -1,4 +1,4 @@
-import { prepareDocumentClients, isLocalClient } from '../lib/client_sync';
+import { prepareDocumentClients, isLocalClient, pushClientEdits } from '../lib/client_sync';
 import { settledLineTotal, settledSubtotal } from '../lib/money';
 import { catalogBelongsToAnotherStore, STORE_SCOPED_SYNC_KEYS, storeQuantity } from '../lib/store_catalog';
 import { canonicalPaymentMethod } from '../lib/payments';
@@ -6,6 +6,7 @@ import { useState } from 'react';
 import api from '../lib/axios';
 import { db, priceListProductStoreKey, searchTokens } from '../lib/db';
 import { isDueForRetry, statusAfterRejection, statusAfterRequestFailure } from '../lib/sync_retry';
+import { normalizeSyncedClient, partitionWithdrawn, staleIds, withoutUnsentEdits } from '../lib/synced_rows';
 import { localIssueDate } from '../lib/issue_date';
 
 // Module-level, not component state: POS.tsx's auto-sync interval never
@@ -153,19 +154,20 @@ export function useSync() {
     let latestTimestamp = sinceTimestamp || 0;
 
     /**
-     * Every product this full pull served, so the ones it did not can be
-     * dropped afterwards.
+     * Every row this full pull served, so the ones it did not can be dropped
+     * afterwards.
      *
      * An incremental pull only names what changed since the terminal last
-     * asked, so a product deleted before that watermark is never mentioned
+     * asked, so a row deleted before that watermark is never mentioned
      * again — and bulkPut only ever adds. A till that had already synced past
      * the deletion therefore keeps selling it forever, and the server refuses
      * every sale that contains it, after the receipt has printed. A full pull
      * is the one moment the terminal holds the authoritative set, so it is the
      * one moment it can tell.
      */
-    const fullCatalogSync = !sinceTimestamp && (entityName === 'catalog' || entityName === 'products');
-    const servedProductIds = fullCatalogSync ? new Set<string>() : null;
+    const reconciles = !sinceTimestamp
+      && (entityName === 'catalog' || entityName === 'products' || entityName === 'clients');
+    const servedIds = reconciles ? new Set<string>() : null;
 
     while (hasMore) {
       const params: Record<string, any> = {
@@ -198,9 +200,9 @@ export function useSync() {
                      entityName === 'quote-items' ? 'quote_items' :
                      entityName;
       const entityChanges = changes[apiKey] || { created: [], updated: [], deleted: [] };
-      if (servedProductIds) {
+      if (servedIds) {
         for (const row of [...(entityChanges.created ?? []), ...(entityChanges.updated ?? [])]) {
-          if (row?.id) servedProductIds.add(row.id);
+          if (row?.id) servedIds.add(row.id);
         }
       }
       console.log(`[Sync Debug] Pulled entity: ${entityName}. API key: ${apiKey}. Created count: ${entityChanges.created?.length || 0}. Updated: ${entityChanges.updated?.length || 0}`);
@@ -273,7 +275,16 @@ export function useSync() {
             }
           }
         } else if (entityName === 'catalog') {
-          const upserts = [...entityChanges.created, ...entityChanges.updated];
+          const { alive: upserts, withdrawn } = partitionWithdrawn(
+            [...entityChanges.created, ...entityChanges.updated] as Array<{ id: string; deleted_at?: string | null }>,
+          );
+
+          if (withdrawn.length > 0) {
+            console.log(`[Sync] Withdrawing ${withdrawn.length} deleted product(s) from the catalogue.`);
+            await db.products.bulkDelete(withdrawn);
+            await db.priceListProducts.where('product_id').anyOf(withdrawn).delete();
+          }
+
           if (upserts.length > 0) {
             const ids = upserts.map((row: any) => row.id);
             const existing = await db.products.bulkGet(ids);
@@ -405,16 +416,38 @@ export function useSync() {
             }
             upserts = normalizedQuotes;
           }
-          if (upserts.length > 0) {
+          // Products and clients are the only pages that carry deleted_at, and
+          // only an incremental pull includes the deleted rows. Everything else
+          // the terminal caches can only be withdrawn by a full pull.
+          const tombstoned = entityName === 'clients' || entityName === 'products';
+          const { alive, withdrawn } = tombstoned
+            ? partitionWithdrawn(upserts as Array<{ id: string; deleted_at?: string | null }>)
+            : { alive: upserts, withdrawn: [] as string[] };
+
+          if (withdrawn.length > 0) {
+            console.log(`[Sync] Withdrawing ${withdrawn.length} deleted ${entityName} row(s).`);
+            await table.bulkDelete(withdrawn);
+          }
+
+          let storable = alive;
+          if (entityName === 'clients' && alive.length > 0) {
+            const held = await db.clients.bulkGet(alive.map((row: any) => row.id));
+            const byId = new Map(alive.map((row: any, at: number) => [row.id, held[at]]));
+            storable = withoutUnsentEdits(alive as Array<{ id: string }>, byId) as typeof alive;
+          }
+
+          if (storable.length > 0) {
             await table.bulkPut(
               entityName === 'products'
-                ? upserts.map((row: any) => ({ ...row, search_tokens: searchTokens(row) }))
-                : entityName === 'price-list-products'
-                  ? upserts.map((row: any) => ({
-                      ...row,
-                      store_key: priceListProductStoreKey(row.store_id ?? null),
-                    }))
-                  : upserts
+                ? storable.map((row: any) => ({ ...row, search_tokens: searchTokens(row) }))
+                : entityName === 'clients'
+                  ? storable.map((row: any) => normalizeSyncedClient(row))
+                  : entityName === 'price-list-products'
+                    ? storable.map((row: any) => ({
+                        ...row,
+                        store_key: priceListProductStoreKey(row.store_id ?? null),
+                      }))
+                    : storable
             );
           }
         }
@@ -427,17 +460,27 @@ export function useSync() {
       }
     }
 
-    // Only when the pull actually produced a catalogue: an empty or failed
-    // response must never be read as "the shop sells nothing".
-    if (servedProductIds && servedProductIds.size > 0) {
+    // Only when the pull actually produced rows: an empty or failed response
+    // must never be read as "the shop sells nothing" or "there are no customers".
+    if (servedIds && servedIds.size > 0) {
       const stale: string[] = [];
-      await db.products.each(product => {
-        if (!servedProductIds.has(product.id)) stale.push(product.id);
-      });
-      if (stale.length > 0) {
-        console.log(`[Sync] Withdrawing ${stale.length} product(s) the server no longer serves.`);
-        await db.products.bulkDelete(stale);
-        await db.priceListProducts.where('product_id').anyOf(stale).delete();
+
+      if (entityName === 'clients') {
+        const held = await db.clients.toArray();
+        const keep = (id: string) =>
+          isLocalClient(id) || held.find(c => c.id === id)?.sync_status === 'pending';
+        stale.push(...staleIds(held, servedIds, keep));
+        if (stale.length > 0) {
+          console.log(`[Sync] Withdrawing ${stale.length} client(s) the server no longer has.`);
+          await db.clients.bulkDelete(stale);
+        }
+      } else {
+        stale.push(...staleIds(await db.products.toArray(), servedIds));
+        if (stale.length > 0) {
+          console.log(`[Sync] Withdrawing ${stale.length} product(s) the server no longer serves.`);
+          await db.products.bulkDelete(stale);
+          await db.priceListProducts.where('product_id').anyOf(stale).delete();
+        }
       }
     }
 
@@ -466,6 +509,15 @@ export function useSync() {
 
       const configResponse = await api.get('/api/v1/config');
       await db.syncState.put({ key: 'config', value: configResponse.data });
+
+      try {
+        const edits = await pushClientEdits(storeId);
+        if (edits.sent > 0 || edits.refused > 0) {
+          console.log(`[Sync] Client edits sent: ${edits.sent}, refused: ${edits.refused}.`);
+        }
+      } catch (error) {
+        console.warn('[Sync] Client edits could not be sent; they stay queued.', error);
+      }
 
       const pulledForStore = (await db.syncState.get('last_sync_store_id'))?.value;
       if (catalogBelongsToAnotherStore(pulledForStore, storeId)) {

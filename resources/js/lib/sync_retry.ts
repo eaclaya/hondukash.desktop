@@ -71,3 +71,25 @@ export const statusAfterRequestFailure = (httpStatus: number | undefined): 'pend
   if (httpStatus >= 500 || [401, 408, 425, 429].includes(httpStatus)) return 'failed';
   return 'blocked';
 };
+
+/**
+ * Whether a queued document may still be edited or deleted on the terminal alone.
+ *
+ * A document the terminal has sent may already exist on the server: a push whose
+ * reply was lost is recorded as 'pending' — `statusAfterRequestFailure` cannot
+ * tell a cable pulled out from a response that never arrived — and the server
+ * will have written the sale in the second case. Deleting it then removes the
+ * only local trace of an invoice that is on the books and paid, and no later
+ * sync brings it back.
+ *
+ * So local edits are allowed only where the server cannot be holding the
+ * document: before anything was sent, or after the server read it and refused
+ * it. Anything whose outcome is unknown has to be settled by the server, which
+ * the retry schedule above will do on its own.
+ */
+export const canModifyLocally = (doc: SyncableDoc): boolean => {
+  if (doc.sync_status === 'synced') return false;
+  if (doc.sync_status === 'blocked') return true;
+
+  return (doc.sync_attempts || 0) === 0;
+};

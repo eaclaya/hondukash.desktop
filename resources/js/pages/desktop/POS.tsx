@@ -8,6 +8,7 @@ import {
 import { canPickSeller, defaultSeller, readSellerSettings } from '../../lib/seller';
 import { changeFor } from '../../lib/collections';
 import { cents } from '../../lib/money';
+import { canModifyLocally } from '../../lib/sync_retry';
 import { catalogBelongsToAnotherStore } from '../../lib/store_catalog';
 import { readPaymentConfiguration, availablePaymentMethods as getAvailablePaymentMethods, accountsForMethod, cashPaymentConfiguration, validPaymentBindings, hasCashBinding, canonicalPaymentMethod, type PaymentBindings } from '../../lib/payments';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
@@ -1342,10 +1343,8 @@ export default function DesktopPOS() {
     setEditingInvoiceId(null);
   };
 
-  const canModifyInvoice = (invoice: PendingInvoice) => {
-    const status = documentStatus(invoice);
-    return status === 'pending' || status === 'failed' || status === 'blocked';
-  };
+  const canModifyInvoice = (invoice: PendingInvoice) =>
+    canModifyLocally({ ...invoice, sync_status: documentStatus(invoice) });
 
   const handleEditInvoice = async (invoice: PendingInvoice) => {
     if (!canModifyInvoice(invoice)) return;
@@ -2135,7 +2134,8 @@ export default function DesktopPOS() {
         email: editClientEmail || null,
         identification_number: editClientIdent || null,
         price_list_id: editClientPriceListId || null,
-        updated_at: new Date().toISOString()
+        updated_at: new Date().toISOString(),
+        sync_status: 'pending'
       };
 
       await db.clients.put(updatedClient);
