@@ -175,6 +175,47 @@ export function heldByAnotherCashier(held: HeldRegister | null | undefined, user
   return Boolean(held?.id && userId && held.user_id !== userId);
 }
 
+/**
+ * Whether this user may open a drawer themselves.
+ *
+ * An empty array is an answer — the server resolved their permissions and they hold none — so
+ * it closes the gate. Only a payload with no permissions key at all keeps the old behaviour,
+ * for a server too old to send them.
+ */
+export const mayOpenRegister = (user: { permissions?: string[] } | null | undefined): boolean =>
+  Array.isArray(user?.permissions) ? user.permissions.includes('cash_management:open_session') : true;
+
+/**
+ * What the setup screen can offer this user: their own open register, a drawer to open, or
+ * neither.
+ *
+ * `openable_drawers` comes from drawer duty and the permission from their role, so either can
+ * be missing on its own and neither is the cashier's to fix from the terminal. A user who
+ * cannot open one is therefore always offered the fallbacks — share an open register of the
+ * store, or sell without one — which is what a cashier off duty has always been offered.
+ * Gating those on being off duty stranded the one person who owed the drawer somebody else
+ * had already opened.
+ */
+export type RegisterSetupChoice =
+  | { kind: 'resume'; session: RegisterSession }
+  | { kind: 'open'; drawers: RegisterDrawer[] }
+  | { kind: 'fallback'; reason: 'notAllowed' | 'noneAvailable'; sessions: RegisterSession[] };
+
+export function registerSetupChoice(status: RegisterStatus, user: { permissions?: string[] } | null | undefined): RegisterSetupChoice {
+  if (status.own_session) return { kind: 'resume', session: status.own_session };
+
+  const mayOpen = mayOpenRegister(user);
+  if (mayOpen && status.openable_drawers.length > 0) {
+    return { kind: 'open', drawers: status.openable_drawers };
+  }
+
+  return {
+    kind: 'fallback',
+    reason: mayOpen ? 'noneAvailable' : 'notAllowed',
+    sessions: status.store_sessions,
+  };
+}
+
 export const canClearAnotherCashiersRegister = (user: any): boolean =>
   Array.isArray(user?.permissions) && user.permissions.includes('cash_management:close_other_session');
 

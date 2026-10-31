@@ -3,7 +3,8 @@ vi.mock('./axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
 import api from './axios';
 import {
   closeRegister, fetchRegisterStatus, heldByAnotherCashier, holdRegister, openRegister,
-  readRegisterStatus, registerCashAccount, sharedRegisterAfter, terminalReady,
+  mayOpenRegister, readRegisterStatus, registerCashAccount, registerSetupChoice,
+  sharedRegisterAfter, terminalReady,
 } from './register';
 import { readPaymentConfiguration } from './payments';
 
@@ -116,5 +117,68 @@ describe('who the terminal belongs to', () => {
     expect(terminalReady({ ...base, held: null })).toBe(false);
     expect(terminalReady({ ...base, held: null, waiver: { user_id: 'ana', store_id: 'store' } })).toBe(true);
     expect(terminalReady({ ...base, held: null, waiver: { user_id: 'ana', store_id: 'other' } })).toBe(false);
+  });
+});
+
+describe('what the setup screen can offer', () => {
+  const statusWith = (over: Record<string, unknown>) => readRegisterStatus({
+    enabled: true, require_open_register: true, own_session: null,
+    openable_drawers: [], store_sessions: [], ...over,
+  });
+
+  const mayOpen = { permissions: ['cash_management:open_session'] };
+  const mayNotOpen = { permissions: [] };
+
+  it('resumes an own open register before anything else', () => {
+    const choice = registerSetupChoice(statusWith({ own_session: session, on_duty: true }), mayOpen);
+    expect(choice.kind).toBe('resume');
+  });
+
+  it('offers the float form when a drawer is owed and the permission is held', () => {
+    const choice = registerSetupChoice(
+      statusWith({ on_duty: true, openable_drawers: [session.drawer] }),
+      mayOpen,
+    );
+    expect(choice.kind).toBe('open');
+  });
+
+  /**
+   * The case that stranded a cashier: on duty for the one drawer, which another cashier had
+   * already opened. Duty gated the fallbacks, so being owed the drawer you wanted to share
+   * was exactly what refused you.
+   */
+  it('offers the fallbacks to a cashier on duty whose only drawer is already open', () => {
+    const choice = registerSetupChoice(
+      statusWith({ on_duty: true, openable_drawers: [], store_sessions: [session] }),
+      mayOpen,
+    );
+    expect(choice.kind).toBe('fallback');
+    expect(choice.kind === 'fallback' && choice.reason).toBe('noneAvailable');
+    expect(choice.kind === 'fallback' && choice.sessions.map(open => open.id)).toEqual(['session']);
+  });
+
+  /**
+   * Duty and the permission are resolved from different places, so a drawer can be owed by
+   * someone who may not open it. That is an administrator's to fix, not the cashier's, so the
+   * screen says which of the two is missing and still offers a way to sell.
+   */
+  it('says the permission is missing, and still offers the fallbacks', () => {
+    const choice = registerSetupChoice(
+      statusWith({ on_duty: true, openable_drawers: [session.drawer], store_sessions: [session] }),
+      mayNotOpen,
+    );
+    expect(choice.kind).toBe('fallback');
+    expect(choice.kind === 'fallback' && choice.reason).toBe('notAllowed');
+  });
+
+  it('offers the fallbacks with no shared register to pick, so selling without one is left', () => {
+    const choice = registerSetupChoice(statusWith({ on_duty: true }), mayOpen);
+    expect(choice.kind === 'fallback' && choice.sessions).toEqual([]);
+  });
+
+  it('reads an empty permission array as holding none, and a missing one as an older server', () => {
+    expect(mayOpenRegister({ permissions: [] })).toBe(false);
+    expect(mayOpenRegister({})).toBe(true);
+    expect(mayOpenRegister({ permissions: ['cash_management:open_session'] })).toBe(true);
   });
 });
