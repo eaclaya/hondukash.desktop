@@ -5,7 +5,8 @@ import { canonicalPaymentMethod } from '../lib/payments';
 import { useState } from 'react';
 import api from '../lib/axios';
 import { db, priceListProductStoreKey, searchTokens } from '../lib/db';
-import { isDueForRetry, statusAfterRejection, statusAfterRequestFailure } from '../lib/sync_retry';
+import { isDueForClientRetry, isDueForRetry, statusAfterRejection, statusAfterRequestFailure } from '../lib/sync_retry';
+import { now, nowIso } from '../lib/clock';
 import { normalizeSyncedClient, partitionWithdrawn, staleIds, withoutUnsentEdits } from '../lib/synced_rows';
 import { localIssueDate } from '../lib/issue_date';
 
@@ -680,17 +681,19 @@ export function useSync() {
    * better signal than the schedule. A sweep with no id honours both.
    */
   const pushLocalInvoicesInternal = async (invoiceId?: string) => {
-    const now = Date.now();
+    const retryNow = now();
     let unsynced = invoiceId
       ? [await db.pendingInvoices.get(invoiceId)].filter((invoice): invoice is NonNullable<typeof invoice> => Boolean(invoice && invoice.is_synced === 0))
       : (await db.pendingInvoices.where('is_synced').equals(0).toArray())
-          .filter(invoice => isDueForRetry(invoice, now) || (isLocalClient(invoice.client_id) && invoice.sync_error?.includes(invoice.client_id)));
+          .filter(invoice => isDueForRetry(invoice, retryNow)
+            || (isLocalClient(invoice.client_id) && invoice.sync_error?.includes(invoice.client_id)
+                && isDueForClientRetry(invoice, retryNow)));
     if (unsynced.length === 0) return { success: true, count: 0, mappings: {} };
     const clients = await prepareDocumentClients(unsynced, 'invoices');
     unsynced = clients.ready;
     if (!unsynced.length) return { success: false, count: 0, mappings: {}, error: clients.failures[0] };
 
-    const attemptTime = new Date().toISOString();
+    const attemptTime = nowIso();
     await db.transaction('rw', db.pendingInvoices, async () => {
       for (const invoice of unsynced) {
         await db.pendingInvoices.update(invoice.id, {
@@ -866,7 +869,7 @@ export function useSync() {
     }
     quotePushInFlight = true;
     try {
-      const quoteRetryNow = Date.now();
+      const quoteRetryNow = now();
       let unsynced = (await db.quotes.where('is_synced').equals(0).toArray())
         .filter(quote => isDueForRetry(quote, quoteRetryNow));
       if (unsynced.length === 0) return { success: true, count: 0 };
@@ -874,7 +877,7 @@ export function useSync() {
       unsynced = clients.ready;
       if (!unsynced.length) return { success: false, count: 0, error: clients.failures[0] };
 
-      const attemptTime = new Date().toISOString();
+      const attemptTime = nowIso();
       await db.transaction('rw', db.quotes, async () => {
         for (const quote of unsynced) {
           await db.quotes.update(quote.id, {

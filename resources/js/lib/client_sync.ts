@@ -2,6 +2,7 @@ import axios from 'axios';
 import api from './axios';
 import { db } from './db';
 import { statusAfterRequestFailure } from './sync_retry';
+import { nowIso } from './clock';
 import { t } from './i18n';
 
 const inFlight = new Map<string, Promise<string>>();
@@ -56,7 +57,15 @@ async function syncClient(id: string, storeId: string): Promise<string> {
   return serverId;
 }
 
-export async function prepareDocumentClients<T extends { id: string; client_id: string; store_id: string }>(documents: T[], kind: 'invoices' | 'quotes') {
+/**
+ * Resolve each document's client to a server id, holding back the ones whose client could not
+ * be pushed.
+ *
+ * A held-back document counts the failure against `client_sync_attempts`, so it waits out a
+ * backoff: uncounted, `backoffFor(0)` left it due on every sweep, re-posting seconds apart.
+ * Not against `sync_attempts` — the document itself never left, so it stays editable.
+ */
+export async function prepareDocumentClients<T extends { id: string; client_id: string; store_id: string; client_sync_attempts?: number }>(documents: T[], kind: 'invoices' | 'quotes') {
   const ready: T[] = [];
   const failures: string[] = [];
   for (const document of documents) {
@@ -70,7 +79,8 @@ export async function prepareDocumentClients<T extends { id: string; client_id: 
       await table.update(document.id, {
         sync_status: axios.isAxiosError(error) ? statusAfterRequestFailure(error.response?.status) : 'blocked',
         sync_error: message,
-        last_sync_attempt_at: new Date().toISOString(),
+        client_sync_attempts: (document.client_sync_attempts || 0) + 1,
+        last_sync_attempt_at: nowIso(),
       });
       failures.push(message);
     }

@@ -19,6 +19,7 @@ vi.mock('./db', () => {
   return { db: { clients: table(state.clients), syncState: table(state.sync, 'key'), pendingInvoices: table(state.invoices), quotes: table(state.quotes), transaction: async (_mode: string, _tables: any, work: () => any) => work() } };
 });
 import api from './axios';
+import { canModifyLocally, isDueForRetry } from './sync_retry';
 import { prepareDocumentClients, resolveClientId } from './client_sync';
 
 beforeEach(() => {
@@ -52,6 +53,43 @@ describe('offline client dependencies', () => {
     expect(result.ready).toEqual([]);
     expect(state.invoices.get('sale')).toMatchObject({ client_id: 'c-local-one', sync_status: 'pending' });
     expect(state.clients.has('c-local-one')).toBe(true);
+  });
+
+  /**
+   * The failure was not counted at all, so `backoffFor(0)` left the sale due on every sweep and
+   * it re-posted its client seconds apart — the re-posting RETRY_BACKOFF_MS exists to stop.
+   */
+  it('counts a failed client push, so the sale waits out a backoff before trying again', async () => {
+    vi.mocked(api.post).mockRejectedValue({ isAxiosError: true });
+    const invoice = { id: 'sale', store_id: 'store', client_id: 'c-local-one' };
+    state.invoices.set(invoice.id, invoice);
+    await prepareDocumentClients([invoice], 'invoices');
+    const after = state.invoices.get('sale');
+    expect(after.client_sync_attempts).toBe(1);
+    expect(isDueForRetry(after, Date.parse(after.last_sync_attempt_at) + 1_000)).toBe(false);
+    expect(isDueForRetry(after, Date.parse(after.last_sync_attempt_at) + 30_000)).toBe(true);
+  });
+
+  it('keeps counting across sweeps rather than resetting to one', async () => {
+    vi.mocked(api.post).mockRejectedValue({ isAxiosError: true });
+    const invoice = { id: 'sale', store_id: 'store', client_id: 'c-local-one', client_sync_attempts: 3 };
+    state.invoices.set(invoice.id, invoice);
+    await prepareDocumentClients([invoice], 'invoices');
+    expect(state.invoices.get('sale').client_sync_attempts).toBe(4);
+  });
+
+  /**
+   * Only the client was sent, so the server cannot be holding the sale and the cashier may
+   * still correct it. Counting the failure against sync_attempts would have taken that away.
+   */
+  it('leaves the sale editable, because the sale itself never left the terminal', async () => {
+    vi.mocked(api.post).mockRejectedValue({ isAxiosError: true });
+    const invoice = { id: 'sale', store_id: 'store', client_id: 'c-local-one' };
+    state.invoices.set(invoice.id, invoice);
+    await prepareDocumentClients([invoice], 'invoices');
+    const after = state.invoices.get('sale');
+    expect(after.sync_attempts).toBeUndefined();
+    expect(canModifyLocally(after)).toBe(true);
   });
 
   it('allows unrelated invoices through while preserving a rejected client and its invoice', async () => {

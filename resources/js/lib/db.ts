@@ -207,6 +207,7 @@ export interface PendingInvoice {
   sync_status?: 'pending' | 'syncing' | 'synced' | 'failed' | 'blocked';
   sync_error?: string | null;
   sync_attempts?: number;
+  client_sync_attempts?: number;
   last_sync_attempt_at?: string | null;
   invoice_number?: string;
 }
@@ -267,6 +268,7 @@ export interface LocalQuote {
   sync_status?: 'pending' | 'syncing' | 'synced' | 'failed' | 'blocked';
   sync_error?: string | null;
   sync_attempts?: number;
+  client_sync_attempts?: number;
   last_sync_attempt_at?: string | null;
   quote_number?: string;
   status?: string;
