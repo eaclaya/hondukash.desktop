@@ -523,7 +523,8 @@ export default function DesktopPOS() {
    * A client created offline is followed to its server id once the sync maps
    * it. Anything else that no longer resolves is dropped back to no selection
    * rather than substituted: picking a stand-in here is what put walk-in sales
-   * on a named trade account.
+   * on a named trade account. Dropping it says so, because a sale half-rung
+   * against a client that has since gone only reports a disabled Cobrar button.
    */
   useEffect(() => {
     if (clients.length === 0 || selectedClientId === '') return;
@@ -537,6 +538,7 @@ export default function DesktopPOS() {
     }
 
     setSelectedClientId('');
+    setToast({ message: t('billingClientWithdrawn'), type: 'error' });
   }, [clients, selectedClientId]);
 
   const catalogStoreId = useLiveQuery(async () => (await db.syncState.get('last_sync_store_id'))?.value ?? null, [], undefined);
