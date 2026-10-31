@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cents, percentageTax, settledLineTotal, settledSubtotal } from './money';
+import { cents, percentageTax, precise, settledLineTotal, settledSubtotal } from './money';
 
 describe('cents', () => {
   it('rounds half away from zero on the shortest decimal, like PHP', () => {
@@ -31,6 +31,18 @@ describe('percentage tax', () => {
 describe('document figures rebuilt for an older row', () => {
   it('settles a line total from its parts', () => {
     expect(settledLineTotal(304.3478, 1, 0, 45.6522)).toBe(350);
+  });
+
+  /**
+   * The discount off a 240.00 shelf line is 36.00 gross and 31.3043 net. Rounding it to 31.30
+   * before subtracting leaves 177.40 of net where 177.39 was charged, and the line total lands
+   * a cent above what the customer paid.
+   */
+  it('subtracts a discount at the precision it was given, not at cents', () => {
+    const discount = precise(36 / 1.15);
+    expect(discount).toBe(31.3043);
+    expect(settledLineTotal(17.3913, 12, discount, 26.61)).toBe(204);
+    expect(cents(17.3913 * 12 - discount)).toBe(177.39);
   });
 
   it('stores the subtotal after discount, not the gross figure before it', () => {

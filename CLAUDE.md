@@ -29,9 +29,14 @@ in the commit message.
 in `app/Modules/Invoices/Services/TenantInvoiceService.php` and its
 `ConditionEvaluator` / `TaxRate` collaborators.
 
-The sync endpoint stores whatever this client computes without recalculating
-it, so any divergence between the two is a data problem rather than a display
-one — the wrong number persists to the tenant database.
+The sync endpoint never re-prices a cart or re-evaluates a rule: it takes this
+client's unit prices, discounts and tax as given. It does settle the money it is
+handed, in `AppSyncService::settleDocumentMoney`, so a figure can still change
+between what the till sends and what is stored — a discount keeps four decimals
+and the subtotal, tax and total settle to cents, on both sides. Either way the
+divergence is a data problem rather than a display one: the wrong number
+persists to the tenant database, and the payment is for the till's figure, so a
+cent of drift becomes a balance nobody can settle.
 
 When changing pricing, rule evaluation, or tax resolution here, read the PHP
 side first and change both together. Cover the behaviour in

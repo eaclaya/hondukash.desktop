@@ -39,9 +39,12 @@ export function percentageTax(net: number, ratePercent: number, taxInclusive: bo
   return cents(subtotal * ratePercent / 100);
 }
 
-/** A line's total: its subtotal after discount and its tax, each settled to cents. */
+/**
+ * A line's total: its subtotal after discount and its tax, each settled to cents. The discount
+ * keeps its four decimals, since settling it to cents first moves the net it comes off.
+ */
 export const settledLineTotal = (price: number, quantity: number, discount: number, tax: number): number =>
-  cents(cents(Math.max(price * quantity - cents(discount), 0)) + cents(tax));
+  cents(cents(Math.max(price * quantity - precise(discount), 0)) + cents(tax));
 
 /** The subtotal a document stores: after discount and before tax. */
 export const settledSubtotal = (total: number, tax: number): number => cents(cents(total) - cents(tax));
