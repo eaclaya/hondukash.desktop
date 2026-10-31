@@ -1,0 +1,116 @@
+{
+    "taken_at": "2026-10-15T12:36:13+00:00",
+    "tenant": {
+        "id": "8f5889a7-6e87-4a04-844e-c342a22f3e79",
+        "name": "vemeg"
+    },
+    "store": {
+        "id": "019ee975-b684-7032-bc30-bcdbd14fb9ea",
+        "name": "Inversiones VEMEG #2"
+    },
+    "counts": {
+        "invoices": 75,
+        "invoices_this_store": 21,
+        "payments": 110,
+        "quotes": 8,
+        "clients": 293
+    },
+    "last_invoice_numbers": [
+        {
+            "invoice_number": "0001-0001-0000014",
+            "total": 4,
+            "status": "paid",
+            "created_at": "2026-10-09 17:57:47"
+        },
+        {
+            "invoice_number": "0001-0001-0000013",
+            "total": 7.2,
+            "status": "paid",
+            "created_at": "2026-10-09 17:55:09"
+        },
+        {
+            "invoice_number": "0001-0001-0000012",
+            "total": 4,
+            "status": "paid",
+            "created_at": "2026-10-09 17:54:21"
+        },
+        {
+            "invoice_number": "0001-0001-0000011",
+            "total": 8,
+            "status": "paid",
+            "created_at": "2026-10-09 17:40:10"
+        },
+        {
+            "invoice_number": "0001-0001-0000008",
+            "total": 28,
+            "status": "paid",
+            "created_at": "2026-10-09 17:40:09"
+        }
+    ],
+    "open_cash_sessions": [
+        {
+            "id": "01a0efb7-8999-7183-88a3-c95dc07f3582",
+            "session_number": "CS-20260929-001",
+            "store_id": "019ef9f3-9883-7207-afb7-0cde4726b80b",
+            "drawer_id": "01a0efb7-3ed6-7183-aa92-19d93451f24e",
+            "cashier_id": "b774bce9-49ac-45d2-ae32-4042f61ae85a",
+            "supervisor_id": null,
+            "shift_type": "day",
+            "opened_by": "b774bce9-49ac-45d2-ae32-4042f61ae85a",
+            "closed_by": null,
+            "opening_amount": "5000.0000",
+            "opening_denominations": "[]",
+            "closing_amount": "0.0000",
+            "closing_denominations": null,
+            "expected_amount": "0.0000",
+            "variance": "0.0000",
+            "variance_reason": null,
+            "status": "open",
+            "opened_at": "2026-09-30 00:29:38",
+            "closed_at": null,
+            "notes": null,
+            "closing_notes": null,
+            "validated_by": null,
+            "validated_at": null,
+            "payment_method_totals": null,
+            "created_at": "2026-09-30 00:29:38",
+            "updated_at": "2026-09-30 00:29:38",
+            "force_closed_at": null,
+            "force_closed_by": null,
+            "force_close_reason": null,
+            "currency": "HNL",
+            "sync_key": null
+        }
+    ],
+    "drawers": [
+        {
+            "id": "019f04fb-956c-71e9-9625-f2900d31a46a",
+            "name": "CAJA PRINCIPAL",
+            "store_id": "019ee975-b684-7032-bc30-bcdbd14fb9ea"
+        }
+    ],
+    "slot_stock": [],
+    "paid_with_balance": [
+        {
+            "invoice_number": "FA-2026-0001",
+            "total": 884.1305,
+            "balance": 0.0005
+        },
+        {
+            "invoice_number": "FA-2026-0002",
+            "total": 884.1305,
+            "balance": 0.0005
+        },
+        {
+            "invoice_number": "FA-2026-0019",
+            "total": 300.0005,
+            "balance": 0.0005
+        },
+        {
+            "invoice_number": "0001-0001-0000006",
+            "total": 132.01,
+            "balance": 0.01
+        }
+    ],
+    "duplicate_sync_keys": []
+}

@@ -1,0 +1,60 @@
+#	hora	caja	usuario	enlace	cliente	lista	carrito	desc.	tender	cuenta	estado esperado
+01	08:29	T1	U1	offline	CL-4	Contratista	P8×3 + P3×14 + P1×1	typed 7.5%	check	Bancos	pending, attempts 0, sin numero
+02	08:44	T1	U1	offline	LC-2	Publico	P6×14 + P5×6 + P3×5 + P1×1	-	bank_transfer	BAC	pending, attempts 0, sin numero
+03	08:51	T2	U2	pass	CL-4	Contratista	P4×14 + P3×1	fixed 30.00	cash (redondeado arriba)	Caja	synced, numerada por el servidor
+04	08:58	T1	U1	offline	CL-3	Contratista	P7×11 + P4×12	25%	cash (exacto)	Caja	pending, attempts 0, sin numero
+05	09:10	T2	U2	pass	CL-1	Publico	P7×14 + P3×5 + P8×5	15%	debit_card	BAC	synced, numerada por el servidor
+06	09:23	T1	U1	offline	CL-6	Publico	P3×6 + P1×14 + P8×12	15%	cash (redondeado arriba)	Caja	pending, attempts 0, sin numero
+07	09:29	T2	U2	500	CL-4	Contratista	P5×10 + P8×14 + P4×13 + P7×13	fixed 30.00	other	Caja	failed, attempts 1, reintento en 30 s
+08	09:36	T1	U1	500	CL-4	Contratista	P1×10	-	other	BAC	failed, attempts 1, reintento en 30 s
+09	09:40	T2	U2	422	CL-4	Contratista	P4×10 + P8×12 + P6×4 + P7×11	25%	cash (exacto)	Caja	blocked, nunca reintentada
+10	09:54	T2	U2	blackhole	CL-1	Publico	P3×3 + P5×1 + P8×6	20%	other	Caja	pending en la caja, COMMITTED en el servidor
+11	10:05	T1	U1	pass	CL-1	Publico	P1×6 + P6×3 + P2×2	-	cash (redondeado arriba)	Caja	synced, numerada por el servidor
+12	10:19	T2	U2	offline	CL-4	Contratista	P7×3 + P3×1 + P2×6	25%	bank_transfer	BAC	pending, attempts 0, sin numero
+13	10:22	T1	U1	pass	CL-6	Publico	P8×1 + P4×14 + P7×1	typed 7.5%	cash (redondeado arriba)	Caja	synced, numerada por el servidor
+14	10:41	T2	U2	offline	LC-2	Publico	P2×13	25%	cash (redondeado arriba)	Caja	pending, attempts 0, sin numero
+15	10:42	T1	U1	pass	CL-2	Publico	P5×12	fixed over line	credit_card	BAC	synced, numerada por el servidor
+16	10:58	T2	U2	offline	CL-W	Publico	P8×6	-	cash (exacto)	Caja	pending, attempts 0, sin numero
+17	11:00	T1	U1	pass	LC-2	Publico	P5×2	-	other	Caja	synced, numerada por el servidor
+18	11:23	T2	U2	pass	CL-1	Publico	P2×1 + P1×1 + P8×1 + P4×2	typed 12.5%	bank_transfer	BAC	synced, numerada por el servidor
+19	11:24	T1	U1	pass	CL-2	Publico	P5×1 + P6×10	15%	debit_card	Bancos	synced, numerada por el servidor
+20	11:44	T1	U1	blackhole	CL-W	Publico	P1×3 + P8×3 + P4×2 + P3×1	-	other	BAC	pending en la caja, COMMITTED en el servidor
+21	11:44	T2	U2	pass	CL-5	Mayoreo	P3×6 + P1×3	10%	check	Bancos	synced, numerada por el servidor
+22	12:01	T2	U2	pass	CL-2	Publico	P5×1	5%	cash (exacto)	Caja	synced, numerada por el servidor
+23	13:02	T1	U1	offline	CL-3	Contratista	P3×11 + P5×1 + P8×13	fixed 30.00	check	BAC	pending, attempts 0, sin numero
+24	13:10	T2	U2	pass	CL-4	Contratista	P7×12	15%	cash (exacto)	Caja	synced, numerada por el servidor
+25	13:20	T2	U2	offline	LC-1	Publico	P4×4 + P7×5	typed 12.5%	credit_card	Bancos	pending, attempts 0, sin numero
+26	13:28	T1	U1	offline	LC-1	Publico	P8×5 + P1×6 + P5×2	-	cash (redondeado arriba)	Caja	pending, attempts 0, sin numero
+27	13:36	T2	U2	offline	LC-1	Publico	P5×3 + P2×3 + P8×13 + P3×4	-	cash (exacto)	Caja	pending, attempts 0, sin numero
+28	13:39	T1	U1	offline	CL-1	Publico	P1×6 + P5×3 + P3×6 + P2×13	-	other	Caja	pending, attempts 0, sin numero
+29	13:52	T2	U2	pass	LC-1	Publico	P8×2	-	bank_transfer	BAC	synced, numerada por el servidor
+30	14:08	T2	U2	pass	CL-4	Contratista	P7×5 + P2×3 + P3×4	10%	credit_card	Bancos	synced, numerada por el servidor
+31	14:09	T1	U1	offline	CL-1	Publico	P4×6 + P6×3 + P7×3	typed 12.5%	credit_card	Bancos	pending, attempts 0, sin numero
+32	14:22	T2	U2	pass	CL-6	Publico	P2×3 + P5×10 + P4×12	-	cash (exacto)	Caja	synced, numerada por el servidor
+33	14:25	T1	U1	offline	LC-2	Publico	P6×2	-	cash (redondeado arriba)	Caja	pending, attempts 0, sin numero
+34	14:43	T2	U2	pass	CL-W	Publico	P4×12 + P8×12	-	cash (exacto)	Caja	synced, numerada por el servidor
+35	14:47	T1	U1	pass	CL-6	Publico	P8×13	-	cash (exacto)	Caja	synced, numerada por el servidor
+36	14:57	T1	U1	pass	CL-W	Publico	P6×10	10%	cash (redondeado arriba)	Caja	synced, numerada por el servidor
+37	14:57	T2	U2	offline	CL-W	Publico	P5×1	-	check	BAC	pending, attempts 0, sin numero
+38	15:09	T1	U1	pass	CL-W	Publico	P1×10 + P5×5	typed 12.5%	cash (exacto)	Caja	synced, numerada por el servidor
+39	15:27	T1	U1	pass	LC-2	Publico	P1×3 + P6×5 + P2×3	-	cash (exacto)	Caja	synced, numerada por el servidor
+40	15:27	T2	U2	offline	CL-1	Publico	P3×1 + P7×4	20%	cash (redondeado arriba)	Caja	pending, attempts 0, sin numero
+41	15:44	T1	U1	pass	CL-4	Contratista	P8×4 + P5×4	10%	cash (exacto)	Caja	synced, numerada por el servidor
+42	15:49	T2	U2	offline	CL-1	Publico	P4×13 + P3×3 + P8×6	20%	bank_transfer	Bancos	pending, attempts 0, sin numero
+43	16:02	T1	U1	offline	LC-1	Publico	P5×5 + P2×1	15%	debit_card	Bancos	pending, attempts 0, sin numero
+44	16:17	T2	U2	offline	CL-1	Publico	P5×2 + P8×13 + P4×6	25%	debit_card	Bancos	pending, attempts 0, sin numero
+45	16:20	T1	U1	offline	CL-1	Publico	P1×13 + P3×10 + P4×5 + P5×6	15%	other	Bancos	pending, attempts 0, sin numero
+46	16:44	T2	U2	pass	LC-1	Publico	P5×6 + P4×12	-	cash (exacto)	Caja	synced, numerada por el servidor
+47	16:50	T1	U1	offline	LC-1	Publico	P3×10 + P4×5	-	bank_transfer	Bancos	pending, attempts 0, sin numero
+48	16:58	T2	U2	pass	CL-W	Publico	P4×5	typed 12.5%	cash (exacto)	Caja	synced, numerada por el servidor
+49	17:09	T1	U1	pass	CL-W	Publico	P6×6 + P2×4 + P1×5 + P7×10	-	credit_card	BAC	synced, numerada por el servidor
+50	17:25	T2	U2	pass	CL-2	Publico	P4×12	15%	cash (exacto)	Caja	synced, numerada por el servidor
+51	17:32	T1	U1	pass	CL-3	Contratista	P3×11 + P6×10 + P2×10	fixed over line	bank_transfer	Bancos	synced, numerada por el servidor
+52	17:51	T2	U2	offline	CL-3	Contratista	P7×14 + P8×2	10%	other	Bancos	pending, attempts 0, sin numero
+53	17:58	T1	U1	pass	LC-2	Publico	P3×5 + P7×3	typed 12.5%	credit_card	Bancos	synced, numerada por el servidor
+54	18:09	T2	U2	offline	CL-6	Publico	P6×6 + P7×3	fixed 30.00	cash (exacto)	Caja	pending, attempts 0, sin numero
+55	18:19	T1	U1	offline	CL-5	Mayoreo	P3×2 + P8×6 + P6×1	fixed over line	cash (redondeado arriba)	Caja	pending, attempts 0, sin numero
+56	18:20	T2	U2	offline	LC-1	Publico	P5×6 + P2×11 + P7×4 + P6×6	-	cash (exacto)	Caja	pending, attempts 0, sin numero
+
+seed 20261015 — 56 ventas — servidor responde: 28 — sin servidor: 28
+422=1  500=2  offline=25  pass=26  blackhole=2

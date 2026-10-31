@@ -1,0 +1,16 @@
+{
+    "action": "attach",
+    "drawer": "CAJA PRINCIPAL",
+    "store": "019ee975-b684-7032-bc30-bcdbd14fb9ea",
+    "user": "Ivonne (71fb05cc)",
+    "authorized_before": [
+        "b774bce9-49ac-45d2-ae32-4042f61ae85a",
+        "63640075-ad60-42e6-8aaf-63363a0b2ba4"
+    ],
+    "authorized_after": [
+        "b774bce9-49ac-45d2-ae32-4042f61ae85a",
+        "63640075-ad60-42e6-8aaf-63363a0b2ba4",
+        "71fb05cc-0c62-4550-8f3f-19030f588abb"
+    ],
+    "at": "2026-10-15T12:33:58+00:00"
+}

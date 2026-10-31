@@ -1,0 +1,7 @@
+{
+    "tax_inclusive_pricing": true,
+    "discount_enabled": true,
+    "discount_applies_to": "listing_price",
+    "current_store_id": "019effc0-6cc2-7341-b4a1-03e16b8408df",
+    "can_deep_discount": true
+}

@@ -9,6 +9,8 @@ import { canPickSeller, defaultSeller, readSellerSettings } from '../../lib/sell
 import { changeFor } from '../../lib/collections';
 import { cents } from '../../lib/money';
 import { canModifyLocally } from '../../lib/sync_retry';
+import { nowIso } from '../../lib/clock';
+import { registerTill, registerTrigger } from '../../lib/qa_bridge';
 import { catalogBelongsToAnotherStore } from '../../lib/store_catalog';
 import { readPaymentConfiguration, availablePaymentMethods as getAvailablePaymentMethods, accountsForMethod, cashPaymentConfiguration, validPaymentBindings, hasCashBinding, canonicalPaymentMethod, type PaymentBindings } from '../../lib/payments';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
@@ -551,30 +553,28 @@ export default function DesktopPOS() {
   useEffect(() => {
     if (!isOnline) return;
 
-    // Run initial sync after a short delay on mount
-    const initialTimeout = setTimeout(() => {
+    const sweep = () =>
       Promise.all([pushLocalInvoices(), pushLocalQuotes()]).then(([invoiceRes, quoteRes]) => {
         if (invoiceRes.count > 0 || quoteRes.count > 0) {
           setToast({ message: t('autoSyncDocumentsSuccess', { invoices: invoiceRes.count, quotes: quoteRes.count }), type: 'success' });
         }
         if (activeStore?.id) pullAllData(activeStore.id);
       }).catch(err => console.error('Auto-sync error:', err));
-    }, 15000); // 15 seconds after mount
+
+    // Run initial sync after a short delay on mount
+    const initialTimeout = setTimeout(sweep, 15000); // 15 seconds after mount
 
     const interval = setInterval(() => {
       if (!isOnline) return;
-      
-      Promise.all([pushLocalInvoices(), pushLocalQuotes()]).then(([invoiceRes, quoteRes]) => {
-        if (invoiceRes.count > 0 || quoteRes.count > 0) {
-          setToast({ message: t('autoSyncDocumentsSuccess', { invoices: invoiceRes.count, quotes: quoteRes.count }), type: 'success' });
-        }
-        if (activeStore?.id) pullAllData(activeStore.id);
-      }).catch(err => console.error('Auto-sync error:', err));
+      sweep();
     }, 3 * 60 * 1000); // Every 3 minutes
+
+    const unregister = registerTrigger('sweep', sweep);
 
     return () => {
       clearTimeout(initialTimeout);
       clearInterval(interval);
+      unregister();
     };
   }, [isOnline, activeStore?.id]);
 
@@ -1106,9 +1106,11 @@ export default function DesktopPOS() {
     check();
     const interval = setInterval(check, 3 * 60 * 1000);
     window.addEventListener('focus', check);
+    const unregister = registerTrigger('registerStatus', check);
     return () => {
       clearInterval(interval);
       window.removeEventListener('focus', check);
+      unregister();
     };
   }, [registerMode, isOnline, activeStore?.id, heldRegister?.id]);
 
@@ -1141,9 +1143,11 @@ export default function DesktopPOS() {
     check();
     const interval = setInterval(check, 3 * 60 * 1000);
     window.addEventListener('focus', check);
+    const unregister = registerTrigger('sharedRegister', check);
     return () => {
       clearInterval(interval);
       window.removeEventListener('focus', check);
+      unregister();
     };
   }, [registerMode, isOnline, activeStore?.id, heldRegisterId, waiverUserId]);
 
@@ -1206,6 +1210,18 @@ export default function DesktopPOS() {
   };
 
   const totals = calculateTotals();
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    return registerTill({
+      setCart, setSelectedClientId, setSelectedPriceListId, setPaymentMethod,
+      setCheckoutAccountId, setCashTendered, setSellerId, setEditingInvoiceId,
+      submit: handleCheckoutSubmit,
+      discountType,
+      state: () => ({ cart, selectedClientId, selectedPriceListId, paymentMethod,
+        checkoutAccountId, cashTendered, editingInvoiceId, isOnline, totals }),
+    });
+  });
 
   // Cart operations
   /**
@@ -1940,7 +1956,7 @@ export default function DesktopPOS() {
             : 'none',
           manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
         })),
-        created_at: existingInvoice?.created_at || new Date().toISOString(),
+        created_at: existingInvoice?.created_at || nowIso(),
         is_synced: 0,
         sync_status: 'pending',
         sync_error: null,
@@ -2052,8 +2068,8 @@ export default function DesktopPOS() {
             : 'none',
           manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
         })),
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: nowIso(),
+        updated_at: nowIso(),
         valid_until: validUntilDate.toISOString(),
         notes: quoteNotes || undefined,
         is_synced: 0,

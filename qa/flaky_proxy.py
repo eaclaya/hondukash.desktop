@@ -20,9 +20,31 @@ whether a retry writes the sale a second time.
 """
 import argparse
 import http.client
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STATE = {"mode": "pass", "forwarded": 0, "dropped": 0, "log": []}
+
+# The mode outlives the process. A restart that silently came back in 'pass'
+# while a terminal still pointed at this port let a sweep push a queue of
+# aborted sales to the live tenant: five invoices committed with no copy left
+# on the till. A restart must resume refusing, not start forwarding.
+MODE_FILE = None
+
+
+def load_mode():
+    if MODE_FILE and os.path.exists(MODE_FILE):
+        mode = open(MODE_FILE).read().strip()
+        if mode:
+            STATE["mode"] = mode
+
+
+def save_mode():
+    if MODE_FILE:
+        tmp = MODE_FILE + ".tmp"
+        with open(tmp, "w") as fh:
+            fh.write(STATE["mode"])
+        os.replace(tmp, MODE_FILE)
 HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-authenticate"}
 
 
@@ -55,6 +77,7 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path
         if path.startswith("/__mode/"):
             STATE["mode"] = path.rsplit("/", 1)[-1]
+            save_mode()
             return self._short(200, f'{{"mode":"{STATE["mode"]}"}}'.encode())
         if path == "/__state":
             import json
@@ -66,13 +89,19 @@ class Handler(BaseHTTPRequestHandler):
         STATE["log"].append(f"{mode} {self.command} {path}")
         del STATE["log"][:-200]
 
+        # Drain the request body before answering, even when the answer is a
+        # short-circuit. On a keep-alive connection an unread body is parsed as
+        # the start of the next request, which breaks that connection: the
+        # terminal then records a dropped connection ('pending') instead of the
+        # refusal it was actually sent, and the 500/422 ladders cannot be
+        # measured at all after the first request.
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else None
+
         if mode == "500":
             return self._short(500, b'{"message":"simulated server fault"}')
         if mode == "422":
             return self._short(422, b'{"message":"simulated refusal"}')
-
-        length = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(length) if length else None
         conn = http.client.HTTPConnection(ARGS.target, timeout=30)
         headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP}
         headers["Host"] = ARGS.host
@@ -110,6 +139,13 @@ if __name__ == "__main__":
     p.add_argument("--port", type=int, default=8899)
     p.add_argument("--target", default="127.0.0.1:80")
     p.add_argument("--host", default="vemeg.hondukash.test")
+    p.add_argument("--mode", default=None, help="start in this mode instead of the persisted one")
+    p.add_argument("--state-file", default=None, help="where the mode is persisted across restarts")
     ARGS = p.parse_args()
-    print(f"flaky proxy on :{ARGS.port} -> {ARGS.target} (Host: {ARGS.host})", flush=True)
+    MODE_FILE = ARGS.state_file or f"/tmp/flaky_proxy_{ARGS.port}.mode"
+    load_mode()
+    if ARGS.mode:
+        STATE["mode"] = ARGS.mode
+        save_mode()
+    print(f"flaky proxy on :{ARGS.port} -> {ARGS.target} (Host: {ARGS.host}) mode={STATE['mode']} state={MODE_FILE}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler).serve_forever()

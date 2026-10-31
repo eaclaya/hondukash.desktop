@@ -1,0 +1,16 @@
+{
+    "action": "detach",
+    "drawer": "CAJA PRINCIPAL",
+    "user": "Vendedor (63640075)",
+    "authorized_before": [
+        "b774bce9-49ac-45d2-ae32-4042f61ae85a",
+        "63640075-ad60-42e6-8aaf-63363a0b2ba4",
+        "71fb05cc-0c62-4550-8f3f-19030f588abb"
+    ],
+    "authorized_after": [
+        "b774bce9-49ac-45d2-ae32-4042f61ae85a",
+        "71fb05cc-0c62-4550-8f3f-19030f588abb"
+    ],
+    "note": "The duty row was added 2026-10-09 by the previous QA run; removing it restores the prior state.",
+    "at": "2026-10-15T12:50:15+00:00"
+}

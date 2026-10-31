@@ -1,0 +1,1382 @@
+[
+ {
+  "ref": "01",
+  "at": "08:29",
+  "till": "T1",
+  "link": "offline-L",
+  "client": "CL-4",
+  "list": "Contratista",
+  "cart": [
+   {
+    "slot": "P8",
+    "qty": 3
+   },
+   {
+    "slot": "P3",
+    "qty": 14
+   },
+   {
+    "slot": "P1",
+    "qty": 1
+   }
+  ],
+  "discount": "n/a",
+  "method": "check",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "pending"
+ },
+ {
+  "ref": "02",
+  "at": "08:44",
+  "till": "T1",
+  "link": "offline-L",
+  "client": "LC-2",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P6",
+    "qty": 14
+   },
+   {
+    "slot": "P5",
+    "qty": 6
+   },
+   {
+    "slot": "P3",
+    "qty": 5
+   },
+   {
+    "slot": "P1",
+    "qty": 1
+   }
+  ],
+  "discount": "-",
+  "method": "bank_transfer",
+  "tender": "-",
+  "account": "BAC",
+  "expected": "pending"
+ },
+ {
+  "ref": "03",
+  "at": "08:51",
+  "till": "T2",
+  "link": "pass",
+  "client": "CL-4",
+  "list": "Contratista",
+  "cart": [
+   {
+    "slot": "P4",
+    "qty": 14
+   },
+   {
+    "slot": "P3",
+    "qty": 1
+   }
+  ],
+  "discount": "fixed 30.00",
+  "method": "cash",
+  "tender": "redondeado arriba",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "04",
+  "at": "08:58",
+  "till": "T1",
+  "link": "offline-L",
+  "client": "CL-3",
+  "list": "Contratista",
+  "cart": [
+   {
+    "slot": "P7",
+    "qty": 11
+   },
+   {
+    "slot": "P4",
+    "qty": 12
+   }
+  ],
+  "discount": "n/a",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "pending"
+ },
+ {
+  "ref": "05",
+  "at": "09:10",
+  "till": "T2",
+  "link": "pass",
+  "client": "CL-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P7",
+    "qty": 14
+   },
+   {
+    "slot": "P3",
+    "qty": 5
+   },
+   {
+    "slot": "P8",
+    "qty": 5
+   }
+  ],
+  "discount": "15%",
+  "method": "debit_card",
+  "tender": "-",
+  "account": "BAC",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "06",
+  "at": "09:23",
+  "till": "T1",
+  "link": "offline-L",
+  "client": "CL-6",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P3",
+    "qty": 6
+   },
+   {
+    "slot": "P1",
+    "qty": 14
+   },
+   {
+    "slot": "P8",
+    "qty": 12
+   }
+  ],
+  "discount": "n/a",
+  "method": "cash",
+  "tender": "redondeado arriba",
+  "account": "Caja",
+  "expected": "pending"
+ },
+ {
+  "ref": "07",
+  "at": "09:29",
+  "till": "T2",
+  "link": "500",
+  "client": "CL-4",
+  "list": "Contratista",
+  "cart": [
+   {
+    "slot": "P5",
+    "qty": 10
+   },
+   {
+    "slot": "P8",
+    "qty": 14
+   },
+   {
+    "slot": "P4",
+    "qty": 13
+   },
+   {
+    "slot": "P7",
+    "qty": 13
+   }
+  ],
+  "discount": "fixed 30.00",
+  "method": "other",
+  "tender": "-",
+  "account": "Caja",
+  "expected": "failed · retry 30 s"
+ },
+ {
+  "ref": "08",
+  "at": "09:36",
+  "till": "T1",
+  "link": "500",
+  "client": "CL-4",
+  "list": "Contratista",
+  "cart": [
+   {
+    "slot": "P1",
+    "qty": 10
+   }
+  ],
+  "discount": "-",
+  "method": "other",
+  "tender": "-",
+  "account": "BAC",
+  "expected": "failed · retry 30 s"
+ },
+ {
+  "ref": "09",
+  "at": "09:40",
+  "till": "T2",
+  "link": "422",
+  "client": "CL-4",
+  "list": "Contratista",
+  "cart": [
+   {
+    "slot": "P4",
+    "qty": 10
+   },
+   {
+    "slot": "P8",
+    "qty": 12
+   },
+   {
+    "slot": "P6",
+    "qty": 4
+   },
+   {
+    "slot": "P7",
+    "qty": 11
+   }
+  ],
+  "discount": "25%",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "blocked · never"
+ },
+ {
+  "ref": "10",
+  "at": "09:54",
+  "till": "T2",
+  "link": "blackhole",
+  "client": "CL-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P3",
+    "qty": 3
+   },
+   {
+    "slot": "P5",
+    "qty": 1
+   },
+   {
+    "slot": "P8",
+    "qty": 6
+   }
+  ],
+  "discount": "20%",
+  "method": "other",
+  "tender": "-",
+  "account": "Caja",
+  "expected": "pending here, committed there"
+ },
+ {
+  "ref": "11",
+  "at": "10:05",
+  "till": "T1",
+  "link": "pass",
+  "client": "CL-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P1",
+    "qty": 6
+   },
+   {
+    "slot": "P6",
+    "qty": 3
+   },
+   {
+    "slot": "P2",
+    "qty": 2
+   }
+  ],
+  "discount": "-",
+  "method": "cash",
+  "tender": "redondeado arriba",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "12",
+  "at": "10:19",
+  "till": "T2",
+  "link": "offline-S",
+  "client": "CL-4",
+  "list": "Contratista",
+  "cart": [
+   {
+    "slot": "P7",
+    "qty": 3
+   },
+   {
+    "slot": "P3",
+    "qty": 1
+   },
+   {
+    "slot": "P2",
+    "qty": 6
+   }
+  ],
+  "discount": "25%",
+  "method": "bank_transfer",
+  "tender": "-",
+  "account": "BAC",
+  "expected": "pending"
+ },
+ {
+  "ref": "13",
+  "at": "10:22",
+  "till": "T1",
+  "link": "pass",
+  "client": "CL-6",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P8",
+    "qty": 1
+   },
+   {
+    "slot": "P4",
+    "qty": 14
+   },
+   {
+    "slot": "P7",
+    "qty": 1
+   }
+  ],
+  "discount": "n/a",
+  "method": "cash",
+  "tender": "redondeado arriba",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "14",
+  "at": "10:41",
+  "till": "T2",
+  "link": "offline-S",
+  "client": "LC-2",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P2",
+    "qty": 13
+   }
+  ],
+  "discount": "25%",
+  "method": "cash",
+  "tender": "redondeado arriba",
+  "account": "Caja",
+  "expected": "pending"
+ },
+ {
+  "ref": "15",
+  "at": "10:42",
+  "till": "T1",
+  "link": "pass",
+  "client": "CL-2",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P5",
+    "qty": 12
+   }
+  ],
+  "discount": "n/a",
+  "method": "credit_card",
+  "tender": "-",
+  "account": "BAC",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "16",
+  "at": "10:58",
+  "till": "T2",
+  "link": "offline-S",
+  "client": "CL-W",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P8",
+    "qty": 6
+   }
+  ],
+  "discount": "-",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "pending"
+ },
+ {
+  "ref": "17",
+  "at": "11:00",
+  "till": "T1",
+  "link": "pass",
+  "client": "LC-2",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P5",
+    "qty": 2
+   }
+  ],
+  "discount": "-",
+  "method": "other",
+  "tender": "-",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "18",
+  "at": "11:23",
+  "till": "T2",
+  "link": "pass",
+  "client": "CL-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P2",
+    "qty": 1
+   },
+   {
+    "slot": "P1",
+    "qty": 1
+   },
+   {
+    "slot": "P8",
+    "qty": 1
+   },
+   {
+    "slot": "P4",
+    "qty": 2
+   }
+  ],
+  "discount": "typed 12.5%",
+  "method": "bank_transfer",
+  "tender": "-",
+  "account": "BAC",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "19",
+  "at": "11:24",
+  "till": "T1",
+  "link": "pass",
+  "client": "CL-2",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P5",
+    "qty": 1
+   },
+   {
+    "slot": "P6",
+    "qty": 10
+   }
+  ],
+  "discount": "n/a",
+  "method": "debit_card",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "20",
+  "at": "11:44",
+  "till": "T1",
+  "link": "blackhole",
+  "client": "CL-W",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P1",
+    "qty": 3
+   },
+   {
+    "slot": "P8",
+    "qty": 3
+   },
+   {
+    "slot": "P4",
+    "qty": 2
+   },
+   {
+    "slot": "P3",
+    "qty": 1
+   }
+  ],
+  "discount": "-",
+  "method": "other",
+  "tender": "-",
+  "account": "BAC",
+  "expected": "pending here, committed there"
+ },
+ {
+  "ref": "21",
+  "at": "11:44",
+  "till": "T2",
+  "link": "pass",
+  "client": "CL-5",
+  "list": "Mayoreo",
+  "cart": [
+   {
+    "slot": "P3",
+    "qty": 6
+   },
+   {
+    "slot": "P1",
+    "qty": 3
+   }
+  ],
+  "discount": "10%",
+  "method": "check",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "22",
+  "at": "12:01",
+  "till": "T2",
+  "link": "pass",
+  "client": "CL-2",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P5",
+    "qty": 1
+   }
+  ],
+  "discount": "5%",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "23",
+  "at": "13:02",
+  "till": "T1",
+  "link": "offline-S",
+  "client": "CL-3",
+  "list": "Contratista",
+  "cart": [
+   {
+    "slot": "P3",
+    "qty": 11
+   },
+   {
+    "slot": "P5",
+    "qty": 1
+   },
+   {
+    "slot": "P8",
+    "qty": 13
+   }
+  ],
+  "discount": "n/a",
+  "method": "check",
+  "tender": "-",
+  "account": "BAC",
+  "expected": "pending"
+ },
+ {
+  "ref": "24",
+  "at": "13:10",
+  "till": "T2",
+  "link": "pass",
+  "client": "CL-4",
+  "list": "Contratista",
+  "cart": [
+   {
+    "slot": "P7",
+    "qty": 12
+   }
+  ],
+  "discount": "15%",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "25",
+  "at": "13:20",
+  "till": "T2",
+  "link": "offline-L",
+  "client": "LC-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P4",
+    "qty": 4
+   },
+   {
+    "slot": "P7",
+    "qty": 5
+   }
+  ],
+  "discount": "typed 12.5%",
+  "method": "credit_card",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "pending"
+ },
+ {
+  "ref": "26",
+  "at": "13:28",
+  "till": "T1",
+  "link": "offline-S",
+  "client": "LC-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P8",
+    "qty": 5
+   },
+   {
+    "slot": "P1",
+    "qty": 6
+   },
+   {
+    "slot": "P5",
+    "qty": 2
+   }
+  ],
+  "discount": "-",
+  "method": "cash",
+  "tender": "redondeado arriba",
+  "account": "Caja",
+  "expected": "pending"
+ },
+ {
+  "ref": "27",
+  "at": "13:36",
+  "till": "T2",
+  "link": "offline-L",
+  "client": "LC-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P5",
+    "qty": 3
+   },
+   {
+    "slot": "P2",
+    "qty": 3
+   },
+   {
+    "slot": "P8",
+    "qty": 13
+   },
+   {
+    "slot": "P3",
+    "qty": 4
+   }
+  ],
+  "discount": "-",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "pending"
+ },
+ {
+  "ref": "28",
+  "at": "13:39",
+  "till": "T1",
+  "link": "offline-S",
+  "client": "CL-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P1",
+    "qty": 6
+   },
+   {
+    "slot": "P5",
+    "qty": 3
+   },
+   {
+    "slot": "P3",
+    "qty": 6
+   },
+   {
+    "slot": "P2",
+    "qty": 13
+   }
+  ],
+  "discount": "-",
+  "method": "other",
+  "tender": "-",
+  "account": "Caja",
+  "expected": "pending"
+ },
+ {
+  "ref": "29",
+  "at": "13:52",
+  "till": "T2",
+  "link": "pass",
+  "client": "LC-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P8",
+    "qty": 2
+   }
+  ],
+  "discount": "-",
+  "method": "bank_transfer",
+  "tender": "-",
+  "account": "BAC",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "30",
+  "at": "14:08",
+  "till": "T2",
+  "link": "pass",
+  "client": "CL-4",
+  "list": "Contratista",
+  "cart": [
+   {
+    "slot": "P7",
+    "qty": 5
+   },
+   {
+    "slot": "P2",
+    "qty": 3
+   },
+   {
+    "slot": "P3",
+    "qty": 4
+   }
+  ],
+  "discount": "10%",
+  "method": "credit_card",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "31",
+  "at": "14:09",
+  "till": "T1",
+  "link": "offline-S",
+  "client": "CL-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P4",
+    "qty": 6
+   },
+   {
+    "slot": "P6",
+    "qty": 3
+   },
+   {
+    "slot": "P7",
+    "qty": 3
+   }
+  ],
+  "discount": "n/a",
+  "method": "credit_card",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "pending"
+ },
+ {
+  "ref": "32",
+  "at": "14:22",
+  "till": "T2",
+  "link": "pass",
+  "client": "CL-6",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P2",
+    "qty": 3
+   },
+   {
+    "slot": "P5",
+    "qty": 10
+   },
+   {
+    "slot": "P4",
+    "qty": 12
+   }
+  ],
+  "discount": "-",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "33",
+  "at": "14:25",
+  "till": "T1",
+  "link": "offline-S",
+  "client": "LC-2",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P6",
+    "qty": 2
+   }
+  ],
+  "discount": "-",
+  "method": "cash",
+  "tender": "redondeado arriba",
+  "account": "Caja",
+  "expected": "pending"
+ },
+ {
+  "ref": "34",
+  "at": "14:43",
+  "till": "T2",
+  "link": "pass",
+  "client": "CL-W",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P4",
+    "qty": 12
+   },
+   {
+    "slot": "P8",
+    "qty": 12
+   }
+  ],
+  "discount": "-",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "35",
+  "at": "14:47",
+  "till": "T1",
+  "link": "pass",
+  "client": "CL-6",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P8",
+    "qty": 13
+   }
+  ],
+  "discount": "-",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "36",
+  "at": "14:57",
+  "till": "T1",
+  "link": "pass",
+  "client": "CL-W",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P6",
+    "qty": 10
+   }
+  ],
+  "discount": "n/a",
+  "method": "cash",
+  "tender": "redondeado arriba",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "37",
+  "at": "14:57",
+  "till": "T2",
+  "link": "offline-S",
+  "client": "CL-W",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P5",
+    "qty": 1
+   }
+  ],
+  "discount": "-",
+  "method": "check",
+  "tender": "-",
+  "account": "BAC",
+  "expected": "pending"
+ },
+ {
+  "ref": "38",
+  "at": "15:09",
+  "till": "T1",
+  "link": "pass",
+  "client": "CL-W",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P1",
+    "qty": 10
+   },
+   {
+    "slot": "P5",
+    "qty": 5
+   }
+  ],
+  "discount": "n/a",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "39",
+  "at": "15:27",
+  "till": "T1",
+  "link": "pass",
+  "client": "LC-2",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P1",
+    "qty": 3
+   },
+   {
+    "slot": "P6",
+    "qty": 5
+   },
+   {
+    "slot": "P2",
+    "qty": 3
+   }
+  ],
+  "discount": "-",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "40",
+  "at": "15:27",
+  "till": "T2",
+  "link": "offline-S",
+  "client": "CL-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P3",
+    "qty": 1
+   },
+   {
+    "slot": "P7",
+    "qty": 4
+   }
+  ],
+  "discount": "20%",
+  "method": "cash",
+  "tender": "redondeado arriba",
+  "account": "Caja",
+  "expected": "pending"
+ },
+ {
+  "ref": "41",
+  "at": "15:44",
+  "till": "T1",
+  "link": "pass",
+  "client": "CL-4",
+  "list": "Contratista",
+  "cart": [
+   {
+    "slot": "P8",
+    "qty": 4
+   },
+   {
+    "slot": "P5",
+    "qty": 4
+   }
+  ],
+  "discount": "n/a",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "42",
+  "at": "15:49",
+  "till": "T2",
+  "link": "offline-S",
+  "client": "CL-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P4",
+    "qty": 13
+   },
+   {
+    "slot": "P3",
+    "qty": 3
+   },
+   {
+    "slot": "P8",
+    "qty": 6
+   }
+  ],
+  "discount": "20%",
+  "method": "bank_transfer",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "pending"
+ },
+ {
+  "ref": "43",
+  "at": "16:02",
+  "till": "T1",
+  "link": "offline-L",
+  "client": "LC-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P5",
+    "qty": 5
+   },
+   {
+    "slot": "P2",
+    "qty": 1
+   }
+  ],
+  "discount": "n/a",
+  "method": "debit_card",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "pending"
+ },
+ {
+  "ref": "44",
+  "at": "16:17",
+  "till": "T2",
+  "link": "offline-S",
+  "client": "CL-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P5",
+    "qty": 2
+   },
+   {
+    "slot": "P8",
+    "qty": 13
+   },
+   {
+    "slot": "P4",
+    "qty": 6
+   }
+  ],
+  "discount": "25%",
+  "method": "debit_card",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "pending"
+ },
+ {
+  "ref": "45",
+  "at": "16:20",
+  "till": "T1",
+  "link": "offline-L",
+  "client": "CL-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P1",
+    "qty": 13
+   },
+   {
+    "slot": "P3",
+    "qty": 10
+   },
+   {
+    "slot": "P4",
+    "qty": 5
+   },
+   {
+    "slot": "P5",
+    "qty": 6
+   }
+  ],
+  "discount": "n/a",
+  "method": "other",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "pending"
+ },
+ {
+  "ref": "46",
+  "at": "16:44",
+  "till": "T2",
+  "link": "pass",
+  "client": "LC-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P5",
+    "qty": 6
+   },
+   {
+    "slot": "P4",
+    "qty": 12
+   }
+  ],
+  "discount": "-",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "47",
+  "at": "16:50",
+  "till": "T1",
+  "link": "offline-L",
+  "client": "LC-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P3",
+    "qty": 10
+   },
+   {
+    "slot": "P4",
+    "qty": 5
+   }
+  ],
+  "discount": "-",
+  "method": "bank_transfer",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "pending"
+ },
+ {
+  "ref": "48",
+  "at": "16:58",
+  "till": "T2",
+  "link": "pass",
+  "client": "CL-W",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P4",
+    "qty": 5
+   }
+  ],
+  "discount": "typed 12.5%",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "49",
+  "at": "17:09",
+  "till": "T1",
+  "link": "pass",
+  "client": "CL-W",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P6",
+    "qty": 6
+   },
+   {
+    "slot": "P2",
+    "qty": 4
+   },
+   {
+    "slot": "P1",
+    "qty": 5
+   },
+   {
+    "slot": "P7",
+    "qty": 10
+   }
+  ],
+  "discount": "-",
+  "method": "credit_card",
+  "tender": "-",
+  "account": "BAC",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "50",
+  "at": "17:25",
+  "till": "T2",
+  "link": "pass",
+  "client": "CL-2",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P4",
+    "qty": 12
+   }
+  ],
+  "discount": "15%",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "51",
+  "at": "17:32",
+  "till": "T1",
+  "link": "pass",
+  "client": "CL-3",
+  "list": "Contratista",
+  "cart": [
+   {
+    "slot": "P3",
+    "qty": 11
+   },
+   {
+    "slot": "P6",
+    "qty": 10
+   },
+   {
+    "slot": "P2",
+    "qty": 10
+   }
+  ],
+  "discount": "n/a",
+  "method": "bank_transfer",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "52",
+  "at": "17:51",
+  "till": "T2",
+  "link": "offline-L",
+  "client": "CL-3",
+  "list": "Contratista",
+  "cart": [
+   {
+    "slot": "P7",
+    "qty": 14
+   },
+   {
+    "slot": "P8",
+    "qty": 2
+   }
+  ],
+  "discount": "10%",
+  "method": "other",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "pending"
+ },
+ {
+  "ref": "53",
+  "at": "17:58",
+  "till": "T1",
+  "link": "pass",
+  "client": "LC-2",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P3",
+    "qty": 5
+   },
+   {
+    "slot": "P7",
+    "qty": 3
+   }
+  ],
+  "discount": "n/a",
+  "method": "credit_card",
+  "tender": "-",
+  "account": "Bancos",
+  "expected": "synced, numbered"
+ },
+ {
+  "ref": "54",
+  "at": "18:09",
+  "till": "T2",
+  "link": "offline-L",
+  "client": "CL-6",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P6",
+    "qty": 6
+   },
+   {
+    "slot": "P7",
+    "qty": 3
+   }
+  ],
+  "discount": "fixed 30.00",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "pending"
+ },
+ {
+  "ref": "55",
+  "at": "18:19",
+  "till": "T1",
+  "link": "offline-S",
+  "client": "CL-5",
+  "list": "Mayoreo",
+  "cart": [
+   {
+    "slot": "P3",
+    "qty": 2
+   },
+   {
+    "slot": "P8",
+    "qty": 6
+   },
+   {
+    "slot": "P6",
+    "qty": 1
+   }
+  ],
+  "discount": "n/a",
+  "method": "cash",
+  "tender": "redondeado arriba",
+  "account": "Caja",
+  "expected": "pending"
+ },
+ {
+  "ref": "56",
+  "at": "18:20",
+  "till": "T2",
+  "link": "offline-L",
+  "client": "LC-1",
+  "list": "Publico",
+  "cart": [
+   {
+    "slot": "P5",
+    "qty": 6
+   },
+   {
+    "slot": "P2",
+    "qty": 11
+   },
+   {
+    "slot": "P7",
+    "qty": 4
+   },
+   {
+    "slot": "P6",
+    "qty": 6
+   }
+  ],
+  "discount": "-",
+  "method": "cash",
+  "tender": "exacto",
+  "account": "Caja",
+  "expected": "pending"
+ }
+]

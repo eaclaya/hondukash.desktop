@@ -5,3 +5,9 @@
 .token
 .login.json
 .jev-in-*.json
+
+# A full tenant dump, as `dump_tenant.php` writes it: the shop's real clients,
+# their RTNs and every document they appear on. The run reads it as the baseline
+# to reconcile against and it is reproducible from the tenant, so it stays out
+# of history.
+tenant.json

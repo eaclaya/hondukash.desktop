@@ -1,0 +1,30 @@
+{
+  "store": {"id": "019ee975-b684-7032-bc30-bcdbd14fb9ea", "name": "Inversiones VEMEG #2"},
+  "resolved_at": "2026-10-15",
+  "note": "Prices shown are NET (tax-exclusive); the catalogue is priced backwards from round gross shelf prices at ISV 15%.",
+  "products": {
+    "P1": {"sku": "2050000367847", "name": "CINTAS PLASTICAS VERDE 3.6X300MM", "net": 2.6087, "gross": 3.00, "stock": 254, "role": "taxed, plenty stock"},
+    "P2": {"sku": "BTH-5421", "name": "YARDA CABLE PARLANTE 2X16 AWG", "net": 13.0435, "gross": 15.00, "stock": 649, "role": "taxed, net does not divide"},
+    "P3": {"sku": "5008", "name": "MANGUERA P/GASOLINA NEGRO (POR PIE)", "net": 13.0435, "stock": 250, "role": "SUBSTITUTE for exempt — vemeg has no exempt product; all 9896 are ISV 15%"},
+    "P4": {"sku": "210134", "name": "Sticker por unidad", "net": 17.3913, "stock": 360, "role": "SUBSTITUTE for Liquidacion tag — vemeg has zero product tags"},
+    "P5": {"sku": "340224", "name": "CINTA LED GEL (PAQUETE DE 20)", "net": 17.3913, "stock": 467, "role": "SUBSTITUTE for service — vemeg has zero services at this store"},
+    "P6": {"sku": "4018354009095", "name": "FUSIBLE PEQUENO PARA CARRO 10A", "net": 17.3913, "stock": 11, "role": "low stock — the oversell hazard H8"},
+    "P7": {"sku": "990867", "name": "UNIDAD RAYOS DIFERENTES NUMEROS", "net": 6.9565, "stock": 855, "role": "price-list override", "overrides": {"Mayorista": 5.2174, "Especial": 6.087}},
+    "P8": {"sku": "3374650247410", "name": "ACEITE 7100 20W50 4T 1 LT MOTUL", "net": 313.0435, "cost": 320.0, "stock": 29, "role": "cost floor — already priced BELOW its own cost"}
+  },
+  "clients": {
+    "CL-1": {"id": "09981695-068f-4bd2-872e-0443433c3adc", "name": "MIGUEL CRUZ TEJADA", "rtn": "03011978002117"},
+    "CL-2": {"id": "c6626e68-7933-4e2d-aafb-29c0500733eb", "name": "PROYECTO ALDEA GLOBAL", "rtn": "08019002266976"},
+    "CL-3": {"id": "019f052d-a5d9-7287-a00d-7b76c8de7ae6", "name": "Edy", "rtn": "03003030303030", "list": "Mayorista", "role": "SUBSTITUTE for Contratista tag — no client tags exist"},
+    "CL-4": {"id": "01a07ca5-e360-713d-8152-90ba1ca4493d", "name": "Magali", "rtn": "03030025222", "list": "Mayorista"},
+    "CL-5": {"id": "01a07cba-406e-7359-9523-267b1e718422", "name": "Constructora JM", "rtn": "03030025222", "list": "Especial"},
+    "CL-6": {"id": "01a0acc9-7d82-723a-9338-78774288dd9e", "name": "Ricardo Ramos", "rtn": null},
+    "CL-W": {"id": "01a0b2ca-48e0-7186-b963-64c7d0786634", "name": "Luis Gonzales", "rtn": null, "role": "walk-in"},
+    "LC-1": {"role": "created offline during the run"},
+    "LC-2": {"role": "created offline during the run"}
+  },
+  "users": {
+    "U1": {"email": "vendedor@hondukash.com", "name": "Vendedor", "role": "Vendedor", "terminal": "T1 localhost:5173", "proxy": 8899, "register": "shares Ivonne's drawer under a waiver"},
+    "U2": {"email": "ivonnevalerio8@gmail.com", "name": "Ivonne", "role": "Superadmin", "terminal": "T2 localhost:5174", "proxy": 8900, "register": "holds CAJA PRINCIPAL, opened with a 2000.00 float"}
+  }
+}

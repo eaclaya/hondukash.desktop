@@ -6,6 +6,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "desktop:dev"],
       "port": 5173
+    },
+    {
+      "name": "desktop-t2",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "desktop:dev", "--", "--port", "5174", "--strictPort"],
+      "port": 5174
     }
   ]
 }
