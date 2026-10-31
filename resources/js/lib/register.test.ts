@@ -176,6 +176,40 @@ describe('what the setup screen can offer', () => {
     expect(choice.kind === 'fallback' && choice.sessions).toEqual([]);
   });
 
+  /**
+   * The terminal must not invent the account the cash lands in, so a drawer without one cannot
+   * be opened. Offering the float form for it put the cashier back at a dead end: a live Open
+   * button that stays disabled, and no fallback in sight.
+   */
+  it('does not offer a drawer that has no deposit account, and says which is missing', () => {
+    const choice = registerSetupChoice(
+      statusWith({
+        on_duty: true,
+        openable_drawers: [{ id: 'd1', name: 'Caja principal', deposit_account_id: null }],
+        store_sessions: [session],
+      }),
+      mayOpen,
+    );
+    expect(choice.kind).toBe('fallback');
+    expect(choice.kind === 'fallback' && choice.reason).toBe('needsAccount');
+    expect(choice.kind === 'fallback' && choice.sessions.map(open => open.id)).toEqual(['session']);
+  });
+
+  it('offers only the drawers that can actually take cash', () => {
+    const choice = registerSetupChoice(
+      statusWith({
+        on_duty: true,
+        openable_drawers: [
+          { id: 'd1', name: 'Sin cuenta', deposit_account_id: null },
+          { id: 'd2', name: 'Caja 2', deposit_account_id: 'till' },
+        ],
+      }),
+      mayOpen,
+    );
+    expect(choice.kind).toBe('open');
+    expect(choice.kind === 'open' && choice.drawers.map(drawer => drawer.id)).toEqual(['d2']);
+  });
+
   it('reads an empty permission array as holding none, and a missing one as an older server', () => {
     expect(mayOpenRegister({ permissions: [] })).toBe(false);
     expect(mayOpenRegister({})).toBe(true);

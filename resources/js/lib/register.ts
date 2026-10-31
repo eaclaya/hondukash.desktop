@@ -195,25 +195,31 @@ export const mayOpenRegister = (user: { permissions?: string[] } | null | undefi
  * store, or sell without one — which is what a cashier off duty has always been offered.
  * Gating those on being off duty stranded the one person who owed the drawer somebody else
  * had already opened.
+ *
+ * A drawer with no deposit account cannot be opened either: the terminal must not invent an
+ * account for the cash to land in, so it is not offered as openable and the cashier is told
+ * which of the three is missing.
  */
 export type RegisterSetupChoice =
   | { kind: 'resume'; session: RegisterSession }
   | { kind: 'open'; drawers: RegisterDrawer[] }
-  | { kind: 'fallback'; reason: 'notAllowed' | 'noneAvailable'; sessions: RegisterSession[] };
+  | { kind: 'fallback'; reason: 'notAllowed' | 'noneAvailable' | 'needsAccount'; sessions: RegisterSession[] };
 
 export function registerSetupChoice(status: RegisterStatus, user: { permissions?: string[] } | null | undefined): RegisterSetupChoice {
   if (status.own_session) return { kind: 'resume', session: status.own_session };
 
   const mayOpen = mayOpenRegister(user);
-  if (mayOpen && status.openable_drawers.length > 0) {
-    return { kind: 'open', drawers: status.openable_drawers };
+  const openable = status.openable_drawers.filter(drawer => drawer.deposit_account_id);
+
+  if (mayOpen && openable.length > 0) {
+    return { kind: 'open', drawers: openable };
   }
 
-  return {
-    kind: 'fallback',
-    reason: mayOpen ? 'noneAvailable' : 'notAllowed',
-    sessions: status.store_sessions,
-  };
+  const reason = !mayOpen ? 'notAllowed'
+    : status.openable_drawers.length > 0 ? 'needsAccount'
+    : 'noneAvailable';
+
+  return { kind: 'fallback', reason, sessions: status.store_sessions };
 }
 
 export const canClearAnotherCashiersRegister = (user: any): boolean =>

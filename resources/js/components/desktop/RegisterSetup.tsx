@@ -210,7 +210,9 @@ export function RegisterSetup({ storeId, user, paymentConfig, onReady, onBusyCha
       {status?.enabled && choice?.kind === 'fallback' && (
         <div className="flex flex-col gap-3">
           <p role="alert" className="text-xs text-amber-600">
-            {choice.reason === 'notAllowed' ? t('registerOpenNotAllowed') : t('registerNoneAvailable')}
+            {choice.reason === 'notAllowed' ? t('registerOpenNotAllowed')
+              : choice.reason === 'needsAccount' ? t('registerDrawerNeedsAccount')
+              : t('registerNoneAvailable')}
           </p>
 
           {status.store_sessions.length > 0 ? (

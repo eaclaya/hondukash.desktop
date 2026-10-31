@@ -14,10 +14,10 @@ import {
  * The desktop half of the desktop/web pricing parity suite.
  *
  * Each scenario carries a catalogue, a cart, and what the server's
- * TenantInvoiceService::preview() made of it. The sync endpoint stores whatever
- * this calculator produces without recalculating, so a difference here is the
- * wrong number in the tenant database rather than a display bug — which is why
- * these compare to the cent and name both figures when they disagree.
+ * TenantInvoiceService::preview() made of it. The sync endpoint never re-prices
+ * a cart, so a difference here is the wrong number in the tenant database rather
+ * than a display bug — which is why these compare to the cent and name both
+ * figures when they disagree.
  *
  * Regenerate the fixture from the server repo with:
  *   php artisan test tests/Feature/Pricing/DesktopParityFixtureTest.php
@@ -77,6 +77,20 @@ const price = (value: unknown): number => Math.round(Number(value ?? 0) * 10000)
 describe('pricing parity with the server', () => {
   it('has a fixture to compare against', () => {
     expect(cases.length).toBeGreaterThan(0);
+  });
+
+  /**
+   * A fixture regenerated from a tenant whose pricing rules have all expired passes every
+   * comparison below without evaluating one: both sides attribute no rules, and the suite
+   * agrees that nothing happened. The vemeg tenant was in exactly that state on 15 Oct, which
+   * is how a 9,896-cart sweep came back green while saying nothing about the rule engine.
+   */
+  it('exercises the rule engine, rather than agreeing that no rule applied', () => {
+    const attributed = new Set<string>();
+    cases.forEach(scenario => scenario.server.items.forEach(item =>
+      item.applied_rules.forEach(rule => { if (rule.rule_id) attributed.add(rule.rule_id); })));
+
+    expect(attributed.size).toBeGreaterThan(0);
   });
 
   describe.each(cases.map(scenario => [scenario.id, scenario.title, scenario] as const))(
