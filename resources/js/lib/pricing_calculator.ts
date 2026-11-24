@@ -98,6 +98,7 @@ export interface LocalAccountingSettings {
   discount_applies_to: 'base_price' | 'listing_price';
   current_store_id: string | null;
   can_deep_discount: boolean;
+  can_sell_below_cost: boolean;
 }
 
 function dataGet(obj: any, path: string): any {
@@ -341,11 +342,16 @@ export class OfflinePricingCalculator {
    * What a line is worth once every price list is out of the picture — either
    * because none matched, or because the line opted out with
    * ITEM_PRICE_LIST_NONE.
+   *
+   * A store price of zero is what a seed or an import leaves on goods the store
+   * does not sell, not an offer to give them away, so the base price takes over:
+   * `Product::getPriceForStore` and the service's own pivot fallback both test
+   * the figure is above zero rather than merely present.
    */
   private storeOrBasePrice(product: CachedProduct): number {
     if (this.settings.current_store_id) {
       const storeOverride = product.stores?.find(s => s.id === this.settings.current_store_id);
-      if (storeOverride && storeOverride.price !== null && storeOverride.price !== undefined) {
+      if (storeOverride && storeOverride.price !== null && storeOverride.price !== undefined && storeOverride.price > 0) {
         return storeOverride.price;
       }
     }
@@ -497,7 +503,7 @@ export class OfflinePricingCalculator {
       if (this.settings.discount_applies_to === 'base_price' && priceWasModified) {
         // Ignored
       } else if (manualDiscountType === 'percentage') {
-        manualDiscount = this.cents(unitPrice * quantity * (manualDiscountValue / 100));
+        manualDiscount = this.precise(unitPrice * quantity * (manualDiscountValue / 100));
       } else {
         manualDiscount = this.precise(this.fixedDiscountToTaxExclusive(
           manualDiscountValue,
@@ -524,7 +530,7 @@ export class OfflinePricingCalculator {
 
     const costPrice = this.netUnitCost(product, item);
 
-    if (costPrice !== null && costPrice > 0 && quantity > 0 && !this.settings.can_deep_discount) {
+    if (costPrice !== null && costPrice > 0 && quantity > 0 && !this.settings.can_sell_below_cost) {
       const maxAllowedDiscount = Math.max((unitPrice - costPrice) * quantity, 0);
       if (totalDiscount > maxAllowedDiscount + 0.001) {
         totalDiscount = this.cents(maxAllowedDiscount);
@@ -728,6 +734,15 @@ export class OfflinePricingCalculator {
     return amount / (1 + taxRatePercent / 100);
   }
 
+  /**
+   * The tax a line owes: the rate the line carries, else the product's own.
+   *
+   * A product whose `tax_rate_id` is not in the local table is taxed nothing,
+   * as `ProductLineTax::amount` taxes nothing when the relation is empty. The
+   * tenant's `is_default` rate used to stand in, which turned an incomplete
+   * `tax-rates` pull into a plausible wrong figure on the receipt and in the
+   * tenant database; no tax at all is the discrepancy a cashier can see.
+   */
   private resolveItemTax(product: CachedProduct | null, item: any, lineSubtotal: number, quantity: number): any {
     const taxRateId = item.tax_rate_id || null;
     const taxRateType = this.normaliseTaxRateType(item.tax_rate_type);
@@ -745,8 +760,7 @@ export class OfflinePricingCalculator {
     }
 
     if (product && product.tax_rate_id) {
-      const taxRate = this.taxRates.get(product.tax_rate_id)
-        ?? Array.from(this.taxRates.values()).find(rate => rate.is_default);
+      const taxRate = this.taxRates.get(product.tax_rate_id);
       if (taxRate) {
         return {
           amount: this.calculateProductTax(product, taxRate, lineSubtotal, quantity),

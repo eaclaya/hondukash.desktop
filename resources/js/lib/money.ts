@@ -20,12 +20,25 @@ export function cents(value: number): number {
  * The precision a figure derived from a gross amount keeps: four decimals, the same as a unit
  * price. Settling a discount to cents on the net side moves the gross it produces, so a discount
  * stays here until the line it came off has settled.
+ *
+ * Rounds the decimal the double reads as, half away from zero, which is what PHP's
+ * `round($x, 4)` behind `Money::precise` does. Scaling by 10000 first is not the same
+ * operation: a value a whisker under the tie can land exactly on it once multiplied, and
+ * rounds a hundredth of a cent further than the server did.
  */
 export function precise(value: number): number {
   if (!Number.isFinite(value)) return 0;
-  const scaled = Number((Math.abs(value) * 10000).toFixed(6));
-  const rounded = Math.floor(scaled) + (scaled - Math.floor(scaled) >= 0.5 ? 1 : 0);
-  return (value < 0 ? -1 : 1) * (rounded / 10000);
+  const magnitude = Math.abs(value);
+  if (magnitude < 0.00005) return 0;
+  if (magnitude >= 1e15) return value;
+  const digits = magnitude.toString();
+  const point = digits.indexOf('.');
+  if (point < 0) return value;
+  const fraction = digits.slice(point + 1);
+  if (fraction.length <= 4) return value;
+  const kept = BigInt(digits.slice(0, point) + fraction.slice(0, 4));
+  const rounded = fraction.charCodeAt(4) - 48 >= 5 ? kept + 1n : kept;
+  return (value < 0 ? -1 : 1) * Number(rounded) / 10000;
 }
 
 /**

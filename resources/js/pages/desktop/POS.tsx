@@ -147,6 +147,19 @@ const hasDeepDiscountPermission = (user: any): boolean =>
   user?.can_deep_discount === true;
 
 /**
+ * Whether the signed-in user may sell a line for less than it cost.
+ *
+ * Its own right, apart from discounting deeply: deep discount lifts the
+ * tenant's approval threshold and this one lifts the cost floor, and holding
+ * either never grants the other (`LineCostFloor::mayWaive` on the server,
+ * pinned there by `SellingBelowCostIsItsOwnPermissionTest`). The push applies
+ * no cost floor of its own, so whatever the floor lets through here is stored.
+ */
+const hasSellBelowCostPermission = (user: any): boolean =>
+  user?.permissions?.includes('invoices:sell_below_cost') === true ||
+  user?.can_sell_below_cost === true;
+
+/**
  * Whether the signed-in user may discount a line at all.
  *
  * `invoices:apply_deep_discount` only lifts the tenant's approval threshold, so
@@ -856,6 +869,7 @@ export default function DesktopPOS() {
       discount_applies_to: invoicesSettings.discount_applies_to ?? 'listing_price',
       current_store_id: activeStore?.id || null,
       can_deep_discount: hasDeepDiscountPermission(currentUser),
+      can_sell_below_cost: hasSellBelowCostPermission(currentUser),
     };
   }, [appConfig, activeStore, currentUser]);
 
@@ -1055,6 +1069,18 @@ export default function DesktopPOS() {
     ? predefinedDiscountRates
     : predefinedDiscountRates.filter(rate => rate <= discountApprovalThreshold);
 
+  /**
+   * The manual discount type a line carries, for the preview and for the row
+   * that is saved and pushed alike.
+   *
+   * Both have to read the discount setting, not just the typed value: a line
+   * holding a `discountValue` from before the setting was turned off was
+   * previewed with no manual discount and saved claiming one, so the figure the
+   * cashier was shown and the figure the push stored came apart.
+   */
+  const manualDiscountTypeFor = (discountValue: number | null | undefined): 'percentage' | 'fixed' | 'none' =>
+    discountUiEnabled && (discountValue ?? 0) > 0 ? discountType : 'none';
+
   // Which of the three price-list layers the tenant has turned on. A server old
   // enough not to send these keeps both, since that was the behaviour before
   // the flags existed. The client layer is not switchable — it follows whatever
@@ -1187,7 +1213,7 @@ export default function DesktopPOS() {
         product_id: item.product.id,
         sku: item.product.sku,
         quantity: item.quantity,
-        manual_discount_type: discountUiEnabled && (item.discountValue ?? 0) > 0 ? discountType : 'none',
+        manual_discount_type: manualDiscountTypeFor(item.discountValue),
         manual_discount_value: item.discountValue ?? 0,
         price_list_id: item.priceListId ?? null
       }))
@@ -1953,9 +1979,7 @@ export default function DesktopPOS() {
           list_price: tItem.list_price ?? null,
           base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null,
           applied_rules: tItem.applied_rules ?? [],
-          manual_discount_type: (cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? 0) > 0
-            ? discountType
-            : 'none',
+          manual_discount_type: manualDiscountTypeFor(cart.find(c => c.product.id === tItem.product_id)?.discountValue),
           manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
         })),
         created_at: existingInvoice?.created_at || nowIso(),
@@ -2065,9 +2089,7 @@ export default function DesktopPOS() {
           list_price: tItem.list_price ?? null,
           base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null,
           applied_rules: tItem.applied_rules ?? [],
-          manual_discount_type: (cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? 0) > 0
-            ? discountType
-            : 'none',
+          manual_discount_type: manualDiscountTypeFor(cart.find(c => c.product.id === tItem.product_id)?.discountValue),
           manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
         })),
         created_at: nowIso(),

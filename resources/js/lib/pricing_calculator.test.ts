@@ -78,6 +78,7 @@ const SETTINGS: LocalAccountingSettings = {
   discount_applies_to: 'listing_price',
   current_store_id: null,
   can_deep_discount: true,
+  can_sell_below_cost: true,
 };
 
 function build(opts: {
@@ -222,6 +223,32 @@ describe('discount summary', () => {
     expect(result.totals.discount).toBe(100);
     expect(result.totals.subtotal).toBe(0);
   });
+
+  /**
+   * A typed percentage keeps four decimals, the precision a rule discount and a
+   * fixed one already keep (contract decision 6). The server computes it with
+   * `Money::precise`; settling it to cents here instead moved the net the gross
+   * comes off, and the push stores the figure the till sent.
+   */
+  it('keeps four decimals on a typed percentage, as a rule discount does', () => {
+    const calc = build({ products: [product({ base_price: 1.087, base_cost: 0.0087 })] });
+
+    const item = calc.preview({
+      items: [line({ quantity: 3, manual_discount_type: 'percentage', manual_discount_value: 7 })],
+    }).items[0];
+
+    expect(item.discount_amount).toBe(0.2283);
+  });
+
+  it('keeps four decimals on a typed fractional percentage too', () => {
+    const calc = build({ products: [product({ base_price: 1.087, base_cost: 0.0087 })] });
+
+    const item = calc.preview({
+      items: [line({ quantity: 3, manual_discount_type: 'percentage', manual_discount_value: 12.5 })],
+    }).items[0];
+
+    expect(item.discount_amount).toBe(0.4076);
+  });
 });
 
 describe('tax resolution', () => {
@@ -271,14 +298,25 @@ describe('tax resolution', () => {
     expect(result.items[0].tax_amount).toBe(10);
   });
 
-  it('falls back to the default rate when the product rate is missing from the map', () => {
-    // A sync gap must not silently produce an untaxed line.
+  it('taxes nothing when the product rate never arrived, rather than borrowing the tenant default', () => {
     const calc = build({
       products: [product({ tax_rate_id: 'tax-not-synced' })],
       taxRates: [ISV15],
     });
 
-    expect(calc.preview({ items: [line()] }).items[0].tax_amount).toBe(15);
+    const item = calc.preview({ items: [line()] }).items[0];
+
+    expect(item.tax_amount).toBe(0);
+    expect(item.tax_rate_id).toBe(null);
+  });
+
+  it('keeps the tenant default rate out of a line the default rate does not own', () => {
+    const calc = build({
+      products: [product({ tax_rate_id: 'tax-not-synced' })],
+      taxRates: [ISV15, FIXED_5],
+    });
+
+    expect(calc.preview({ items: [line({ quantity: 4 })] }).items[0].tax_amount).toBe(0);
   });
 
   it('leaves a product with no tax rate untaxed', () => {
@@ -314,7 +352,7 @@ describe('cost floor', () => {
   it('clamps a discount at a cost net of the line tax, as the server does', () => {
     const calc = build({
       rules: [rule({ value: 90 })],
-      settings: { can_deep_discount: false },
+      settings: { can_sell_below_cost: false },
     });
 
     const result = calc.preview({ items: [line()] });
@@ -326,7 +364,7 @@ describe('cost floor', () => {
     const calc = build({
       products: [product({ stores: [{ id: 's1', price: null, cost: 70 }] })],
       rules: [rule({ value: 90 })],
-      settings: { can_deep_discount: false, current_store_id: 's1' },
+      settings: { can_sell_below_cost: false, current_store_id: 's1' },
     });
 
     const result = calc.preview({ items: [line()] });
@@ -334,10 +372,10 @@ describe('cost floor', () => {
     expect(result.totals.discount).toBe(39.13);
   });
 
-  it('allows the deep discount when the permission is present', () => {
+  it('waives the cap for the right to sell below cost', () => {
     const calc = build({
       rules: [rule({ value: 90 })],
-      settings: { can_deep_discount: true },
+      settings: { can_deep_discount: false, can_sell_below_cost: true },
     });
 
     const result = calc.preview({ items: [line()] });
@@ -345,19 +383,42 @@ describe('cost floor', () => {
     expect(result.totals.discount).toBe(90);
   });
 
+  it('caps a deep discounter who holds no right to sell below cost', () => {
+    const calc = build({
+      rules: [rule({ value: 90 })],
+      settings: { can_deep_discount: true, can_sell_below_cost: false },
+    });
+
+    const result = calc.preview({ items: [line()] });
+
+    expect(result.totals.discount).toBe(65.22);
+  });
+
   it('still says a line is below cost when the permission waived the cap', () => {
     const calc = build({
       rules: [rule({ value: 90 })],
-      settings: { can_deep_discount: true },
+      settings: { can_sell_below_cost: true },
     });
 
     expect(calc.preview({ items: [line()] }).items[0].below_cost).toBe(true);
   });
 
+  it('flags a line below cost for a user who may sell there anyway', () => {
+    const calc = build({
+      products: [product({ base_cost: 200 })],
+      settings: { can_deep_discount: false, can_sell_below_cost: true },
+    });
+
+    const item = calc.preview({ items: [line()] }).items[0];
+
+    expect(item.discount_amount).toBe(0);
+    expect(item.below_cost).toBe(true);
+  });
+
   it('flags a line below cost even though no discount was capped', () => {
     const calc = build({
       products: [product({ base_cost: 200 })],
-      settings: { can_deep_discount: false },
+      settings: { can_sell_below_cost: false },
     });
 
     const item = calc.preview({ items: [line()] }).items[0];
@@ -380,6 +441,31 @@ describe('rounding', () => {
 
     expect(item.total).toBe(1.16);
     expect(item.tax_amount).toBe(0.15);
+  });
+
+  /**
+   * A discount whose double sits a whisker below the four-decimal tie stays
+   * below it. `Money::precise` is PHP's `round($x, 4)` on the value itself,
+   * while scaling by 10000 first lands 7.2285499999999993 exactly on 72285.5
+   * and rounds a hundredth of a cent the server never charged. Measured on the
+   * fixture's `G07-1087-q95` and `G10-1182609-q95`.
+   */
+  it('does not promote a discount just below the tie by scaling it first', () => {
+    const calc = build({
+      products: [product({ base_price: 1.087, base_cost: 0.0087 })],
+      rules: [rule({ value: 7 })],
+    });
+
+    expect(calc.preview({ items: [line({ quantity: 95 })] }).items[0].discount_amount).toBe(7.2285);
+  });
+
+  it('does not promote a four-figure discount just below the tie either', () => {
+    const calc = build({
+      products: [product({ base_price: 118.2609, base_cost: 0.0087 })],
+      rules: [rule({ value: 10 })],
+    });
+
+    expect(calc.preview({ items: [line({ quantity: 95 })] }).items[0].discount_amount).toBe(1123.4785);
   });
 
   it('rounds a genuine half away from zero, not down', () => {
@@ -572,6 +658,31 @@ describe('line-item price list (layer 3)', () => {
     }).items[0];
 
     expect(item.unit_price).toBe(88);
+  });
+
+  /**
+   * `Product::getPriceForStore` and the service's own `product_store` fallback
+   * both test that the figure is above zero, so goods a seed or an import left
+   * at zero price from their base price instead of selling for nothing.
+   */
+  it('prices from the base price when the store price is zero', () => {
+    const calc = build({
+      products: [product({ stores: [{ id: 's1', price: 0, cost: 40 }] })],
+      settings: { current_store_id: 's1' },
+    });
+
+    const item = calc.preview({ items: [line()] }).items[0];
+
+    expect(item.unit_price).toBe(100);
+  });
+
+  it('still prefers a store price above zero over the base price', () => {
+    const calc = build({
+      products: [product({ stores: [{ id: 's1', price: 90, cost: 40 }] })],
+      settings: { current_store_id: 's1' },
+    });
+
+    expect(calc.preview({ items: [line()] }).items[0].unit_price).toBe(90);
   });
 
   it('reports the line price list back to the caller so it can be stored', () => {
