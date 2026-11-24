@@ -23,6 +23,27 @@ cannot be made clearer (a workaround for an external bug, a deliberate
 non-obvious ordering). Keep it to one line. If it needs a paragraph, it belongs
 in the commit message.
 
+## The Checkout Contract
+
+`docs/checkout-contract.md` is how the web app sells: validation, fiscal
+numbering, stock, client and salesman rules, credit standing, pricing, tax,
+payments, cash registers, every setting and permission, and the `/api/v1` sync
+contract. It is a copy of the web repo's own `docs/checkout-contract.md` — the
+web code wins over it, and it wins over any older note in this repo.
+
+Read it before changing anything on the sale path, and cite the section you
+worked from in the commit message. `docs/checkout-contract-gaps.md` records
+where this terminal still differs and how bad each difference is; keep it
+current as gaps close, and add a row rather than a comment when a new one is
+found.
+
+The division of labour it sets (decision 2): **rules about the price are this
+app's job while it sells; rules about credit are the server's job at push.** The
+push enforces no cost floor, no `invoices:edit_price` and no re-pricing, so a
+pricing bug here is stored money. It does refuse a credit sale that breaks the
+rules, as `rejected` — not retryable, with the sale already rung up — so the
+credit checks have to run at the counter too.
+
 ## Pricing Must Match the Backend
 
 `resources/js/lib/pricing_calculator.ts` is a port of the Laravel pricing logic
@@ -43,6 +64,13 @@ side first and change both together. Cover the behaviour in
 `pricing_calculator.test.ts`; the backend has matching coverage in
 `tests/Unit/Support/ConditionEvaluatorTest.php` and
 `tests/Feature/Pricing/PricingParityTest.php`.
+
+The acceptance test for the calculator is the shared fixture:
+`tests/Feature/Pricing/DesktopParityFixtureTest.php` on the backend writes
+`parity_scenarios.json`, and `parity_scenarios.test.ts` replays it here. Extend
+that fixture rather than writing a second source of expected values, and
+regenerate it whenever the server's pricing moves — a stale fixture is a green
+suite that proves nothing.
 
 ## Translations
 

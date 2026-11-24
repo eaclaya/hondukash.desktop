@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Checkout Contract Plan</title>
+<meta name="description" content="A seven-phase plan to bring the desktop till's checkout onto the web app's checkout contract, ordered by what stores the wrong money first.">
+<style>
+  :root{
+    --bg:#faf9f7; --panel:#fff; --ink:#1a1917; --muted:#6b6862; --line:#e4e1db;
+    --accent:#1a1917; --bad:#a3352a; --good:#2f6b4f; --warn:#8a6a1f;
+    --badbg:#fbf0ee; --goodbg:#eef5f1; --warnbg:#fbf6e9; --code:#f3f1ec;
+  }
+  @media (prefers-color-scheme:dark){ :root:not([data-theme="light"]){
+    --bg:#131211; --panel:#1b1a18; --ink:#eceae5; --muted:#9a958c; --line:#2e2c29;
+    --accent:#eceae5; --bad:#e08a7c; --good:#7fc0a0; --warn:#d6b25f;
+    --badbg:#2a1d1a; --goodbg:#18261f; --warnbg:#272015; --code:#232120;
+  }}
+  :root[data-theme="dark"]{
+    --bg:#131211; --panel:#1b1a18; --ink:#eceae5; --muted:#9a958c; --line:#2e2c29;
+    --accent:#eceae5; --bad:#e08a7c; --good:#7fc0a0; --warn:#d6b25f;
+    --badbg:#2a1d1a; --goodbg:#18261f; --warnbg:#272015; --code:#232120;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:16px/1.65 ui-serif,Georgia,"Times New Roman",serif;}
+  .wrap{max-width:900px;margin:0 auto;padding:56px 16px 96px}
+  h1{font-size:2.1rem;line-height:1.2;margin:0 0 .3em;letter-spacing:-.02em}
+  h2{font-size:1.35rem;margin:2.6em 0 .6em;letter-spacing:-.01em;
+     padding-bottom:.3em;border-bottom:1px solid var(--line)}
+  h3{font-size:1.05rem;margin:1.8em 0 .4em}
+  h4{font-size:.95rem;margin:1.4em 0 .2em}
+  .sub{color:var(--muted);font-size:1.02rem;margin:0 0 2em}
+  .meta{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+    color:var(--muted);text-transform:uppercase;letter-spacing:.09em}
+  table{border-collapse:collapse;width:100%;margin:1em 0;font-size:.9rem;
+    font-family:ui-sans-serif,system-ui,sans-serif}
+  th,td{border-bottom:1px solid var(--line);padding:.5em .6em;text-align:left;vertical-align:top}
+  th{font-size:.72rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:600}
+  td.n,th.n{text-align:right;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}
+  code,kbd{background:var(--code);padding:.12em .38em;border-radius:3px;
+    font:.85em ui-monospace,SFMono-Regular,Menlo,monospace}
+  pre{background:var(--code);padding:.9em 1em;border-radius:6px;overflow-x:auto;
+    font:.82rem/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;
+    padding:1.1em 1.3em;margin:1.1em 0}
+  .bad{border-left:3px solid var(--bad);background:var(--badbg)}
+  .good{border-left:3px solid var(--good);background:var(--goodbg)}
+  .warn{border-left:3px solid var(--warn);background:var(--warnbg)}
+  .tag{display:inline-block;font:11px/1.4 ui-monospace,Menlo,monospace;
+    text-transform:uppercase;letter-spacing:.07em;padding:.18em .5em;
+    border-radius:3px;border:1px solid var(--line);color:var(--muted);margin-right:.5em}
+  .tag.b{color:var(--bad);border-color:var(--bad)}
+  .tag.g{color:var(--good);border-color:var(--good)}
+  .tag.w{color:var(--warn);border-color:var(--warn)}
+  .delta{color:var(--bad);font-weight:700}
+  td.amber{color:var(--warn)}
+  .ok{color:var(--good);font-weight:700}
+  ul{padding-left:1.15em} li{margin:.3em 0}
+  .lede{font-size:1.06rem}
+  hr{border:0;border-top:1px solid var(--line);margin:2.5em 0}
+  .foot{color:var(--muted);font-size:.85rem;margin-top:3em}
+  .muted{color:var(--muted)}
+  .scroll{overflow-x:auto;border:1px solid var(--line);border-radius:8px;margin:1.2em 0}
+  .scroll table{margin:0}
+  .scroll thead th{position:sticky;top:0;background:var(--panel)}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:.2em 1em;font-size:.9rem;
+      font-family:ui-sans-serif,system-ui,sans-serif}
+  .kv dt{color:var(--muted);white-space:nowrap}
+  .kv dd{margin:0}
+  .step{font:12px/1.5 ui-monospace,Menlo,monospace;color:var(--muted);
+        text-transform:uppercase;letter-spacing:.07em}
+  .files{font:.82rem/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted)}
+  @media (max-width:700px){ .wrap{padding:32px 16px 72px} }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p class="meta">Implementation plan · 2026-11-24 · branch fix/till-web-parity</p>
+<h1>Selling by the Contract</h1>
+<p class="sub">Seven phases to bring the desktop till onto <code>docs/checkout-contract.md</code>, ordered by what puts the wrong number in the tenant database first. Gap ids below are the rows of <code>docs/checkout-contract-gaps.md</code>.</p>
+
+<div class="card">
+<p class="lede" style="margin-top:0">The contract splits the work in two, and the split decides this order.</p>
+<p><strong>Price rules are the till's job while it sells.</strong> The push takes <code>unit_price</code> and <code>discount_amount</code> exactly as sent — no re-pricing, no price-list reconciliation, no <code>invoices:edit_price</code>, no cost floor. A pricing bug here is not a display bug: it is the figure the tenant database keeps and the payment settles against.</p>
+<p><strong>Credit rules are the server's job at push.</strong> It refuses a credit sale that breaks them as <code>rejected</code>, which is not retryable — by then the receipt has printed and the money is in the drawer. So the till has to run the same checks at the counter, not to be authoritative but to say no while the customer is still standing there.</p>
+<p style="margin-bottom:0">Phases 1 and 2 close what silently stores wrong money. Phase 3 stops sales the server will refuse. Phases 4 onward are capability the web has and the till does not.</p>
+</div>
+
+<h2>The shape of it</h2>
+
+<div class="scroll">
+<table>
+<thead><tr><th>Phase</th><th>What it buys</th><th>Gaps</th><th>Risk if skipped</th></tr></thead>
+<tbody>
+<tr><td><strong>1. Re-arm the fixture</strong></td><td>A parity suite that can fail again</td><td>P4</td><td class="delta">Every pricing claim below is unverified</td></tr>
+<tr><td><strong>2. Three wrong figures</strong></td><td>Discount precision, cost floor, zero store price</td><td>P1 P2 P3 P5 P8</td><td class="delta">Wrong money, stored</td></tr>
+<tr><td><strong>3. Refuse what the server refuses</strong></td><td>Permission and payload gates before the sale</td><td>A1 A2 A3 D4 P7 W4 D3</td><td class="delta">Sales taken and lost at sync</td></tr>
+<tr><td><strong>4. Credit at the counter</strong></td><td>Terms, the seven checks, a limit estimate</td><td>C1–C5</td><td class="amber">No credit selling from a till</td></tr>
+<tr><td><strong>5. The counter sale</strong></td><td>Walk-in client, typed name and RTN</td><td>W1 W2 W3</td><td class="amber">Walk-ins billed to a named account</td></tr>
+<tr><td><strong>6. The typed price</strong></td><td><code>invoices:edit_price</code>, with its cost floor</td><td>P6</td><td class="amber">Price overrides impossible</td></tr>
+<tr><td><strong>7. Types, stock and dates</strong></td><td>Document types, reservations, tenant calendar</td><td>D1 D2 D5 D7 S1</td><td class="muted">Narrower than the web</td></tr>
+</tbody>
+</table>
+</div>
+
+<hr>
+
+<h2>Phase 1 · Re-arm the fixture</h2>
+<p class="step">Foundation · no behaviour change · half a day</p>
+
+<p>The acceptance test the contract names (<code>§0.6</code>) is a shared fixture: the backend's <code>DesktopParityFixtureTest</code> writes <code>parity_scenarios.json</code> and <code>parity_scenarios.test.ts</code> replays it to the cent. The copy in this repo was generated on <strong>2026-10-09</strong>. It holds 116 scenarios, none of them the <code>GT*</code> cases that pin manual-percentage precision, and its <code>settings</code> block has no <code>can_sell_below_cost</code> — a key the backend test has emitted since the 23rd.</p>
+
+<div class="card bad">
+<p style="margin:0">A stale fixture is worse than no fixture: the suite is green, so the three defects in Phase 2 look like they are already covered. Nothing else in this plan can be trusted until the fixture is current, which is why it goes first and alone.</p>
+</div>
+
+<h4>Do</h4>
+<ul>
+<li>Regenerate from the web repo on <code>fix/checkout-parity</code>:<br><code>php artisan test tests/Feature/Pricing/DesktopParityFixtureTest.php</code>, then copy the written <code>parity_scenarios.json</code> over <code>resources/js/lib/__fixtures__/</code>.</li>
+<li>Add <code>can_sell_below_cost</code> to <code>LocalAccountingSettings</code> so the fixture's settings block deserialises whole.</li>
+<li>Run <code>npm test</code> and <strong>record the failures</strong>. They are the Phase 2 worklist, confirmed from the server rather than inferred.</li>
+<li>Do the same for <code>parity_profiles.json</code> if <code>DesktopParityProfilesTest</code> has moved too.</li>
+</ul>
+
+<h4>Done when</h4>
+<p>The fixture carries <code>GT*</code> scenarios, the suite fails on exactly the gaps this audit names, and no scenario fails for a reason not in the gap document.</p>
+<p class="files">resources/js/lib/__fixtures__/parity_scenarios.json · resources/js/lib/pricing_calculator.ts (interface only)</p>
+
+<hr>
+
+<h2>Phase 2 · Three wrong figures</h2>
+<p class="step">Wrong money · one to two days</p>
+
+<h3>P1 — a typed percentage keeps four decimals</h3>
+<p>The server computes <code>Money::precise(unit_price × qty × v/100)</code> (<code>TenantInvoiceService.php:2379</code>); the calculator calls <code>cents()</code> (<code>pricing_calculator.ts:500</code>). Decision 6 of the contract settled this at four decimals so a typed percentage rounds like a rule and like a fixed discount. 7% of 3 × 12.1739 is <strong>2.5565</strong>, not 2.56. One character, and the <code>GT*</code> scenarios exist to hold it.</p>
+
+<h3>P2 — the cost cap belongs to <code>sell_below_cost</code></h3>
+<p>The calculator waives the cap for <code>invoices:apply_deep_discount</code>. The server waives it for <code>invoices:sell_below_cost</code> (<code>LineCostFloor::mayWaive</code>), and the two rights are deliberately independent — <code>SellingBelowCostIsItsOwnPermissionTest</code> exists to say so. Today a deep-discounter without the cost right prices below cost at the till and is capped on the web, and the push stores whatever the till decided.</p>
+<p>Feed <code>can_sell_below_cost</code> from <code>config.user.permissions</code> alongside <code>can_deep_discount</code>, and key the cap at <code>pricing_calculator.ts:527</code> on it. Keep <code>below_cost</code> computed for everyone: the permission waives the cap, not the fact.</p>
+
+<h3>P3 — a store price of zero is not a price</h3>
+<p><code>storeOrBasePrice()</code> returns any non-null <code>product_store.price</code>, zero included, so goods a seed or an import left at zero for a store sell for nothing. The server falls through to <code>products.base_price</code> (<code>C §1.2</code> row 8, <code>AZeroStorePriceIsNotAPriceTest</code>). Require <code>&gt; 0</code>, in <code>storeOrBasePrice()</code> and in the price-list override resolution beside it.</p>
+
+<h3>P5 and P8 — two smaller ones, while the file is open</h3>
+<ul>
+<li><strong>P5.</strong> A product whose <code>tax_rate_id</code> is not in the local table falls back to the rate flagged <code>is_default</code> (<code>pricing_calculator.ts:748</code>). The server reads the product's own relation and taxes 0 when there is none. Drop the fallback: an incomplete <code>tax-rates</code> pull should show no tax rather than a plausible wrong one.</li>
+<li><strong>P8.</strong> The preview gates <code>manual_discount_type</code> on <code>discountUiEnabled</code> (<code>POS.tsx:1190</code>) and the saved line does not (<code>POS.tsx:1956</code>). One source for both, so a line cannot be previewed with no manual discount and pushed claiming one.</li>
+</ul>
+
+<h4>Done when</h4>
+<p>The regenerated fixture passes in full, and <code>pricing_calculator.test.ts</code> carries a named case for each of P1, P2, P3 and P5 — the test name stating the behaviour, per the comment rule.</p>
+<p class="files">resources/js/lib/pricing_calculator.ts · resources/js/lib/pricing_calculator.test.ts · resources/js/pages/desktop/POS.tsx</p>
+
+<hr>
+
+<h2>Phase 3 · Refuse what the server refuses</h2>
+<p class="step">Refused at sync · two to three days</p>
+
+<p>Each of these is a sale the cashier completes and the server throws away with <code>invalid</code> or <code>rejected</code>, neither retryable. The fix is always the same shape: read what <code>GET /config</code> already sends, and decide at the counter.</p>
+
+<div class="scroll">
+<table>
+<thead><tr><th>Gap</th><th>Check to add</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>A1</td><td><code>invoices:create</code> — without it, the checkout does not open. Not a disabled button on a full cart: the tab says why.</td><td><code>POS.tsx</code> entry gate</td></tr>
+<tr><td>A3</td><td><code>quotes:create</code> — same, for the quote action.</td><td><code>POS.tsx</code></td></tr>
+<tr><td>A2</td><td><code>invoices:add_payment</code> — without it, hide the payment step and push the sale <strong>unpaid</strong> (omit <code>payment</code> entirely). Decision 7.</td><td><code>POS.tsx</code>, <code>useSync.ts:734</code></td></tr>
+<tr><td>D4</td><td>Stop sending <code>payment.amount</code>. The server defaults it to its own settled total; sending the till's invites an over-payment refusal that rolls back the whole sale over a cent.</td><td><code>useSync.ts:738</code></td></tr>
+<tr><td>P7</td><td>Measure the approval threshold on the <strong>whole</strong> line discount, rules included, as both servers do. Today only the typed value is capped, so a rule-discounted line plus a typed one passes here and is refused there.</td><td><code>POS.tsx:1320</code></td></tr>
+<tr><td>W4</td><td>Keep <code>approval_statuses</code> from the client push. A <code>pending</code> client cannot be invoiced; hold those sales locally with a status the cashier can read, and let them go on a later pull that shows the client active.</td><td><code>client_sync.ts</code>, <code>db.ts</code></td></tr>
+<tr><td>D3</td><td>Allow a sale with no tender, which A2 needs anyway: the floor seller pushes it unpaid and the cashier collects it through the panel that is already built.</td><td><code>POS.tsx:1879</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="card warn">
+<p style="margin:0"><strong>One judgement call in here.</strong> A2 and D3 together mean the till can produce an unpaid sale. That is the contract's intended flow (<code>D §7.1</code>) and <code>CollectPendingPanel</code> already consumes it — but it is also the first time a terminal can hand a customer a receipt for money it did not take. Worth agreeing the wording on that receipt before building it.</p>
+</div>
+
+<h4>Done when</h4>
+<p>A user holding only <code>invoices:create</code> can complete a sale; the same user with the right withdrawn cannot open the checkout; and a sale pushed with no payment comes back accepted and shows up in pending collections.</p>
+
+<hr>
+
+<h2>Phase 4 · Credit at the counter</h2>
+<p class="step">Missing capability · a week</p>
+
+<p>The till cannot sell on terms at all. <code>payment_type</code> is currently inferred from the tender — <code>payment_method === 'credit' ? 'credit' : 'cash'</code> (<code>useSync.ts:719</code>) — which conflates the two things the contract separates in its first paragraph: <code>payment_type</code> is <em>when</em> the customer pays, the <code>method</code> is <em>what they pay with</em>. The server's method list has no <code>credit</code> in it, so every till sale is a cash sale however it was agreed.</p>
+
+<h4>Build, in this order</h4>
+<ol>
+<li><strong>Separate the term from the tender.</strong> <code>payment_type</code> becomes its own choice on the sale; the tender stays the payment method. Cash means <code>due_date = issue_date</code>; credit means <code>issue_date + days</code> (C2 — a credit sale with today's due date is refused outright).</li>
+<li><strong>Read the terms.</strong> <code>config.invoices.credit</code> gives <code>{terms, default, maxTerm, exactDueDate, requiresAuthorization}</code>. Offer the listed terms, or any day 1…<code>maxTerm</code> when <code>exactDueDate</code>. Preselect <code>default</code>, and hold the user to it without <code>invoices:set_credit_days</code>. Offer credit only with <code>invoices:set_payment_type</code>.</li>
+<li><strong>Type the client's credit standing.</strong> The feed already sends <code>credit_limit</code>, <code>credit_allowed</code>, <code>parent_id</code>, <code>phone</code>, <code>address</code> and <code>balance</code>, and the pull already stores them verbatim — <code>LocalClient</code> simply does not declare them. Declare them, and resolve the <strong>billing</strong> client through <code>parent_id</code>, because a contact buys on its parent's credit.</li>
+<li><strong>Run the seven checks</strong> in the server's order, so the message matches what a sync would have said: <code>set_payment_type</code>; no typed client name; days accepted; days = default without <code>set_credit_days</code>; <code>credit_allowed</code> when <code>requiresAuthorization</code>; the client's own phone and address (a contact's, not the parent's); and the limit.</li>
+<li><strong>Estimate the limit.</strong> Block <code>total &gt; credit_limit − balance</code> on the billing client, treating null, 0 or negative as unlimited — the contract is explicit that a zero limit is no limit. Say on screen that it is an estimate: the server re-measures against outstanding invoices at sync and may still refuse.</li>
+</ol>
+
+<div class="card">
+<p style="margin:0"><strong>Not in this phase.</strong> Financed credits — prima, installments, approval — are a web-only workflow with no <code>/api/v1</code> route (<code>D §5.1</code>). A financed sale begins life as an ordinary <code>payment_type = credit</code> invoice, which is exactly what this phase builds; the schedule is attached later, on the web.</p>
+</div>
+
+<h4>Done when</h4>
+<p>A seller with the credit rights can sell on an offered term and the push accepts it; a seller without them is offered cash only; and each of the seven refusals is reproduced at the counter with the reason, verified against the backend's <code>APushedSaleFollowsTheWebsRulesTest</code> cases.</p>
+<p class="files">resources/js/lib/db.ts · resources/js/lib/credit.ts (new) · resources/js/pages/desktop/POS.tsx · resources/js/hooks/useSync.ts · resources/js/lib/i18n.ts (en + es)</p>
+
+<hr>
+
+<h2>Phase 5 · The counter sale</h2>
+<p class="step">Missing capability · two to three days</p>
+
+<p>A shop selling to someone who is not on the books has nowhere to put them. The till starts every sale with no client and the cashier picks a named trade account by hand. The web bills the <em>anchor</em> client and prints the name typed on the spot.</p>
+
+<ul>
+<li><strong>W1.</strong> The feed flags the anchor and preselected clients as <code>is_walk_in</code> and <code>is_preselected</code>. Use them: preselect, and offer the walk-in as the counter-sale client.</li>
+<li><strong>W2.</strong> Let the cashier type a name and an RTN. Send the name as <strong>top-level</strong> <code>client_name</code> — that is the field the server's credit rule reads — and also as <code>meta.client_name</code> / <code>meta.client_tax_id</code>, since the push stores only <code>meta</code> and that is what gets printed. A typed name forbids credit; enforce it here rather than discovering it at sync. Note the fiscal number still follows the <em>anchor</em> client's RTN, not the typed one.</li>
+<li><strong>W3.</strong> Add an address to quick-create, and send it in the client push. Credit needs a phone and a street or a city; without an address, a client created at the counter can never buy on terms — the one thing a counter-created client most often wants to do next.</li>
+</ul>
+
+<h4>Done when</h4>
+<p>A walk-in sale with a typed name and RTN prints that name, pushes accepted, and is refused credit at the counter; and a client quick-created with an address can immediately buy on credit.</p>
+
+<hr>
+
+<h2>Phase 6 · The typed price</h2>
+<p class="step">Missing capability · three to four days</p>
+
+<p>Decided in the contract on 2026-11-23: the app offers price editing to any holder of <code>invoices:edit_price</code> for the pushed store, and to nobody else. The till has no price field at all today, so a shop that lets its counter staff negotiate cannot do it from a terminal.</p>
+
+<p>The push stores whatever price it is sent and has no <code>price_overridden</code> field, so this is the only place the rule exists. That cuts both ways — it is the one feature on this list where getting the gate wrong lets anyone sell at any price.</p>
+
+<ul>
+<li>Read <code>invoices:edit_price</code> from <code>config.user.permissions</code>, store-scoped, and re-read it after a store switch.</li>
+<li>Under tax-inclusive pricing the cashier types the <strong>gross</strong>. Convert with <code>netFromGross</code> — ceiling to four decimals, which the <code>money.ts</code> port already has — and mark the line typed so pricing rules and price-list changes stop replacing it.</li>
+<li>A typed price below the line's net cost needs <code>invoices:sell_below_cost</code>; otherwise block the line on the device. This reuses Phase 2's corrected floor, which is why it waits for it.</li>
+<li>Without the permission the price shown is the engine's and is read-only.</li>
+</ul>
+
+<h4>Done when</h4>
+<p>A holder can type a gross price and the stored net matches <code>netFromGross</code> to four decimals; a non-holder has no editable field; and a typed price under net cost is refused without the cost right and allowed with it.</p>
+
+<hr>
+
+<h2>Phase 7 · Types, stock and dates</h2>
+<p class="step">Narrower than the web · a week, severable</p>
+
+<p>Four independent pieces. None stores wrong money; each is something the web does that a terminal cannot. They can land separately, in any order.</p>
+
+<h3>D1 — document types</h3>
+<p>Every till sale is the system invoice type. <code>config.invoices.types</code> lists each type the user may create, with <code>uses_sequences</code>, <code>stock_at_creation</code>, <code>account_at_creation</code> and <code>defaults</code>. Selecting one means: sending <code>invoice_type_id</code>; applying the type's defaults for price list, payment type and credit days <strong>on the device</strong>, because the push does not; and checking <code>documents.&lt;code&gt;:create</code> for a custom type (gap A4). A non-fiscal type is numbered by its prefix and spends no CAI number — the till must keep rendering the <code>sequence</code> the server returns and never infer one.</p>
+
+<h3>S1 — reserved stock</h3>
+<p>The web sells <code>quantity − reserved_quantity</code>, summed per product, under lock. The till counts <code>products.quantity</code> less its own unsynced sales and never stores <code>reserved_quantity</code> at all (<code>useSync.ts:349</code> keeps only the quantity). Units a proforma is holding are sellable here and refused there — and the push checks <code>quantity</code> alone, so the oversell is accepted and drives stock negative. Pull the column, subtract it, keep asking rather than refusing when the figure is stale.</p>
+
+<h3>D2 — the tenant's calendar</h3>
+<p><code>localIssueDate()</code> reads the terminal's own clock. <code>config.accounting.timezone</code> and <code>accounting.today</code> exist so a sale is filed on the business day the shop is having. On-site terminals usually agree; a drifted clock or a travelling laptop files sales into a period that may already be closed.</p>
+
+<h3>D5 and D7 — two loose ends</h3>
+<ul>
+<li><strong>D5.</strong> <code>require_open_register</code> is parsed and never used. The push never enforces it, so the till is the only place it can hold. Exposure is small today because cash is already hidden when no register backs it — close it for completeness.</li>
+<li><strong>D7.</strong> The preview always sends <code>tags: []</code>. Pricing rules can key on <code>invoice.tags</code>, so a tag-gated rule fires on the web and not at the till. Carry the document's tags.</li>
+</ul>
+
+<hr>
+
+<h2>What this plan does not touch</h2>
+
+<div class="scroll">
+<table>
+<thead><tr><th>Item</th><th>Why not</th></tr></thead>
+<tbody>
+<tr><td>Custom fields, invoice attributes</td><td>The push neither accepts nor validates them. There is nothing for a terminal to send.</td></tr>
+<tr><td>Financed credits</td><td>Web-only; no API. The sale underneath one is Phase 4.</td></tr>
+<tr><td>Two-step collection approval</td><td>Receivables page only; apps do not model it.</td></tr>
+<tr><td>Fiscal numbering</td><td>The server numbers. The till renders what comes back, and already does.</td></tr>
+<tr><td>Store credit as a tender; partial payments</td><td>Real gaps (D6), parked until someone asks for them.</td></tr>
+<tr><td>Price-list reconciliation on save</td><td>Web-only by design; the push has no equivalent.</td></tr>
+<tr><td><code>round_totals</code>, <code>TaxRate.compound</code>, <code>customer_type</code> and <code>location</code> exemptions</td><td>Dead on the server.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>How each phase is proved</h2>
+<ul>
+<li><strong>Pricing</strong> — the shared fixture, to the cent. Extend <code>DesktopParityFixtureTest</code> on the backend rather than writing a second source of expected values here.</li>
+<li><strong>Credit and permissions</strong> — mirror the backend's own named cases (<code>APushedSaleFollowsTheWebsRulesTest</code>, <code>APushedDiscountNeedsThePermissionToGrantItTest</code>, <code>ATillCollectsASaleStillOwedTest</code>) as till-side tests, so the counter's refusal and the server's refusal are pinned to the same rule.</li>
+<li><strong>Everything</strong> — <code>npx tsc --noEmit</code>, <code>npm run lint</code>, <code>npm test</code> before each commit, and both <code>en</code> and <code>es</code> entries for every new string.</li>
+<li><strong>End to end</strong> — the day-run harness under <code>qa/</code> replays a trading day across terminals; add the credit sale and the unpaid-then-collected sale to it once Phases 3 and 4 land.</li>
+</ul>
+
+<p class="foot">Measured against <code>docs/checkout-contract.md</code> (web repo <code>fix/checkout-parity</code> on main <code>9bc836de</code>, 2026-11-23). Gap ids and evidence: <code>docs/checkout-contract-gaps.md</code>. The web code wins over both.</p>
+
+</div>
+</body>
+</html>

@@ -2,6 +2,14 @@
 
 Follow the project guidance in CLAUDE.md.
 
+## The checkout contract
+
+`docs/checkout-contract.md` is the reference for everything on the sale path —
+what the web app does when it writes an invoice, and what `/api/v1/sync`
+enforces, trusts or recomputes when a terminal pushes one. Read it before
+changing the checkout, and record divergences in
+`docs/checkout-contract-gaps.md`.
+
 ## API-owned data
 
 Use API data as the source of truth for business options, labels, identifiers,

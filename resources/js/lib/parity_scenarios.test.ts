@@ -123,14 +123,14 @@ describe('pricing parity with the server', () => {
           expect({
             line: index,
             unit_price: price(actual?.unit_price),
-            discount_amount: money(actual?.discount_amount),
+            discount_amount: price(actual?.discount_amount),
             tax_amount: money(actual?.tax_amount),
             total: money(actual?.total),
             cost_price: actual?.cost_price == null ? null : price(actual.cost_price),
           }).toEqual({
             line: index,
             unit_price: price(expected.unit_price),
-            discount_amount: money(expected.discount_amount),
+            discount_amount: price(expected.discount_amount),
             tax_amount: money(expected.tax_amount),
             total: money(expected.total),
             cost_price: expected.cost_price == null ? null : price(expected.cost_price),
