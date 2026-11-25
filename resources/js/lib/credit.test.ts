@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   acceptsCreditTerm, addDays, availableCreditEstimate, billingClientFor, creditDaysBetween,
   creditRefusalMessage, creditSaleRefusal, dueDateFor, mayOfferCredit, mayTypeAnyCreditDay,
-  missingCreditContactFields, offeredCreditDays, postsToAccountNow, readCreditTerms,
-  type CreditClient, type CreditRefusal, type CreditTerms,
+  missingCreditContactFields, offeredCreditDays, postsToAccountNow, readCreditTerms, reservedCredit,
+  spendableCredit,
+  type CreditClient, type CreditRefusal, type CreditTerms, type QueuedCreditSale,
 } from './credit';
 import { readPermissions, type PermissionSet } from './permissions';
 
@@ -237,6 +238,71 @@ describe('the credit limit estimate', () => {
 
     expect(creditSaleRefusal(sale({ client: contact, billingClient: parent, total: 60 })))
       .toEqual({ reason: 'limit_exceeded', available: 50, total: 60 });
+  });
+});
+
+describe('the credit this terminal has already committed', () => {
+  const queued = (rows: Array<Partial<QueuedCreditSale>>): QueuedCreditSale[] =>
+    rows.map((row, index) => ({
+      id: `queued-${index}`,
+      billing_client_id: 'client-uuid',
+      payment_type: 'credit',
+      total: 100,
+      ...row,
+    }));
+
+  it('counts only the unpushed credit sales that spend this billing client', () => {
+    const rows = queued([
+      { total: 400 },
+      { total: 50, payment_type: 'cash' },
+      { total: 300, billing_client_id: 'someone-else' },
+      { total: 100 },
+    ]);
+
+    expect(reservedCredit('client-uuid', rows)).toBe(500);
+    expect(reservedCredit('someone-else', rows)).toBe(300);
+    expect(reservedCredit(null, rows)).toBe(0);
+  });
+
+  /** A sale being edited is the one on screen, not a second claim on the limit. */
+  it('leaves out the sale being edited', () => {
+    const rows = queued([{ id: 'editing', total: 400 }, { total: 100 }]);
+
+    expect(reservedCredit('client-uuid', rows, 'editing')).toBe(100);
+  });
+
+  it('spends the limit estimate down as sales are rung', () => {
+    const billingClient = client({ credit_limit: 1000, balance: 250 });
+
+    expect(spendableCredit(billingClient)).toBe(750);
+    expect(spendableCredit(billingClient, 500)).toBe(250);
+    expect(spendableCredit(billingClient, 9000)).toBe(0);
+    expect(spendableCredit(client({ credit_limit: 0 }), 500)).toBeNull();
+  });
+
+  /**
+   * The till's `balance` is as old as the last client pull, so two sales
+   * measured against it alone are each measured as though the other had never
+   * been rung. The server settles each push against the balance as it stands
+   * then and answers `rejected`, which the sweep does not retry — with the
+   * receipt printed. The second sale has to be refused here instead.
+   */
+  it('refuses the second sale that only fits because the first has not synced', () => {
+    const billingClient = client({ credit_limit: 10_000, balance: 0 });
+    const first = reservedCredit('client-uuid', []);
+    const second = reservedCredit('client-uuid', queued([{ total: 6000 }]));
+
+    expect(creditSaleRefusal(sale({ billingClient, total: 6000, reserved: first }))).toBeNull();
+    expect(creditSaleRefusal(sale({ billingClient, total: 6000, reserved: second })))
+      .toEqual({ reason: 'limit_exceeded', available: 4000, total: 6000 });
+  });
+
+  /** A type that posts to the account later leaves the limit, and so this, to that step. */
+  it('reserves nothing against a sale that does not post to the account yet', () => {
+    const billingClient = client({ credit_limit: 10_000, balance: 0 });
+
+    expect(creditSaleRefusal(sale({ billingClient, total: 90_000, reserved: 9999, postsNow: false })))
+      .toBeNull();
   });
 });
 

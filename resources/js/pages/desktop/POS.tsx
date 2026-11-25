@@ -14,9 +14,9 @@ import {
   mayTakePayment, readPermissions,
 } from '../../lib/permissions';
 import {
-  CASH, CREDIT, availableCreditEstimate, billingClientFor, creditRefusalMessage, creditSaleRefusal,
-  dueDateFor, mayOfferCredit, mayTypeAnyCreditDay, offeredCreditDays, postsToAccountNow, readCreditTerms,
-  type PaymentType,
+  CASH, CREDIT, billingClientFor, creditRefusalMessage, creditSaleRefusal, dueDateFor, mayOfferCredit,
+  mayTypeAnyCreditDay, offeredCreditDays, postsToAccountNow, readCreditTerms, reservedCredit,
+  spendableCredit, type PaymentType, type QueuedCreditSale,
 } from '../../lib/credit';
 import { localIssueDate } from '../../lib/issue_date';
 import { linesOverDiscountThreshold, typedDiscountCeiling } from '../../lib/line_discounts';
@@ -248,6 +248,9 @@ export default function DesktopPOS() {
   // methods carry no `credit`, so the term is its own choice on the sale.
   const [paymentType, setPaymentType] = useState<PaymentType>(CASH);
   const [creditDays, setCreditDays] = useState<number | null>(null);
+  // What the sale being edited was rung as: the issue date the push keeps, and
+  // the term it carried before this user's own rights were applied to it.
+  const [editedDocument, setEditedDocument] = useState<{ created_at: string; payment_type: PaymentType } | null>(null);
   const [checkoutAccountId, setCheckoutAccountId] = useState('');
 
   // The accounts this terminal posts takings to, fixed at login. A register
@@ -1114,7 +1117,11 @@ export default function DesktopPOS() {
   const takingPayment = !isCreditSale && (!permissionsKnown || canCollect);
   const selectedPaymentMethod = availablePaymentMethods.find(method => method.value === paymentMethod);
   const selectedAccountId = paymentMethod === paymentConfig.cash_method ? cashAccountId : checkoutAccountId;
-  const isCashSale = Boolean(paymentConfig.cash_method) && paymentMethod === paymentConfig.cash_method;
+  // A credit sale takes no money now, so no tender is being counted: without
+  // `takingPayment` here the cash method stays selected behind the hidden
+  // selector, the tendered field goes on asking for money the sale does not
+  // collect, and a tender typed before the terms were agreed refuses the sale.
+  const isCashSale = takingPayment && Boolean(paymentConfig.cash_method) && paymentMethod === paymentConfig.cash_method;
 
   const sellerSettings = useMemo(() => readSellerSettings(appConfig), [appConfig]);
   const clientSellerId = clientsById.get(selectedClientId)?.salesman_id ?? null;
@@ -1275,8 +1282,51 @@ export default function DesktopPOS() {
     null,
   );
   const creditBillingClient = billingClientFor(creditClient, creditParent);
-  const creditAvailable = availableCreditEstimate(creditBillingClient);
-  const creditDueDate = dueDateFor(localIssueDate(nowIso()), paymentType, creditDays);
+  // The credit sales this terminal has rung and not yet pushed, by the client
+  // whose credit each spends. The synced `balance` is as old as the last client
+  // pull, so without these a second sale is measured as though the first had
+  // never happened — and the server, which settles each push against the
+  // balance as it stands then, answers the difference as `rejected`.
+  const queuedCreditSales = useLiveQuery<QueuedCreditSale[]>(async () => {
+    const queued = (await db.pendingInvoices.where('is_synced').equals(0).toArray())
+      .filter(invoice => invoice.payment_type === CREDIT);
+    if (queued.length === 0) return [];
+
+    const owners = await db.clients.bulkGet([...new Set(queued.map(invoice => invoice.client_id))]);
+    const ownerById = new Map(owners.filter(Boolean).map(owner => [owner!.id, owner!]));
+    const parentIds = [...new Set([...ownerById.values()].map(owner => owner.parent_id).filter(Boolean))] as string[];
+    const parents = await db.clients.bulkGet(parentIds);
+    const parentById = new Map(parents.filter(Boolean).map(parent => [parent!.id, parent!]));
+
+    return queued.map(invoice => {
+      const owner = ownerById.get(invoice.client_id) ?? null;
+      const billing = billingClientFor(owner, owner?.parent_id ? parentById.get(owner.parent_id) ?? null : null);
+
+      return {
+        id: invoice.id,
+        billing_client_id: billing?.id ?? invoice.client_id,
+        payment_type: invoice.payment_type ?? null,
+        total: invoice.total,
+      };
+    });
+  }, [], []);
+  const creditReserved = reservedCredit(creditBillingClient?.id, queuedCreditSales ?? [], editingInvoiceId);
+  const creditAvailable = spendableCredit(creditBillingClient, creditReserved);
+  // The date the push will derive the due date from is the date the sale was
+  // rung, which an edit keeps — not today, or an edit made the next morning
+  // quotes the customer a date the server will not store.
+  const creditDueDate = dueDateFor(
+    localIssueDate(editingInvoiceId && editedDocument ? editedDocument.created_at : nowIso()),
+    paymentType,
+    creditDays,
+  );
+  // A sale rung on terms, opened by someone this terminal may not sell credit
+  // for. Saving it records a cash sale, which is the only thing the push would
+  // take from them; the cashier is told rather than left to notice.
+  const creditTermsDropped = permissionsKnown
+    && editingInvoiceId !== null
+    && editedDocument?.payment_type === CREDIT
+    && !creditOffered;
   // The refusal a sync would answer with, in the server's own order. Read off
   // the chosen term rather than off `isCreditSale`, so a right withdrawn
   // mid-shift shows the reason the push would give instead of quietly
@@ -1289,6 +1339,7 @@ export default function DesktopPOS() {
         billingClient: creditBillingClient,
         days: creditDays,
         total: totals.total,
+        reserved: creditReserved,
         postsNow: postsToAccountNow(appConfig),
       })
     : null;
@@ -1297,6 +1348,8 @@ export default function DesktopPOS() {
   // credit withdrawn puts the sale back on cash, and a term that is no longer
   // on offer falls back to the default the server would hold them to.
   useEffect(() => {
+    if (!permissionsKnown) return;
+
     if (!mayOfferCredit(creditTerms, heldPermissions)) {
       setPaymentType(CASH);
       setCreditDays(null);
@@ -1309,7 +1362,7 @@ export default function DesktopPOS() {
     setCreditDays(current => current !== null && (anyDay || offered.includes(current))
       ? current
       : creditTerms.defaultTerm);
-  }, [creditTerms, heldPermissions]);
+  }, [creditTerms, heldPermissions, permissionsKnown]);
 
   useEffect(() => {
     if (!import.meta.env.DEV) return;
@@ -1322,7 +1375,7 @@ export default function DesktopPOS() {
       state: () => ({ cart, selectedClientId, selectedPriceListId, paymentMethod,
         checkoutAccountId, cashTendered, editingInvoiceId, isOnline, totals,
         paymentType, creditDays, creditDueDate, creditOffered, offeredTerms, creditAvailable,
-        creditRefusal }),
+        creditReserved, creditTermsDropped, isCashSale, takingPayment, creditRefusal }),
     });
   });
 
@@ -1448,6 +1501,7 @@ export default function DesktopPOS() {
     setCart([]);
     setCashTendered('');
     setPaymentType(CASH);
+    setEditedDocument(null);
     priceListTouchedRef.current = false;
     saleKeyRef.current = null;
   };
@@ -1484,6 +1538,10 @@ export default function DesktopPOS() {
     setPaymentMethod(canonicalPaymentMethod(invoice.payment_method));
     setPaymentType(invoice.payment_type === CREDIT ? CREDIT : CASH);
     setCreditDays(invoice.credit_days ?? null);
+    setEditedDocument({
+      created_at: invoice.created_at,
+      payment_type: invoice.payment_type === CREDIT ? CREDIT : CASH,
+    });
     setCheckoutAccountId(invoice.payment_account_id || '');
     setEditingInvoiceId(invoice.id);
     setSelectedInvoiceDetails(null);
@@ -3267,6 +3325,12 @@ export default function DesktopPOS() {
                   {/* Payment Mode Selector — only for a user who may take the
                       money and has somewhere to put it. Without either, the
                       sale is recorded unpaid and collected later. */}
+                  {creditTermsDropped && (
+                    <p role="alert" className="rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                      {t('creditTermsDropped')}
+                    </p>
+                  )}
+
                   {!takingPayment && !isCreditSale && (
                     <p role="status" className="rounded-xl border border-sky-300 dark:border-sky-900 bg-sky-50 dark:bg-sky-950/40 px-3 py-2 text-[11px] font-bold text-sky-800 dark:text-sky-300">
                       {t('saleUnpaidNoPermission')}

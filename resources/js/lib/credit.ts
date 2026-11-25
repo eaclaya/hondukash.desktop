@@ -93,8 +93,19 @@ export interface CreditSale {
   clientName?: string | null;
   days: number | null;
   total: number;
+  /** Credit this terminal has already committed and not yet pushed: {@link reservedCredit}. */
+  reserved?: number;
   /** Whether the document posts to the client's account now: {@link postsToAccountNow}. */
   postsNow: boolean;
+}
+
+/** A credit sale this terminal has rung and not yet pushed. */
+export interface QueuedCreditSale {
+  id: string;
+  /** The client whose credit it spends, resolved through {@link billingClientFor}. */
+  billing_client_id: string | null;
+  payment_type?: string | null;
+  total?: number | null;
 }
 
 const wholeNumber = (value: unknown): number | null => {
@@ -307,6 +318,40 @@ export function availableCreditEstimate(billingClient: CreditClient | null): num
 }
 
 /**
+ * Credit this terminal has already committed against a billing client and not yet pushed.
+ *
+ * The synced `balance` is as old as the last client pull, so a second credit
+ * sale measured against it alone is measured as though the first had never been
+ * rung. The server settles each push against `getOutstandingBalance()` as it
+ * stands at that moment, and answers `rejected` — not retryable, with the
+ * receipt printed — so the sales have to be counted against each other here,
+ * the way the checkout already reserves unsynced stock.
+ */
+export function reservedCredit(
+  billingClientId: string | null | undefined,
+  queued: QueuedCreditSale[],
+  excludeInvoiceId?: string | null,
+): number {
+  if (!billingClientId) return 0;
+
+  return queued
+    .filter(sale => sale.id !== excludeInvoiceId
+      && sale.payment_type === CREDIT
+      && sale.billing_client_id === billingClientId)
+    .reduce((spent, sale) => spent + (Number(sale.total) || 0), 0);
+}
+
+/**
+ * What a sale may still draw on: the limit estimate less what this terminal has
+ * already committed and not yet pushed.
+ */
+export function spendableCredit(billingClient: CreditClient | null, reserved = 0): number | null {
+  const available = availableCreditEstimate(billingClient);
+
+  return available === null ? null : Math.max(0, available - Math.max(0, reserved));
+}
+
+/**
  * The first reason the push would refuse this credit sale, or null if it would take it.
  *
  * The order is the server's own, so the cashier reads the message a sync would
@@ -338,7 +383,7 @@ export function creditSaleRefusal(sale: CreditSale): CreditRefusal | null {
 
   if (missing.length > 0) return { reason: 'contact_details_missing', fields: missing };
 
-  const available = sale.postsNow ? availableCreditEstimate(sale.billingClient) : null;
+  const available = sale.postsNow ? spendableCredit(sale.billingClient, sale.reserved ?? 0) : null;
 
   if (available !== null && sale.total - available > LIMIT_TOLERANCE) {
     return { reason: 'limit_exceeded', available, total: sale.total };
