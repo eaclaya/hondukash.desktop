@@ -252,6 +252,42 @@ export function terminalReady(input: {
   return input.waiver?.user_id === input.userId && input.waiver.store_id === input.storeId;
 }
 
+/**
+ * Whether the company will not have a cash sale written without an open register.
+ *
+ * `invoices.require_open_register`, read from the configuration rather than from
+ * the `/api/v1/register` payload that carries the same flag: the configuration
+ * is pulled for the store being sold in and kept, so the answer survives a
+ * terminal that is offline when the sale is rung.
+ */
+export const requiresOpenRegister = (config: any): boolean =>
+  config?.invoices?.require_open_register === true;
+
+/**
+ * Whether this sale is one the tenant refuses without an open register in the store.
+ *
+ * `TenantInvoiceService::ensureCashSessionIfRequired` asks it of a document
+ * whose **payment type** is cash — not of its tender — and satisfies it with
+ * `RegisterDuty::assertCashHasARegister`, which accepts any open register in
+ * the store rather than only the operator's own. A sale on credit is exempt:
+ * nothing is collected, so there is nothing for a register to answer for.
+ *
+ * The push never asks. It runs inside `RegisterDuty::replaying`, where both
+ * rules stand down because refusing a sale that has already happened does not
+ * put the notes back — so this is the only place the setting can hold, and a
+ * terminal that ignores it writes documents the web would have refused.
+ */
+export function saleNeedsAnOpenRegister(input: {
+  config: any;
+  paymentType: string | null | undefined;
+  openRegister: RegisterSession | null | undefined;
+}): boolean {
+  if (!cashManagementEnabled(input.config) || !requiresOpenRegister(input.config)) return false;
+  if (input.paymentType !== 'cash') return false;
+
+  return !input.openRegister?.id;
+}
+
 /** ESC p 0: pulse the cash drawer connected to the receipt printer. */
 export const DRAWER_KICK: number[] = [0x1b, 0x70, 0x00, 0x19, 0xfa];
 

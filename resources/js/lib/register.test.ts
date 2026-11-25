@@ -4,7 +4,7 @@ import api from './axios';
 import {
   closeRegister, fetchRegisterStatus, heldByAnotherCashier, holdRegister, openRegister,
   mayOpenRegister, readRegisterStatus, registerCashAccount, registerSetupChoice,
-  sharedRegisterAfter, terminalReady,
+  requiresOpenRegister, saleNeedsAnOpenRegister, sharedRegisterAfter, terminalReady,
 } from './register';
 import { readPaymentConfiguration } from './payments';
 
@@ -214,5 +214,40 @@ describe('what the setup screen can offer', () => {
     expect(mayOpenRegister({ permissions: [] })).toBe(false);
     expect(mayOpenRegister({})).toBe(true);
     expect(mayOpenRegister({ permissions: ['cash_management:open_session'] })).toBe(true);
+  });
+});
+
+describe('a cash sale the company will not have without an open register', () => {
+  const demanding = { features: { cash_management: true }, invoices: { require_open_register: true } };
+
+  it('needs one when the setting is on and this terminal holds none', () => {
+    expect(saleNeedsAnOpenRegister({ config: demanding, paymentType: 'cash', openRegister: null })).toBe(true);
+  });
+
+  it('is satisfied by any open register the terminal is selling into, own or shared', () => {
+    expect(saleNeedsAnOpenRegister({ config: demanding, paymentType: 'cash', openRegister: session })).toBe(false);
+  });
+
+  /**
+   * `ensureCashSessionIfRequired` asks it of a document whose payment type is
+   * cash; a sale on terms collects nothing now, so no register answers for it.
+   */
+  it('never asks it of a sale on credit', () => {
+    expect(saleNeedsAnOpenRegister({ config: demanding, paymentType: 'credit', openRegister: null })).toBe(false);
+  });
+
+  it('asks nothing where the tenant has not turned the setting on, or runs no cash management', () => {
+    expect(saleNeedsAnOpenRegister({ config: enabled, paymentType: 'cash', openRegister: null })).toBe(false);
+    expect(saleNeedsAnOpenRegister({
+      config: { features: { cash_management: false }, invoices: { require_open_register: true } },
+      paymentType: 'cash',
+      openRegister: null,
+    })).toBe(false);
+  });
+
+  it('reads the setting from the configuration, and a configuration that has not been pulled as off', () => {
+    expect(requiresOpenRegister(demanding)).toBe(true);
+    expect(requiresOpenRegister(enabled)).toBe(false);
+    expect(requiresOpenRegister(null)).toBe(false);
   });
 });

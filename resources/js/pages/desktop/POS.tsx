@@ -2,7 +2,7 @@ import { PaymentAccountFields } from '../../components/desktop/PaymentAccountFie
 import { CloseRegisterDialog } from '../../components/desktop/CloseRegisterDialog';
 import { CollectPendingPanel } from '../../components/desktop/CollectPendingPanel';
 import {
-  cashManagementEnabled, DRAWER_KICK, fetchRegisterStatus, registerCashAccount, sharedRegisterAfter, terminalReady,
+  cashManagementEnabled, DRAWER_KICK, fetchRegisterStatus, registerCashAccount, saleNeedsAnOpenRegister, sharedRegisterAfter, terminalReady,
   type HeldRegister, type RegisterSession, type RegisterWaiver,
 } from '../../lib/register';
 import { canPickSeller, defaultSeller, readSellerSettings } from '../../lib/seller';
@@ -1416,6 +1416,11 @@ export default function DesktopPOS() {
   // the push keeps whatever `unit_price` it is sent, so the sale is refused here or nowhere.
   const pinnedLines = linesPinnedWithoutRight(totals.items ?? [], priceEditingOffered);
 
+  // A cash sale the tenant will not have without an open register
+  // (`invoices.require_open_register`). The push runs as "replaying", where the
+  // server's own two rules stand down, so this is the only place it can hold.
+  const registerRequiredForSale = saleNeedsAnOpenRegister({ config: appConfig, paymentType: isCreditSale ? CREDIT : CASH, openRegister: cashRegister });
+
   const billingClientAwaitsApproval = awaitsApproval(clients.find(client => client.id === selectedClientId));
 
   // The client being billed and the one whose credit it spends. A contact buys
@@ -2288,6 +2293,10 @@ export default function DesktopPOS() {
     }
     if (creditRefusal) {
       setToast({ message: creditRefusalMessage(creditRefusal, t), type: 'error' });
+      return;
+    }
+    if (registerRequiredForSale) {
+      setToast({ message: t('registerRequiredForSale'), type: 'error' });
       return;
     }
     if (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) {
@@ -3828,9 +3837,15 @@ export default function DesktopPOS() {
                         <span>{creditRefusalMessage(creditRefusal, t)}</span>
                       </div>
                     )}
+                    {registerRequiredForSale && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('registerRequiredForSale')}</span>
+                      </div>
+                    )}
                     <button
                       onClick={handleCheckoutSubmit}
-                      disabled={checkoutBusy || cart.length === 0 || !canSellHere || !selectedClientId || billingClientAwaitsApproval || overstockedLines.length > 0 || overDiscountedLines.length > 0 || underCostLines.length > 0 || pinnedLines.length > 0 || catalogIsForAnotherStore || totals.failed || creditRefusal !== null || (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) || (takingPayment && isCashSale && changeFor(totals.total, cashTendered) === null)}
+                      disabled={checkoutBusy || cart.length === 0 || !canSellHere || !selectedClientId || billingClientAwaitsApproval || overstockedLines.length > 0 || overDiscountedLines.length > 0 || underCostLines.length > 0 || pinnedLines.length > 0 || catalogIsForAnotherStore || totals.failed || creditRefusal !== null || registerRequiredForSale || (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) || (takingPayment && isCashSale && changeFor(totals.total, cashTendered) === null)}
                       className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
                     >
                       {checkoutBusy ? (
