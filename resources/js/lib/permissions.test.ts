@@ -39,6 +39,21 @@ describe('the rights this terminal credits the user with', () => {
   });
 
   /**
+   * A terminal paints before its config live query resolves and before the
+   * login snapshot is loaded. An unread set holds nothing, which is the answer
+   * an action wants and the opposite of what a message wants: the screen must
+   * not tell a cashier with every right that they may not sell, nor offer the
+   * unpaid-sale path meant for someone who may not take payment.
+   */
+  it('says whether it has read anything, so a screen can tell silence from a refusal', () => {
+    expect(readPermissions(null, null).known).toBe(false);
+    expect(readPermissions(undefined, null).known).toBe(false);
+    expect(readPermissions({ accounting: {} }, null).known).toBe(false);
+    expect(readPermissions(config([]), null).known).toBe(true);
+    expect(readPermissions(null, { role: 'Vendedor', permissions: [] }).known).toBe(true);
+  });
+
+  /**
    * `Gate::before` opens every gate for a Superadmin on the server, while
    * `User::getPermissionsArray()` lists only what their role was granted. Going
    * by the array alone would refuse at the counter a sale the push takes.

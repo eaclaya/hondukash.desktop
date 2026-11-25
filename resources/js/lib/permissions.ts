@@ -17,6 +17,16 @@ const SUPERADMIN = 'Superadmin';
 
 export interface PermissionSet {
   holds(permission: string): boolean;
+  /**
+   * Whether either source has been read yet.
+   *
+   * A terminal renders before its config live query resolves and before the
+   * login snapshot is loaded, and an unread set holds nothing — which is the
+   * safe answer for an action and the wrong one for a message. Telling the
+   * cashier they may not sell has to wait for an answer; refusing the sale
+   * itself does not.
+   */
+  known: boolean;
 }
 
 const namesIn = (value: unknown): string[] =>
@@ -47,7 +57,10 @@ export function readPermissions(appConfig: unknown, loginUser: unknown): Permiss
   const granted = new Set(namesIn(source?.permissions));
   const unrestricted = source?.role === SUPERADMIN;
 
-  return { holds: (permission: string) => unrestricted || granted.has(permission) };
+  return {
+    holds: (permission: string) => unrestricted || granted.has(permission),
+    known: Array.isArray(source?.permissions),
+  };
 }
 
 export const mayCreateInvoice = (held: PermissionSet): boolean => held.holds(INVOICE_CREATE);

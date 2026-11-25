@@ -255,6 +255,7 @@ export default function DesktopPOS() {
   // App Configurations & Price Lists
   const appConfig = useLiveQuery(async () => (await db.syncState.get('config'))?.value ?? null);
   const heldPermissions = useMemo(() => readPermissions(appConfig, currentUser), [appConfig, currentUser]);
+  const permissionsKnown = heldPermissions.known;
   const canCollect = mayTakePayment(heldPermissions);
   const canSellHere = mayCreateInvoice(heldPermissions);
   const canQuoteHere = mayCreateQuote(heldPermissions);
@@ -1085,7 +1086,12 @@ export default function DesktopPOS() {
       : [],
     [canCollect, paymentConfig, cashAccountId],
   );
-  const takingPayment = availablePaymentMethods.length > 0;
+  // Whether this sale is one the till collects on. Decided by the right alone,
+  // never by whether a usable account happens to be configured: an empty method
+  // list is a misconfiguration the checkout must refuse, not a reason to record
+  // the sale unpaid and leave the cash outside any register session. Unread
+  // permissions read as collecting, so the refusal stands until they arrive.
+  const takingPayment = !permissionsKnown || canCollect;
   const selectedPaymentMethod = availablePaymentMethods.find(method => method.value === paymentMethod);
   const selectedAccountId = paymentMethod === paymentConfig.cash_method ? cashAccountId : checkoutAccountId;
   const isCashSale = Boolean(paymentConfig.cash_method) && paymentMethod === paymentConfig.cash_method;
@@ -2523,7 +2529,7 @@ export default function DesktopPOS() {
           {/* A seller who may neither invoice nor quote has nothing usable on
               this screen: the push would refuse every document they completed,
               so the tab says why instead of taking a cart first. */}
-          {activeTab === 'checkout' && !canSellHere && !canQuoteHere && (
+          {activeTab === 'checkout' && permissionsKnown && !canSellHere && !canQuoteHere && (
             <div className="flex-1 flex items-center justify-center p-10">
               <div role="alert" className="max-w-md flex flex-col items-center gap-3 rounded-2xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-6 py-8 text-center">
                 <AlertCircle className="w-7 h-7 text-amber-600 dark:text-amber-400" />
@@ -2533,7 +2539,7 @@ export default function DesktopPOS() {
             </div>
           )}
 
-          {activeTab === 'checkout' && (canSellHere || canQuoteHere) && (
+          {activeTab === 'checkout' && (!permissionsKnown || canSellHere || canQuoteHere) && (
             <div className="flex-1 grid grid-cols-12 overflow-hidden w-full h-full">
               {/* Left Column: Catalog Search, category pills, and products grid */}
               <section className="col-span-8 flex flex-col border-r border-zinc-200 dark:border-zinc-900 bg-zinc-100/10 dark:bg-zinc-950/20 overflow-hidden">
@@ -2696,7 +2702,7 @@ export default function DesktopPOS() {
                             <FileText className="w-3.5 h-3.5 shrink-0" />
                             {t('saveQuoteButton')}
                           </button>
-                          {!canQuoteHere && (
+                          {permissionsKnown && !canQuoteHere && (
                             <p role="status" className="px-3 pb-2 text-[10px] font-medium text-amber-700 dark:text-amber-400">
                               {t('quoteCreateNotPermitted')}
                             </p>
@@ -3109,7 +3115,7 @@ export default function DesktopPOS() {
                       sale is recorded unpaid and collected later. */}
                   {!takingPayment && (
                     <p role="status" className="rounded-xl border border-sky-300 dark:border-sky-900 bg-sky-50 dark:bg-sky-950/40 px-3 py-2 text-[11px] font-bold text-sky-800 dark:text-sky-300">
-                      {canCollect ? t('saleUnpaidNoAccount') : t('saleUnpaidNoPermission')}
+                      {t('saleUnpaidNoPermission')}
                     </p>
                   )}
 
@@ -3129,6 +3135,9 @@ export default function DesktopPOS() {
                           {method.label}
                         </button>
                       ))}
+                      {availablePaymentMethods.length === 0 && (
+                        <p role="alert" className="col-span-2 text-xs text-amber-600">{t('paymentSelectionRequired')}</p>
+                      )}
                     </div>
                   </div>
                   )}
@@ -3194,7 +3203,7 @@ export default function DesktopPOS() {
                         <span>{t('billingClientRequired')}</span>
                       </div>
                     )}
-                    {!canSellHere && (
+                    {permissionsKnown && !canSellHere && (
                       <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
                         <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
                         <span>{t('invoiceCreateNotPermitted')}</span>
