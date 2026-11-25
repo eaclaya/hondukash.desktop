@@ -44,6 +44,15 @@ export interface LocalClient {
   updated_at: string;
   /** 'pending' means this terminal edited the row and the server has not been told yet. */
   sync_status?: 'pending' | 'synced';
+  /**
+   * Where the client stands with the tenant's approval queue, as the client
+   * push reported it: `approved`, `pending`, `rejected` or `inactive`. Absent
+   * on a row this terminal has only ever pulled, which carries `is_active`
+   * instead; `awaitsApproval` in `client_approval.ts` reads both.
+   */
+  approval_status?: string | null;
+  /** The server's own flag; a document billed to an inactive client is refused `invalid`. */
+  is_active?: number | boolean | null;
   type?: string | null;
   tags?: string[];
   salesman_id?: string | null;

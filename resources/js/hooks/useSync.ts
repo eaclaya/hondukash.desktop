@@ -1,5 +1,7 @@
 import { prepareDocumentClients, isLocalClient, pushClientEdits } from '../lib/client_sync';
+import { awaitsApproval } from '../lib/client_approval';
 import { settledLineTotal, settledSubtotal } from '../lib/money';
+import { pushedInvoicePayload } from '../lib/invoice_push';
 import { catalogBelongsToAnotherStore, STORE_SCOPED_SYNC_KEYS, storeQuantity } from '../lib/store_catalog';
 import { canonicalPaymentMethod } from '../lib/payments';
 import { useState } from 'react';
@@ -8,7 +10,6 @@ import { db, priceListProductStoreKey, searchTokens } from '../lib/db';
 import { isDueForClientRetry, isDueForRetry, statusAfterRejection, statusAfterRequestFailure } from '../lib/sync_retry';
 import { now, nowIso } from '../lib/clock';
 import { normalizeSyncedClient, partitionWithdrawn, staleIds, withoutUnsentEdits } from '../lib/synced_rows';
-import { localIssueDate } from '../lib/issue_date';
 
 // Module-level, not component state: POS.tsx's auto-sync interval never
 // checked the hook's `syncing` state before firing again, and a full sync
@@ -468,8 +469,14 @@ export function useSync() {
 
       if (entityName === 'clients') {
         const held = await db.clients.toArray();
-        const keep = (id: string) =>
-          isLocalClient(id) || held.find(c => c.id === id)?.sync_status === 'pending';
+        // A full pull serves active clients only, so a client waiting for
+        // approval reads as one the server no longer has. Withdrawing it would
+        // strand the sales held for it on a client row nothing can resolve.
+        const keep = (id: string) => {
+          if (isLocalClient(id)) return true;
+          const row = held.find(c => c.id === id);
+          return row?.sync_status === 'pending' || awaitsApproval(row);
+        };
         stale.push(...staleIds(held, servedIds, keep));
         if (stale.length > 0) {
           console.log(`[Sync] Withdrawing ${stale.length} client(s) the server no longer has.`);
@@ -707,67 +714,7 @@ export function useSync() {
 
     const storeId = unsynced[0].store_id;
 
-    // Map each unsynced invoice to the format expected by the Laravel backend
-    const createdInvoices = unsynced.map(invoice => {
-      const issueDate = localIssueDate(invoice.created_at);
-      const invoiceSubtotal = settledSubtotal(invoice.total, invoice.tax_amount);
-
-      return {
-        id: invoice.id,
-        client_uuid: invoice.id,
-        client_id: invoice.client_id,
-        payment_type: invoice.payment_method.toLowerCase() === 'credit' ? 'credit' : 'cash',
-        issue_date: issueDate,
-        due_date: issueDate,
-        subtotal: invoiceSubtotal,
-        tax_amount: invoice.tax_amount,
-        discount_amount: invoice.discount_amount,
-        price_list_id: invoice.price_list_id ?? null,
-        total: invoice.total,
-        // Without this the server records the sale and no payment against it,
-        // so every till sale sat in receivables as unpaid. Omitted rather than
-        // sent half-filled when the terminal has no account for the method —
-        // the server only creates a payment when both are present.
-        occurred_at: invoice.created_at,
-        ...(invoice.cash_session_id ? { cash_session_id: invoice.cash_session_id } : {}),
-        ...(invoice.salesman_id ? { salesman_id: invoice.salesman_id, salesman_type: invoice.salesman_type ?? undefined } : {}),
-        payment: invoice.payment_account_id
-          ? {
-              method: canonicalPaymentMethod(invoice.payment_method),
-              account_id: invoice.payment_account_id,
-              amount: invoice.total,
-              ...(invoice.cash_tendered ? { cash_tendered: invoice.cash_tendered } : {}),
-            }
-          : undefined,
-        items: invoice.items.map(item => {
-          const taxRate = (item as any).tax_rate ?? 0;
-          const itemDiscount = (item as any).discount_amount ?? 0;
-          return {
-            product_id: item.product_id,
-            product_server_id: item.product_id,
-            quantity: item.quantity,
-            unit_price: item.price,
-            discount_amount: itemDiscount,
-            tax_amount: item.tax_amount,
-            tax_rate: taxRate,
-            // The rate's id, not just its number: a fixed-amount or compound
-            // rate is a shape the bare percentage cannot carry, and the server
-            // was left inferring it from the product — which loses a line that
-            // overrode its own rate.
-            tax_rate_id: (item as any).tax_rate_id ?? null,
-            price_list_id: (item as any).price_list_id ?? null,
-            // Why the discount happened. The server has always stored these;
-            // the till simply never sent them, so a pushed line showed an
-            // amount with no explanation on the invoice, the PDF or any
-            // discount report.
-            applied_rules: (item as any).applied_rules ?? [],
-            manual_discount_type: (item as any).manual_discount_type ?? 'none',
-            manual_discount_value: Number((item as any).manual_discount_value ?? 0),
-            total: item.total ?? settledLineTotal(item.price, item.quantity, itemDiscount, item.tax_amount),
-          };
-        })
-      };
-    });
+    const createdInvoices = unsynced.map(invoice => pushedInvoicePayload(invoice));
 
     try {
       const payload = {

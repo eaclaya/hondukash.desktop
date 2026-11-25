@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest';
+import { pushedInvoicePayload } from './invoice_push';
+import type { PendingInvoice } from './db';
+
+const sale = (overrides: Partial<PendingInvoice> = {}): PendingInvoice => ({
+  id: 'inv-local-1',
+  client_id: 'client-uuid',
+  store_id: 'store-uuid',
+  total: 1250,
+  tax_amount: 163.04,
+  discount_amount: 0,
+  payment_method: 'cash',
+  payment_account_id: 'account-uuid',
+  items: [{ product_id: 'product-uuid', quantity: 1, price: 1086.96, tax_amount: 163.04, total: 1250 }],
+  created_at: '2026-11-24T15:04:05.000Z',
+  is_synced: 0,
+  ...overrides,
+});
+
+describe('the sale this terminal pushes', () => {
+  /**
+   * The server settles its own total and pays that; a figure from here is
+   * measured against it and refused as an over-payment beyond 0.01, rolling
+   * back the whole sale as `rejected` — not retryable — over a cent of drift.
+   */
+  it('names no payment amount, leaving the server to pay the total it settled', () => {
+    const payment = pushedInvoicePayload(sale()).payment as Record<string, unknown>;
+
+    expect(payment).toEqual({ method: 'cash', account_id: 'account-uuid' });
+    expect('amount' in payment).toBe(false);
+  });
+
+  it('carries the cash handed over, so the server knows the change given', () => {
+    expect(pushedInvoicePayload(sale({ cash_tendered: 1300 })).payment)
+      .toEqual({ method: 'cash', account_id: 'account-uuid', cash_tendered: 1300 });
+  });
+
+  /**
+   * `APushedSaleFollowsTheWebsRulesTest::test_an_embedded_payment_needs_the_permission_to_take_payments`:
+   * a payment the pusher may not take refuses the whole document, so a seller
+   * without `invoices:add_payment` has to send the sale with no payment at all.
+   * `ASS:1966-1970` refuses a half-filled one, which is why this is an omission
+   * and not a zero.
+   */
+  it('omits the payment entirely when the till took no money', () => {
+    const payload = pushedInvoicePayload(sale({ payment_account_id: null, payment_method: '', cash_tendered: null }));
+
+    expect('payment' in payload).toBe(false);
+  });
+
+  /**
+   * `ATillCollectsASaleStillOwedTest` lists cash sales still owed and nothing on
+   * credit, so an unpaid sale has to be filed as a cash term to be collectable.
+   */
+  it('files an unpaid sale on cash terms, which is what pending collections lists', () => {
+    expect(pushedInvoicePayload(sale({ payment_account_id: null, payment_method: '' })))
+      .toMatchObject({ payment_type: 'cash', total: 1250 });
+  });
+
+  it('translates the payment method identifiers an older build stored', () => {
+    expect(pushedInvoicePayload(sale({ payment_method: 'CARD' })).payment)
+      .toMatchObject({ method: 'credit_card' });
+  });
+
+  it('settles the subtotal from the total and the tax, as the server does', () => {
+    expect(pushedInvoicePayload(sale())).toMatchObject({ subtotal: 1086.96, tax_amount: 163.04 });
+  });
+
+  it('claims the register the sale was rung on, and omits the claim when there was none', () => {
+    expect(pushedInvoicePayload(sale({ cash_session_id: 'session-uuid' })))
+      .toMatchObject({ cash_session_id: 'session-uuid' });
+    expect('cash_session_id' in pushedInvoicePayload(sale())).toBe(false);
+  });
+
+  it('names the seller only when the sale carries one', () => {
+    expect(pushedInvoicePayload(sale({ salesman_id: 'seller-uuid', salesman_type: 'user' })))
+      .toMatchObject({ salesman_id: 'seller-uuid', salesman_type: 'user' });
+    expect('salesman_id' in pushedInvoicePayload(sale())).toBe(false);
+  });
+
+  /**
+   * The typed part of a discount is the only part `invoices:apply_discount`
+   * gates, and a line that declares no `manual_discount_type` has its whole
+   * discount read as typed (`ASS:2365-2381`) — so the fields go on every line.
+   */
+  it('declares on every line which part of the discount the cashier typed', () => {
+    const bare = pushedInvoicePayload(sale()).items as Array<Record<string, unknown>>;
+    expect(bare[0]).toMatchObject({ manual_discount_type: 'none', manual_discount_value: 0, applied_rules: [] });
+
+    const typedLine = pushedInvoicePayload(sale({
+      items: [{
+        product_id: 'product-uuid', quantity: 2, price: 100, tax_amount: 0, discount_amount: 20,
+        manual_discount_value: 10, manual_discount_type: 'percentage',
+        applied_rules: [{ rule_type: 'manual_percentage', discount_amount: 20 }],
+      } as any],
+    })).items as Array<Record<string, unknown>>;
+
+    expect(typedLine[0]).toMatchObject({
+      unit_price: 100,
+      discount_amount: 20,
+      manual_discount_type: 'percentage',
+      manual_discount_value: 10,
+    });
+  });
+
+  it('sends the rate identity and not only its percentage', () => {
+    const items = pushedInvoicePayload(sale({
+      items: [{ product_id: 'product-uuid', quantity: 1, price: 100, tax_amount: 15, tax_rate: 15, tax_rate_id: 'rate-uuid' } as any],
+    })).items as Array<Record<string, unknown>>;
+
+    expect(items[0]).toMatchObject({ tax_rate: 15, tax_rate_id: 'rate-uuid' });
+  });
+
+  it('settles a line total the terminal never stored', () => {
+    const items = pushedInvoicePayload(sale({
+      items: [{ product_id: 'product-uuid', quantity: 2, price: 50, tax_amount: 15, discount_amount: 10 } as any],
+    })).items as Array<Record<string, unknown>>;
+
+    expect(items[0].total).toBe(105);
+  });
+});

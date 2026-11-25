@@ -2,6 +2,7 @@ import axios from 'axios';
 import api from './axios';
 import { db } from './db';
 import { statusAfterRequestFailure } from './sync_retry';
+import { approvalStatusesFrom, awaitsApproval } from './client_approval';
 import { nowIso } from './clock';
 import { t } from './i18n';
 
@@ -34,10 +35,16 @@ async function syncClient(id: string, storeId: string): Promise<string> {
     const message = Object.values(failure?.errors ?? {}).flat().find(value => typeof value === 'string');
     throw new Error(typeof message === 'string' ? message : t('clientSyncMissing', { id }));
   }
+  const approvalStatus = approvalStatusesFrom(response.data)[id] ?? null;
   await db.transaction('rw', [db.clients, db.pendingInvoices, db.quotes, db.syncState], async () => {
     await db.syncState.put({ key: mappingKey(id), value: serverId });
     const existing = await db.clients.get(serverId);
-    await db.clients.put({ ...client, ...existing, id: serverId });
+    await db.clients.put({
+      ...client,
+      ...existing,
+      id: serverId,
+      ...(approvalStatus === null ? {} : { approval_status: approvalStatus }),
+    });
     await db.clients.delete(id);
     const remap = (document: { client_id: string; sync_status?: string; sync_error?: string | null; last_sync_attempt_at?: string | null }) => {
       document.client_id = serverId;
@@ -64,13 +71,36 @@ async function syncClient(id: string, storeId: string): Promise<string> {
  * A held-back document counts the failure against `client_sync_attempts`, so it waits out a
  * backoff: uncounted, `backoffFor(0)` left it due on every sweep, re-posting seconds apart.
  * Not against `sync_attempts` — the document itself never left, so it stays editable.
+ *
+ * A client the server has not approved is held the same way, but as 'failed'
+ * rather than 'blocked'. The distinction is the whole point of the hold: the
+ * push would refuse this document `invalid`, which is not retryable, while the
+ * approval it waits on changes on the server without anyone touching the
+ * terminal — so the sweep has to pick the document up again once a later pull
+ * shows the client active.
  */
 export async function prepareDocumentClients<T extends { id: string; client_id: string; store_id: string; client_sync_attempts?: number }>(documents: T[], kind: 'invoices' | 'quotes') {
   const ready: T[] = [];
   const failures: string[] = [];
   for (const document of documents) {
     try {
-      ready.push({ ...document, client_id: await resolveClientId(document.client_id, document.store_id) });
+      const clientId = await resolveClientId(document.client_id, document.store_id);
+      const client = await db.clients.get(clientId);
+
+      if (awaitsApproval(client)) {
+        const message = t('clientAwaitingApproval', { name: client?.name ?? clientId });
+        const table = kind === 'invoices' ? db.pendingInvoices : db.quotes;
+        await table.update(document.id, {
+          sync_status: 'failed',
+          sync_error: message,
+          client_sync_attempts: (document.client_sync_attempts || 0) + 1,
+          last_sync_attempt_at: nowIso(),
+        });
+        failures.push(message);
+        continue;
+      }
+
+      ready.push({ ...document, client_id: clientId });
     } catch (error) {
       const message = axios.isAxiosError(error)
         ? error.response?.data?.message || t('clientSyncConnection')

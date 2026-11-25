@@ -9,6 +9,12 @@ import { canPickSeller, defaultSeller, readSellerSettings } from '../../lib/sell
 import { changeFor } from '../../lib/collections';
 import { cents } from '../../lib/money';
 import { canModifyLocally } from '../../lib/sync_retry';
+import {
+  mayCreateInvoice, mayCreateQuote, mayDeepDiscount, mayDiscount, maySellBelowCost, mayTakePayment,
+  readPermissions,
+} from '../../lib/permissions';
+import { linesOverDiscountThreshold, typedDiscountCeiling } from '../../lib/line_discounts';
+import { awaitsApproval } from '../../lib/client_approval';
 import { nowIso } from '../../lib/clock';
 import { registerTill, registerTrigger } from '../../lib/qa_bridge';
 import { catalogBelongsToAnotherStore } from '../../lib/store_catalog';
@@ -142,36 +148,6 @@ const InvoiceItemRow = ({ item, t }: { item: any, t: any }) => {
  */
 const QUOTE_VALIDITY_DAYS = 15;
 
-const hasDeepDiscountPermission = (user: any): boolean =>
-  user?.permissions?.includes('invoices:apply_deep_discount') === true ||
-  user?.can_deep_discount === true;
-
-/**
- * Whether the signed-in user may sell a line for less than it cost.
- *
- * Its own right, apart from discounting deeply: deep discount lifts the
- * tenant's approval threshold and this one lifts the cost floor, and holding
- * either never grants the other (`LineCostFloor::mayWaive` on the server,
- * pinned there by `SellingBelowCostIsItsOwnPermissionTest`). The push applies
- * no cost floor of its own, so whatever the floor lets through here is stored.
- */
-const hasSellBelowCostPermission = (user: any): boolean =>
-  user?.permissions?.includes('invoices:sell_below_cost') === true ||
-  user?.can_sell_below_cost === true;
-
-/**
- * Whether the signed-in user may discount a line at all.
- *
- * `invoices:apply_deep_discount` only lifts the tenant's approval threshold, so
- * reading it alone left the base right unchecked: a seller holding neither
- * permission was still offered every preset rate up to the threshold, and the
- * sync endpoint stored what they chose. Deep discount implies the base right,
- * so a role granted only the stronger permission keeps working.
- */
-const hasDiscountPermission = (user: any): boolean =>
-  user?.permissions?.includes('invoices:apply_discount') === true ||
-  hasDeepDiscountPermission(user);
-
 const isTauri = () => {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 };
@@ -278,6 +254,10 @@ export default function DesktopPOS() {
 
   // App Configurations & Price Lists
   const appConfig = useLiveQuery(async () => (await db.syncState.get('config'))?.value ?? null);
+  const heldPermissions = useMemo(() => readPermissions(appConfig, currentUser), [appConfig, currentUser]);
+  const canCollect = mayTakePayment(heldPermissions);
+  const canSellHere = mayCreateInvoice(heldPermissions);
+  const canQuoteHere = mayCreateQuote(heldPermissions);
   const [selectedPriceListId, setSelectedPriceListId] = useState<string>('');
   const priceLists = useLiveQuery(() => db.priceLists.toArray()) || [];
   const priceListProducts = useLiveQuery(
@@ -868,10 +848,10 @@ export default function DesktopPOS() {
       discount_enabled: invoicesSettings.discount_enabled ?? true,
       discount_applies_to: invoicesSettings.discount_applies_to ?? 'listing_price',
       current_store_id: activeStore?.id || null,
-      can_deep_discount: hasDeepDiscountPermission(currentUser),
-      can_sell_below_cost: hasSellBelowCostPermission(currentUser),
+      can_deep_discount: mayDeepDiscount(heldPermissions),
+      can_sell_below_cost: maySellBelowCost(heldPermissions),
     };
-  }, [appConfig, activeStore, currentUser]);
+  }, [appConfig, activeStore, heldPermissions]);
 
   const getPricingCalculatorForProducts = (productsList: LocalProduct[]) => {
     const productsMap = new Map();
@@ -1057,8 +1037,8 @@ export default function DesktopPOS() {
   // percentage-only, unrestricted, no-preset, no-approval-threshold input
   // regardless of what the tenant actually configured server-side.
   const invoicesSettings = appConfig?.module_settings?.invoices || appConfig?.invoices || {};
-  const canApplyDeepDiscount = hasDeepDiscountPermission(currentUser);
-  const canApplyDiscount = hasDiscountPermission(currentUser);
+  const canApplyDeepDiscount = mayDeepDiscount(heldPermissions);
+  const canApplyDiscount = mayDiscount(heldPermissions);
   const discountUiEnabled = (invoicesSettings.discount_enabled ?? false) && canApplyDiscount;
   const discountType: 'percentage' | 'fixed' = invoicesSettings.discount_type === 'fixed' ? 'fixed' : 'percentage';
   const discountApprovalThreshold: number | null = invoicesSettings.discount_approval_threshold ?? null;
@@ -1096,10 +1076,16 @@ export default function DesktopPOS() {
   const registerMode = cashManagementEnabled(appConfig);
   const registerCashAccountId = registerCashAccount(paymentConfig, cashRegister);
   const cashAccountId = registerMode ? registerCashAccountId : (boundPaymentAccounts[paymentConfig.cash_method || ''] ?? null);
+  // No tender is offered to a user who may not take payment: the push refuses
+  // the whole sale over an embedded payment they are not entitled to, so the
+  // sale goes unpaid for a cashier to collect instead (decision 7, `D §7.1`).
   const availablePaymentMethods = useMemo(
-    () => getAvailablePaymentMethods(paymentConfig).filter(method => method.value !== paymentConfig.cash_method || cashAccountId !== null),
-    [paymentConfig, cashAccountId],
+    () => canCollect
+      ? getAvailablePaymentMethods(paymentConfig).filter(method => method.value !== paymentConfig.cash_method || cashAccountId !== null)
+      : [],
+    [canCollect, paymentConfig, cashAccountId],
   );
+  const takingPayment = availablePaymentMethods.length > 0;
   const selectedPaymentMethod = availablePaymentMethods.find(method => method.value === paymentMethod);
   const selectedAccountId = paymentMethod === paymentConfig.cash_method ? cashAccountId : checkoutAccountId;
   const isCashSale = Boolean(paymentConfig.cash_method) && paymentMethod === paymentConfig.cash_method;
@@ -1112,7 +1098,6 @@ export default function DesktopPOS() {
   }, [sellerSettings, selectedClientId, clientSellerId, clientSellerType]);
   const selectedSeller = sellerSettings.sellers.find(option => option.id === sellerId)
     ?? (sellerSettings.defaultForCurrentUser?.id === sellerId ? sellerSettings.defaultForCurrentUser : null);
-  const canCollect = Array.isArray(currentUser?.permissions) && currentUser.permissions.includes('invoices:add_payment');
 
   // The register can be closed or handed over from the web; a terminal that kept selling
   // into it would only find out when its sales synced as late cash.
@@ -1239,6 +1224,17 @@ export default function DesktopPOS() {
 
   const totals = calculateTotals();
 
+  // Lines whose whole discount is over the tenant's approval threshold. A
+  // pricing rule can put a line here on its own, which no cap on the cashier's
+  // input can prevent, so the cart has to refuse rather than the sync.
+  const overDiscountedLines = linesOverDiscountThreshold(
+    totals.items ?? [],
+    discountApprovalThreshold,
+    canApplyDeepDiscount,
+  );
+
+  const billingClientAwaitsApproval = awaitsApproval(clients.find(client => client.id === selectedClientId));
+
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     return registerTill({
@@ -1338,19 +1334,17 @@ export default function DesktopPOS() {
    * The largest discount this user may put on a line, in whichever unit the
    * tenant bills discounts.
    *
-   * The preset dropdown carries the approval threshold in percentage mode, but
-   * the fixed-amount input never consulted it, so the threshold did not exist
-   * at all for a tenant billing in amounts. The ceiling is measured against
-   * `quantity * unit_price`, the same basis the backend validates on.
+   * Measured on what the whole line will be discounted by, pricing rules
+   * included, because that is the figure both servers test: a line a rule had
+   * already taken 15% off plus a typed 20% was allowed here and refused at sync
+   * `invalid`, which is not retryable.
    */
-  const lineDiscountCeiling = (productId: string): number | null => {
-    if (canApplyDeepDiscount || !discountApprovalThreshold) return null;
-    if (discountType === 'percentage') return discountApprovalThreshold;
-
-    const computed = totals.items?.find((line: any) => line.product_id === productId);
-    const gross = Number(computed?.quantity ?? 0) * Number(computed?.unit_price ?? 0);
-    return gross > 0 ? (gross * discountApprovalThreshold) / 100 : null;
-  };
+  const lineDiscountCeiling = (productId: string): number | null => typedDiscountCeiling(
+    totals.items?.find((line: any) => line.product_id === productId),
+    discountApprovalThreshold,
+    discountType,
+    canApplyDeepDiscount,
+  );
 
   const setLineDiscount = (productId: string, value: number) => {
     const ceiling = lineDiscountCeiling(productId);
@@ -1886,9 +1880,12 @@ export default function DesktopPOS() {
       discountAmount: totals.discountAmount,
       taxAmount: totals.taxAmount,
       total: totals.total,
-      paymentMethodLabel: selectedPaymentMethod?.label || paymentMethod,
-      tenderedAmount: isCashSale && cashTendered.trim() !== '' ? Number(cashTendered) : null,
-      changeAmount: isCashSale ? changeFor(totals.total, cashTendered) : null,
+      paymentMethodLabel: takingPayment ? (selectedPaymentMethod?.label || paymentMethod) : '',
+      // The balance pair the renderer already prints when either figure is set,
+      // so a receipt for money the till did not take says what is still owed.
+      ...(takingPayment ? {} : { paidAmount: 0, balanceAmount: totals.total }),
+      tenderedAmount: takingPayment && isCashSale && cashTendered.trim() !== '' ? Number(cashTendered) : null,
+      changeAmount: takingPayment && isCashSale ? changeFor(totals.total, cashTendered) : null,
       sequence: sequence ?? null,
       isProvisional,
     }, receiptLabels());
@@ -1897,12 +1894,25 @@ export default function DesktopPOS() {
   const handleCheckoutSubmit = async () => {
     if (checkoutInFlightRef.current) return;
     if (cart.length === 0 || catalogIsForAnotherStore) return;
+    if (!canSellHere) {
+      setToast({ message: t('invoiceCreateNotPermitted'), type: 'error' });
+      return;
+    }
     if (!selectedClientId) {
       setToast({ message: t('billingClientRequired'), type: 'error' });
       setIsBillingDropdownOpen(true);
       return;
     }
-    if (!selectedPaymentMethod || !validCheckoutAccount) {
+    if (billingClientAwaitsApproval) {
+      setToast({ message: t('clientAwaitingApprovalBlocked'), type: 'error' });
+      setIsBillingDropdownOpen(true);
+      return;
+    }
+    if (overDiscountedLines.length > 0) {
+      setToast({ message: t('discountThresholdBlocked', { count: overDiscountedLines.length }), type: 'error' });
+      return;
+    }
+    if (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) {
       setToast({ message: t('paymentSelectionRequired'), type: 'error' });
       return;
     }
@@ -1957,10 +1967,13 @@ export default function DesktopPOS() {
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
         price_list_id: selectedPriceListId || null,
-        payment_method: paymentMethod,
-        payment_account_id: selectedAccountId,
+        payment_method: takingPayment ? paymentMethod : '',
+        // No account is what makes the push omit the `payment` object, which is
+        // how an unpaid sale reaches `/sync/pending-collections` for a cashier
+        // to collect.
+        payment_account_id: takingPayment ? selectedAccountId : null,
         cash_session_id: registerMode ? (existingInvoice?.cash_session_id || cashRegister?.id || null) : null,
-        cash_tendered: isCashSale && cashTendered.trim() !== '' ? Number(cashTendered) : null,
+        cash_tendered: takingPayment && isCashSale && cashTendered.trim() !== '' ? Number(cashTendered) : null,
         salesman_id: selectedSeller?.id ?? null,
         salesman_type: selectedSeller?.type ?? null,
         salesman_name: selectedSeller?.name ?? null,
@@ -2060,6 +2073,18 @@ export default function DesktopPOS() {
   // Save active cart as a local offline customer Quote
   const handleCreateQuote = async () => {
     if (cart.length === 0) return;
+    if (!canQuoteHere) {
+      setToast({ message: t('quoteCreateNotPermitted'), type: 'error' });
+      return;
+    }
+    if (billingClientAwaitsApproval) {
+      setToast({ message: t('clientAwaitingApprovalBlocked'), type: 'error' });
+      return;
+    }
+    if (overDiscountedLines.length > 0) {
+      setToast({ message: t('discountThresholdBlocked', { count: overDiscountedLines.length }), type: 'error' });
+      return;
+    }
 
     try {
       const quoteId = 'q-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
@@ -2495,7 +2520,20 @@ export default function DesktopPOS() {
         <div className="flex-1 flex overflow-hidden">
           
           {/* TAB 1: CHECKOUT / REGISTER */}
-          {activeTab === 'checkout' && (
+          {/* A seller who may neither invoice nor quote has nothing usable on
+              this screen: the push would refuse every document they completed,
+              so the tab says why instead of taking a cart first. */}
+          {activeTab === 'checkout' && !canSellHere && !canQuoteHere && (
+            <div className="flex-1 flex items-center justify-center p-10">
+              <div role="alert" className="max-w-md flex flex-col items-center gap-3 rounded-2xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-6 py-8 text-center">
+                <AlertCircle className="w-7 h-7 text-amber-600 dark:text-amber-400" />
+                <h2 className="text-sm font-bold text-amber-800 dark:text-amber-300">{t('sellingNotPermittedTitle')}</h2>
+                <p className="text-xs font-medium text-amber-700 dark:text-amber-400">{t('sellingNotPermittedBody')}</p>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'checkout' && (canSellHere || canQuoteHere) && (
             <div className="flex-1 grid grid-cols-12 overflow-hidden w-full h-full">
               {/* Left Column: Catalog Search, category pills, and products grid */}
               <section className="col-span-8 flex flex-col border-r border-zinc-200 dark:border-zinc-900 bg-zinc-100/10 dark:bg-zinc-950/20 overflow-hidden">
@@ -2650,13 +2688,19 @@ export default function DesktopPOS() {
                           <button
                             type="button"
                             role="menuitem"
-                            disabled={cart.length === 0}
+                            disabled={cart.length === 0 || !canQuoteHere}
+                            title={canQuoteHere ? undefined : t('quoteCreateNotPermitted')}
                             onClick={() => { setCartMenuOpen(false); handleCreateQuote(); }}
                             className="w-full px-3 py-2.5 flex items-center gap-2 text-xs font-bold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer text-left"
                           >
                             <FileText className="w-3.5 h-3.5 shrink-0" />
                             {t('saveQuoteButton')}
                           </button>
+                          {!canQuoteHere && (
+                            <p role="status" className="px-3 pb-2 text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                              {t('quoteCreateNotPermitted')}
+                            </p>
+                          )}
                           <button
                             type="button"
                             role="menuitem"
@@ -3060,7 +3104,16 @@ export default function DesktopPOS() {
                     <p role="status" className="text-[11px] text-amber-700 dark:text-amber-400">{t('registerNoneCashDisabled')}</p>
                   )}
 
-                  {/* Payment Mode Selector */}
+                  {/* Payment Mode Selector — only for a user who may take the
+                      money and has somewhere to put it. Without either, the
+                      sale is recorded unpaid and collected later. */}
+                  {!takingPayment && (
+                    <p role="status" className="rounded-xl border border-sky-300 dark:border-sky-900 bg-sky-50 dark:bg-sky-950/40 px-3 py-2 text-[11px] font-bold text-sky-800 dark:text-sky-300">
+                      {canCollect ? t('saleUnpaidNoAccount') : t('saleUnpaidNoPermission')}
+                    </p>
+                  )}
+
+                  {takingPayment && (
                   <div className="flex flex-col gap-1.5">
                     <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('paymentChannelLabel')}</label>
                     <div className="grid grid-cols-2 gap-2">
@@ -3076,11 +3129,9 @@ export default function DesktopPOS() {
                           {method.label}
                         </button>
                       ))}
-                      {availablePaymentMethods.length === 0 && (
-                        <p role="alert" className="col-span-2 text-xs text-amber-600">{t('paymentSelectionRequired')}</p>
-                      )}
                     </div>
                   </div>
+                  )}
 
 
                   {selectedPaymentMethod && paymentMethod !== paymentConfig.cash_method && (
@@ -3143,9 +3194,27 @@ export default function DesktopPOS() {
                         <span>{t('billingClientRequired')}</span>
                       </div>
                     )}
+                    {!canSellHere && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('invoiceCreateNotPermitted')}</span>
+                      </div>
+                    )}
+                    {billingClientAwaitsApproval && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('clientAwaitingApprovalBlocked')}</span>
+                      </div>
+                    )}
+                    {overDiscountedLines.length > 0 && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('discountThresholdBlocked', { count: overDiscountedLines.length })}</span>
+                      </div>
+                    )}
                     <button
                       onClick={handleCheckoutSubmit}
-                      disabled={checkoutBusy || cart.length === 0 || !selectedClientId || overstockedLines.length > 0 || catalogIsForAnotherStore || totals.failed || !selectedPaymentMethod || !validCheckoutAccount || (isCashSale && changeFor(totals.total, cashTendered) === null)}
+                      disabled={checkoutBusy || cart.length === 0 || !canSellHere || !selectedClientId || billingClientAwaitsApproval || overstockedLines.length > 0 || overDiscountedLines.length > 0 || catalogIsForAnotherStore || totals.failed || (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) || (takingPayment && isCashSale && changeFor(totals.total, cashTendered) === null)}
                       className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
                     >
                       {checkoutBusy ? (
@@ -3156,7 +3225,7 @@ export default function DesktopPOS() {
                       ) : (
                         <>
                           <Receipt className="w-4 h-4" />
-                          {t('payPrintButton')} ({totals.total.toFixed(2)})
+                          {takingPayment ? t('payPrintButton') : t('recordUnpaidButton')} ({totals.total.toFixed(2)})
                         </>
                       )}
                     </button>

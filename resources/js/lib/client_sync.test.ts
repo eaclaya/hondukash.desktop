@@ -104,6 +104,64 @@ describe('offline client dependencies', () => {
     expect(state.clients.has('c-local-one')).toBe(true);
   });
 
+  /**
+   * The invoice push refuses a pending client's sale `invalid`, which is not
+   * retryable, so sending it spends the sale. Approving the client makes the
+   * identical push succeed, which is why the hold has to be one the sweep comes
+   * back to rather than a verdict.
+   */
+  it('holds a sale whose client came back pending, and keeps the client to be sold to later', async () => {
+    vi.mocked(api.post).mockResolvedValue({
+      data: { id_mappings: { 'c-local-one': 'server-client' }, approval_statuses: { 'c-local-one': 'pending' } },
+    });
+    const invoice = { id: 'sale', store_id: 'store', client_id: 'c-local-one' };
+    state.invoices.set(invoice.id, invoice);
+
+    const result = await prepareDocumentClients([invoice], 'invoices');
+
+    expect(result.ready).toEqual([]);
+    expect(result.failures).toEqual(['clientAwaitingApproval']);
+    expect(state.clients.get('server-client')).toMatchObject({ approval_status: 'pending' });
+    const after = state.invoices.get('sale');
+    expect(after).toMatchObject({ client_id: 'server-client', sync_status: 'failed' });
+    expect(after.sync_attempts).toBeUndefined();
+    expect(isDueForRetry(after, Date.parse(after.last_sync_attempt_at) + 30_000)).toBe(true);
+  });
+
+  it('sends the held sale once a later pull shows the client active', async () => {
+    const invoice = { id: 'sale', store_id: 'store', client_id: 'server-client', sync_status: 'failed', client_sync_attempts: 1 };
+    state.invoices.set(invoice.id, invoice);
+    state.clients.set('server-client', { id: 'server-client', name: 'Cliente', approval_status: 'pending' });
+
+    expect((await prepareDocumentClients([invoice], 'invoices')).ready).toEqual([]);
+
+    state.clients.set('server-client', { id: 'server-client', name: 'Cliente', is_active: true });
+
+    expect((await prepareDocumentClients([invoice], 'invoices')).ready).toEqual([invoice]);
+  });
+
+  it('holds a quote for a pending client on the quotes table', async () => {
+    const quote = { id: 'quote', store_id: 'store', client_id: 'server-client' };
+    state.quotes.set(quote.id, quote);
+    state.clients.set('server-client', { id: 'server-client', name: 'Cliente', approval_status: 'pending' });
+
+    expect((await prepareDocumentClients([quote], 'quotes')).ready).toEqual([]);
+    expect(state.quotes.get('quote')).toMatchObject({ sync_status: 'failed', sync_error: 'clientAwaitingApproval' });
+  });
+
+  it('sends a sale whose client came back approved', async () => {
+    vi.mocked(api.post).mockResolvedValue({
+      data: { id_mappings: { 'c-local-one': 'server-client' }, approval_statuses: { 'c-local-one': 'approved' } },
+    });
+    const invoice = { id: 'sale', store_id: 'store', client_id: 'c-local-one' };
+    state.invoices.set(invoice.id, invoice);
+
+    const result = await prepareDocumentClients([invoice], 'invoices');
+
+    expect(result.ready).toEqual([{ ...invoice, client_id: 'server-client' }]);
+    expect(state.clients.get('server-client')).toMatchObject({ approval_status: 'approved' });
+  });
+
   it('never replaces a missing client with another customer', async () => {
     await expect(resolveClientId('c-local-missing', 'store')).rejects.toThrow();
     expect(api.post).not.toHaveBeenCalled();
