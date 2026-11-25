@@ -188,6 +188,28 @@ export function offeredCreditDays(terms: CreditTerms, held: PermissionSet): numb
   return held.holds(SET_CREDIT_DAYS) ? terms.terms : [terms.defaultTerm];
 }
 
+/**
+ * The term a sale starts on when a document type asks for one of its own.
+ *
+ * `TypeDefaults::forForm` sends `due_in_days` for a type that defaults to
+ * credit, and `/sync/invoices` applies no type defaults at all — so the device
+ * applies it, and only where the seller may actually sell it. A term this
+ * seller may not choose falls back to the company's default rather than being
+ * preselected and then refused `credit_days_invalid` at the push, which is not
+ * retryable.
+ */
+export function creditTermFor(terms: CreditTerms, held: PermissionSet, wanted: number | null): number | null {
+  const days = wholeNumber(wanted);
+
+  if (days === null || days < 1) return terms.defaultTerm;
+
+  const allowed = mayTypeAnyCreditDay(terms, held)
+    ? acceptsCreditTerm(terms, days)
+    : offeredCreditDays(terms, held).includes(days);
+
+  return allowed ? days : terms.defaultTerm;
+}
+
 /** Whether the seller may name a due date of their own, within `1…maxTerm`. */
 export function mayTypeAnyCreditDay(terms: CreditTerms, held: PermissionSet): boolean {
   return terms.known && terms.exactDueDate && held.holds(SET_CREDIT_DAYS);

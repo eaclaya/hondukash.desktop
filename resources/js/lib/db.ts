@@ -229,6 +229,15 @@ export interface PendingInvoice {
   client_name?: string | null;
   client_tax_id?: string | null;
   /**
+   * The sale type this document is filed under, when it is not the system one.
+   *
+   * Absent *is* the system invoice type — `AppSyncService::pushedInvoiceType`
+   * resolves an absent id to `InvoiceType::systemDefault()` — so a plain sale
+   * carries nothing here and a terminal holding a stale configuration never
+   * names a type it did not have to name. Read through `invoice_types.ts`.
+   */
+  invoice_type_id?: string | null;
+  /**
    * The document's own tags, which a pricing rule may key on
    * (`ConditionEvaluator` reads `invoice.tags`), so they belong to the priced
    * figures and have to survive every restore of the cart. Read through

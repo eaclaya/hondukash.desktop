@@ -244,3 +244,19 @@ describe('the tags a pushed document carries', () => {
     expect(pushed(sale()).tags).toEqual([]);
   });
 });
+
+describe('the sale type a pushed document is filed under', () => {
+  it('names a custom type, which the server files and numbers the document under', () => {
+    expect(pushed(sale({ invoice_type_id: 'type-remission' })).invoice_type_id).toBe('type-remission');
+  });
+
+  /**
+   * An absent id is how a document names the system invoice type
+   * (`AppSyncService::pushedInvoiceType`), and an id the server cannot find
+   * refuses the whole document `invalid` — so a plain sale names nothing.
+   */
+  it('sends no id for a plain sale rather than naming the system type', () => {
+    expect('invoice_type_id' in pushed(sale())).toBe(false);
+    expect('invoice_type_id' in pushed(sale({ invoice_type_id: null }))).toBe(false);
+  });
+});

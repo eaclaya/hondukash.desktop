@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   acceptsCreditTerm, addDays, availableCreditEstimate, billingClientFor, creditDaysBetween,
-  creditRefusalMessage, creditSaleRefusal, dueDateFor, mayOfferCredit, mayTypeAnyCreditDay,
+  creditRefusalMessage, creditSaleRefusal, creditTermFor, dueDateFor, mayOfferCredit, mayTypeAnyCreditDay,
   missingCreditContactFields, offeredCreditDays, postsToAccountNow, readCreditTerms, reservedCredit,
   spendableCredit,
   type CreditClient, type CreditRefusal, type CreditTerms, type QueuedCreditSale,
@@ -440,5 +440,38 @@ describe('the refusal the cashier reads', () => {
   it('spells out the missing contact fields in the cashier language', () => {
     expect(message({ reason: 'contact_details_missing', fields: ['phone', 'address'] }))
       .toBe('creditContactRequired:{"fields":"creditFieldPhone, creditFieldAddress"}');
+  });
+});
+
+describe('the term a document type asks for', () => {
+  const terms = readCreditTerms({ invoices: { credit: { terms: [15, 30, 45], default: 30 } } });
+
+  it('starts a sale on the type own term when the seller may choose days', () => {
+    expect(creditTermFor(terms, held(), 45)).toBe(45);
+  });
+
+  /**
+   * The server holds a seller without `invoices:set_credit_days` to
+   * `CreditSettings::defaultTerm()` and refuses any other number of days, so
+   * preselecting the type's own term would propose a refused sale.
+   */
+  it('falls back to the company default for a seller who may not choose days', () => {
+    expect(creditTermFor(terms, held(['invoices:set_payment_type']), 45)).toBe(30);
+  });
+
+  it('falls back to the company default for a term the company does not offer', () => {
+    expect(creditTermFor(terms, held(), 60)).toBe(30);
+  });
+
+  it('falls back to the company default when the type asks for no term at all', () => {
+    expect(creditTermFor(terms, held(), null)).toBe(30);
+    expect(creditTermFor(terms, held(), 0)).toBe(30);
+  });
+
+  it('takes any day within the ceiling where the company lets a date be named', () => {
+    const exact = readCreditTerms({ invoices: { credit: { terms: [15, 30], default: 30, exactDueDate: true } } });
+
+    expect(creditTermFor(exact, held(), 22)).toBe(22);
+    expect(creditTermFor(exact, held(), 40)).toBe(30);
   });
 });

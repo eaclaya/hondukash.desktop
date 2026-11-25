@@ -40,6 +40,10 @@ import type { PendingInvoice } from './db';
  * terminal's: the server would default it to `TenantTime::today()` and stores
  * whatever is sent instead, so the calendar has to be passed in rather than
  * read from a clock here.
+ *
+ * A sixth is the sale type, which is sent only when it is not the system one:
+ * an absent `invoice_type_id` *is* the system invoice type, while an id the
+ * server cannot find refuses the document `invalid`.
  */
 export function pushedInvoicePayload(invoice: PendingInvoice, calendar: TenantCalendar): Record<string, unknown> {
   const issueDate = businessDate(invoice.created_at, calendar);
@@ -59,6 +63,7 @@ export function pushedInvoicePayload(invoice: PendingInvoice, calendar: TenantCa
     tax_amount: invoice.tax_amount,
     discount_amount: invoice.discount_amount,
     price_list_id: invoice.price_list_id ?? null,
+    ...(invoice.invoice_type_id ? { invoice_type_id: invoice.invoice_type_id } : {}),
     tags: documentTags(invoice.tags),
     total: invoice.total,
     occurred_at: invoice.created_at,

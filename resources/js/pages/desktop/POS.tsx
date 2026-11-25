@@ -17,12 +17,16 @@ import {
   committedTypedPrice, linesPinnedWithoutRight, linesUnderCostFloor, typedPriceShown,
 } from '../../lib/typed_price';
 import {
-  CASH, CREDIT, billingClientFor, creditRefusalMessage, creditSaleRefusal, dueDateFor, mayOfferCredit,
+  CASH, CREDIT, billingClientFor, creditRefusalMessage, creditSaleRefusal, creditTermFor, dueDateFor, mayOfferCredit,
   mayTypeAnyCreditDay, offeredCreditDays, postsToAccountNow, readCreditTerms, reservedCredit,
   spendableCredit, type PaymentType, type QueuedCreditSale,
 } from '../../lib/credit';
 import { businessDate, clockIsBehindBusinessDay, readTenantCalendar } from '../../lib/issue_date';
 import { documentTags, offeredDocumentTags } from '../../lib/document_tags';
+import {
+  chosenInvoiceType, invoiceTypeById, pushedInvoiceTypeId, readInvoiceTypes, sellableInvoiceTypes,
+  takesStockAtCreation,
+} from '../../lib/invoice_types';
 import { lineStock, productReserved, refusingShortfalls, reservedShortfalls, stockShortfalls, type StockLevel, type StockLine } from '../../lib/stock';
 import { linesOverDiscountThreshold, typedDiscountCeiling } from '../../lib/line_discounts';
 import { awaitsApproval } from '../../lib/client_approval';
@@ -323,11 +327,29 @@ export default function DesktopPOS() {
   const canSellBelowCost = maySellBelowCost(heldPermissions);
   // Which store the stored configuration — and so the permission array in it — was pulled for.
   const configStoreId = useLiveQuery(async () => (await db.syncState.get('config_store_id'))?.value ?? null, [], undefined);
-  // Whether this cashier may type a line price, for the store this terminal is selling in.
-  const priceEditingOffered = mayTypePrice(heldPermissions, {
+  // The store the rights on hand were resolved for, against the store being sold in. Every
+  // right is held per store, so anything a right alone cannot settle is asked of this.
+  const permissionScope = {
     permissionsStoreId: configStoreId,
     activeStoreId: activeStore?.id ?? null,
-  });
+  };
+  // Whether this cashier may type a line price, for the store this terminal is selling in.
+  const priceEditingOffered = mayTypePrice(heldPermissions, permissionScope);
+  /**
+   * The sale type this document is. Null is the system invoice type, which is
+   * what every sale this terminal rang used to be.
+   */
+  const [invoiceTypeId, setInvoiceTypeId] = useState<string | null>(null);
+
+  // The sale types this user may raise, and the one this sale is. The server
+  // already filtered the list by `documents.<code>:create` for the store the
+  // configuration was pulled for; it is filtered again here because the rights
+  // are re-read on every sync and a type withdrawn mid-shift is refused
+  // `rejected` at the push, with the receipt already printed (gap A4).
+  const invoiceTypes = useMemo(() => readInvoiceTypes(appConfig), [appConfig]);
+  const sellableTypes = sellableInvoiceTypes(invoiceTypes, heldPermissions, permissionScope);
+  const saleType = chosenInvoiceType(invoiceTypes, invoiceTypeId, heldPermissions, permissionScope);
+
   const [selectedPriceListId, setSelectedPriceListId] = useState<string>('');
   const priceLists = useLiveQuery(() => db.priceLists.toArray()) || [];
   const priceListProducts = useLiveQuery(
@@ -531,6 +553,7 @@ export default function DesktopPOS() {
   }, [cart.map(item => `${item.product.id}:${item.quantity}`).join(','), editingInvoiceId], new Map<string, StockLevel>());
 
   const lineAvailableStock = (item: CartItem): number | null => {
+    if (!takesStockAtCreation(saleType)) return null;
     if (Number(item.product.is_service) === 1) return null;
     const level = cartStock.get(item.product.id);
     return level ? lineStock(level).sellable : null;
@@ -542,7 +565,14 @@ export default function DesktopPOS() {
   // reserved is asked about at the charge: the reservation is as old as the
   // last sync and is released on the server without this terminal hearing, so
   // refusing on it would refuse sales there is no reason to refuse.
-  const cartShortfalls = stockShortfalls(stockLinesFor(cart), cartStock);
+  //
+  // A type that does not move stock as it is created is not measured against
+  // it at all: `validateInvoiceData` validates stock only for one that does,
+  // and the web leaves it to a later step, so refusing here would refuse at
+  // the counter sales both sides take.
+  const cartShortfalls = takesStockAtCreation(saleType)
+    ? stockShortfalls(stockLinesFor(cart), cartStock)
+    : [];
   const overstockedLines = refusingShortfalls(cartShortfalls);
   const reservedLines = reservedShortfalls(cartShortfalls);
 
@@ -580,6 +610,7 @@ export default function DesktopPOS() {
         if (typeof stored.priceListId === 'string') setSelectedPriceListId(stored.priceListId);
         if (stored.priceListTouched) priceListTouchedRef.current = true;
         setSaleTags(documentTags(stored.tags));
+        if (typeof stored.invoiceTypeId === 'string') setInvoiceTypeId(stored.invoiceTypeId);
         if (typeof stored.editingInvoiceId === 'string') setEditingInvoiceId(stored.editingInvoiceId);
         if (typeof stored.saleKey === 'string') saleKeyRef.current = stored.saleKey;
       } finally {
@@ -640,12 +671,13 @@ export default function DesktopPOS() {
         clientTaxId: typedClientTaxId,
         priceListId: selectedPriceListId,
         priceListTouched: priceListTouchedRef.current,
+        invoiceTypeId,
         tags: saleTags,
         editingInvoiceId,
         saleKey: saleKeyRef.current,
       },
     });
-  }, [cart, selectedClientId, typedClientName, typedClientTaxId, selectedPriceListId, saleTags, editingInvoiceId, currentUser?.id]);
+  }, [cart, selectedClientId, typedClientName, typedClientTaxId, selectedPriceListId, invoiceTypeId, saleTags, editingInvoiceId, currentUser?.id]);
 
   /**
    * Keep the chosen client pointing at a record that still exists.
@@ -1358,6 +1390,35 @@ export default function DesktopPOS() {
   // shows no tag field at all: a tag that no rule answers to prices nothing.
   const offeredTags = useMemo(() => offeredDocumentTags(mappedRules), [mappedRules]);
 
+  /**
+   * Choose the kind of document this sale is, and take the type's defaults with it.
+   *
+   * `/sync/invoices` applies none of them — `TypeDefaults::fill` runs on the
+   * web's own routes only — so the price list, the payment type and the term
+   * are applied here or nowhere. The default price list is treated as a pick
+   * the cashier made: it outranks the client's list, exactly as a list chosen
+   * by hand does, or switching client would silently reprice the sale off the
+   * type's own list.
+   */
+  const chooseInvoiceType = (id: string) => {
+    setInvoiceTypeId(id || null);
+
+    const defaults = invoiceTypeById(invoiceTypes, id)?.defaults;
+    if (!defaults) return;
+
+    if (defaults.price_list_id) {
+      priceListTouchedRef.current = true;
+      setSelectedPriceListId(defaults.price_list_id);
+    }
+
+    if (defaults.payment_type === CREDIT && mayOfferCredit(creditTerms, heldPermissions)) {
+      setPaymentType(CREDIT);
+      setCreditDays(creditTermFor(creditTerms, heldPermissions, defaults.due_in_days));
+    } else if (defaults.payment_type === CASH) {
+      setPaymentType(CASH);
+    }
+  };
+
   const toggleSaleTag = (tag: string) =>
     setSaleTags(prev => (prev.includes(tag) ? prev.filter(entry => entry !== tag) : [...prev, tag]));
 
@@ -1513,7 +1574,7 @@ export default function DesktopPOS() {
         days: creditDays,
         total: totals.total,
         reserved: creditReserved,
-        postsNow: postsToAccountNow(appConfig),
+        postsNow: postsToAccountNow(appConfig, saleType?.id ?? null),
       })
     : null;
 
@@ -1734,6 +1795,7 @@ export default function DesktopPOS() {
     setTypedClientName('');
     setTypedClientTaxId('');
     setSaleTags([]);
+    setInvoiceTypeId(null);
     setEditedDocument(null);
     priceListTouchedRef.current = false;
     saleKeyRef.current = null;
@@ -1775,6 +1837,7 @@ export default function DesktopPOS() {
     setTypedClientName(invoice.client_name ?? '');
     setTypedClientTaxId(invoice.client_tax_id ?? '');
     setSaleTags(documentTags(invoice.tags));
+    setInvoiceTypeId(invoice.invoice_type_id ?? null);
     setPaymentMethod(canonicalPaymentMethod(invoice.payment_method));
     setPaymentType(invoice.payment_type === CREDIT ? CREDIT : CASH);
     setCreditDays(invoice.credit_days ?? null);
@@ -1996,6 +2059,7 @@ export default function DesktopPOS() {
       clientName: clientsById.get(selectedClientId)?.name ?? null,
       typedClientName: typedClientName,
       typedClientTaxId: typedClientTaxId,
+      invoiceTypeId,
       tags: saleTags,
       priceListId: selectedPriceListId,
       total: totals.total,
@@ -2032,6 +2096,7 @@ export default function DesktopPOS() {
     setTypedClientName(typeof held.typedClientName === 'string' ? held.typedClientName : '');
     setTypedClientTaxId(typeof held.typedClientTaxId === 'string' ? held.typedClientTaxId : '');
     setSaleTags(documentTags(held.tags));
+    setInvoiceTypeId(typeof held.invoiceTypeId === 'string' ? held.invoiceTypeId : null);
     setSelectedPriceListId(held.priceListId || '');
     await db.syncState.put({ key: 'heldCarts', value: heldCarts.filter((h: any) => h.id !== heldId) });
 
@@ -2381,7 +2446,7 @@ export default function DesktopPOS() {
 
       if (held.length > 0) {
         const names = held.map(short => short.name).slice(0, 3).join(', ');
-        if (!window.confirm(t('stockReservedConfirm', { items: names, count: held.length }))) return;
+        if (!window.confirm(t('stockReservedConfirm', { items: names }))) return;
       }
 
       const existingInvoice = editingInvoiceId ? await db.pendingInvoices.get(editingInvoiceId) : undefined;
@@ -2395,6 +2460,7 @@ export default function DesktopPOS() {
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
         price_list_id: selectedPriceListId || null,
+        invoice_type_id: pushedInvoiceTypeId(saleType),
         tags: documentTags(saleTags),
         payment_method: takingPayment ? paymentMethod : '',
         payment_type: isCreditSale ? CREDIT : CASH,
@@ -3635,6 +3701,28 @@ export default function DesktopPOS() {
                         )}
                         {sellerSettings.sellers.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
                       </select>
+                    </label>
+                  )}
+
+                  {/* What kind of document this sale is. Offered only where the
+                      tenant has more than one sellable type and this cashier
+                      may raise it; the system invoice type is what a terminal
+                      with one choice has always pushed. */}
+                  {sellableTypes.length > 1 && (
+                    <label className="flex flex-col gap-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      {t('invoiceTypeLabel')}
+                      <select
+                        value={saleType?.id ?? ''}
+                        onChange={event => chooseInvoiceType(event.target.value)}
+                        className="w-full rounded-lg border border-zinc-300 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-xs normal-case tracking-normal font-medium"
+                      >
+                        {sellableTypes.map(type => (
+                          <option key={type.id} value={type.id}>{type.name}</option>
+                        ))}
+                      </select>
+                      {saleType && !saleType.uses_sequences && (
+                        <span className="text-[10px] font-medium normal-case tracking-normal text-zinc-500 dark:text-zinc-400">{t('invoiceTypeNoSequence')}</span>
+                      )}
                     </label>
                   )}
 
