@@ -14,6 +14,7 @@ export const SELL_BELOW_COST = 'invoices:sell_below_cost';
 export const SET_PAYMENT_TYPE = 'invoices:set_payment_type';
 export const SET_CREDIT_DAYS = 'invoices:set_credit_days';
 export const EDIT_PRICE = 'invoices:edit_price';
+export const APPROVE_CLIENT = 'clients:approve';
 
 /** The role the server opens every gate for, whatever its permission array says. */
 const SUPERADMIN = 'Superadmin';
@@ -153,6 +154,19 @@ export const rightsBelongToStore = ({ permissionsStoreId, activeStoreId }: Store
  */
 export const mayTypePrice = (held: PermissionSet, scope: StoreScope): boolean =>
   rightsBelongToStore(scope) && held.holds(EDIT_PRICE);
+
+/**
+ * Whether a client this user registers is billable straight away.
+ *
+ * `ClientApprovalService::initialize` creates a client **pending** and inactive when
+ * `clients.client_approval_enabled` is on and the creator lacks this right — the same
+ * `'app'` path the terminal's own client push takes (`ASS:980-991`). A pending client
+ * cannot be invoiced, so the sale waits on a supervisor rather than on the cashier.
+ *
+ * It gates nothing the terminal asks for: the right belongs to the server, which applies it
+ * to whatever the push sends. What the terminal does with the answer is explain the wait.
+ */
+export const mayApproveClient = (held: PermissionSet): boolean => held.holds(APPROVE_CLIENT);
 
 /**
  * Whether the user may depart from the company's default credit term.

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  mayCreateInvoice, mayCreateQuote, mayDeepDiscount, mayDiscount, maySellBelowCost, mayTakePayment,
-  mayTypePrice, readPermissions, rightsBelongToStore,
+  mayApproveClient, mayCreateInvoice, mayCreateQuote, mayDeepDiscount, mayDiscount, maySellBelowCost,
+  mayTakePayment, mayTypePrice, readPermissions, rightsBelongToStore,
 } from './permissions';
 
 const config = (permissions: string[], role = 'Vendedor') => ({ user: { role, permissions } });
@@ -155,5 +155,13 @@ describe('who may type a line price', () => {
   it('says plainly whether the rights on hand belong to the store being sold in', () => {
     expect(rightsBelongToStore(here)).toBe(true);
     expect(rightsBelongToStore({ permissionsStoreId: 'store-a', activeStoreId: 'store-b' })).toBe(false);
+  });
+});
+
+describe('who approves a client registered at the counter', () => {
+  it('reads clients:approve, which the server applies to the terminal push as well', () => {
+    expect(mayApproveClient(readPermissions(config(['clients:approve']), null))).toBe(true);
+    expect(mayApproveClient(readPermissions(config([]), null))).toBe(false);
+    expect(mayApproveClient(readPermissions(config([], 'Superadmin'), null))).toBe(true);
   });
 });

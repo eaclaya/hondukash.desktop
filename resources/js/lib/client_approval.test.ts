@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { approvalStatusesFrom, awaitsApproval } from './client_approval';
+import { approvalStatusesFrom, awaitsApproval, awaitsApprovalByDefault, clientApprovalEnabled } from './client_approval';
+import { readPermissions } from './permissions';
 
 describe('the approval status a client push answers with', () => {
   it('reads the status of each client the push created', () => {
@@ -63,5 +64,31 @@ describe('whether a client may be billed yet', () => {
     expect(awaitsApproval({})).toBe(false);
     expect(awaitsApproval(null)).toBe(false);
     expect(awaitsApproval(undefined)).toBe(false);
+  });
+});
+
+describe('whether a client registered at the counter arrives billable', () => {
+  const held = (permissions: string[]) => readPermissions({ user: { role: 'Vendedor', permissions } }, null);
+
+  it('reads the setting from the clients block the configuration carries', () => {
+    expect(clientApprovalEnabled({ clients: { client_approval_enabled: true } })).toBe(true);
+    expect(clientApprovalEnabled({ clients: { client_approval_enabled: false } })).toBe(false);
+    expect(clientApprovalEnabled({ module_settings: { clients: { client_approval_enabled: true } } })).toBe(true);
+    expect(clientApprovalEnabled({})).toBe(false);
+    expect(clientApprovalEnabled(null)).toBe(false);
+  });
+
+  it('holds the clients of a creator who may not approve, and only then', () => {
+    const on = { clients: { client_approval_enabled: true } };
+    expect(awaitsApprovalByDefault(on, held([]))).toBe(true);
+    expect(awaitsApprovalByDefault(on, held(['clients:approve']))).toBe(false);
+    expect(awaitsApprovalByDefault({ clients: { client_approval_enabled: false } }, held([]))).toBe(false);
+  });
+
+  it('holds nothing for a Superadmin, who approves whatever the array says', () => {
+    expect(awaitsApprovalByDefault(
+      { clients: { client_approval_enabled: true } },
+      readPermissions({ user: { role: 'Superadmin', permissions: [] } }, null),
+    )).toBe(false);
   });
 });

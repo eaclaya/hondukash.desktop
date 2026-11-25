@@ -105,18 +105,42 @@ describe('who the terminal belongs to', () => {
 
   it('sells without cash management once a cash account is bound', () => {
     const base = { storeId: 'store', userId: 'ana', held: null, waiver: null, paymentConfig };
-    expect(terminalReady({ ...base, config: {}, hasCashBinding: true })).toBe(true);
-    expect(terminalReady({ ...base, config: {}, hasCashBinding: false })).toBe(false);
+    expect(terminalReady({ ...base, config: {}, hasCashBinding: true }).ready).toBe(true);
+    expect(terminalReady({ ...base, config: {}, hasCashBinding: false }).findings).toEqual([{ code: 'cashAccountUnbound' }]);
+  });
+
+  it('names the store and the cashier it has not been told about', () => {
+    const base = { config: {}, held: null, waiver: null, paymentConfig, hasCashBinding: true };
+    expect(terminalReady({ ...base, storeId: null, userId: 'ana' }).findings).toEqual([{ code: 'storeUnset' }]);
+    expect(terminalReady({ ...base, storeId: 'store', userId: null }).findings).toEqual([{ code: 'operatorUnknown' }]);
+    expect(terminalReady({ ...base, storeId: null, userId: null }).findings)
+      .toEqual([{ code: 'storeUnset' }, { code: 'operatorUnknown' }]);
   });
 
   it('with cash management sells only from the users own register at this store, or an explicit waiver', () => {
     const base = { config: enabled, storeId: 'store', userId: 'ana', waiver: null, paymentConfig, hasCashBinding: false };
-    expect(terminalReady({ ...base, held })).toBe(true);
-    expect(terminalReady({ ...base, held, userId: 'luis' })).toBe(false);
-    expect(terminalReady({ ...base, held, storeId: 'other' })).toBe(false);
-    expect(terminalReady({ ...base, held: null })).toBe(false);
-    expect(terminalReady({ ...base, held: null, waiver: { user_id: 'ana', store_id: 'store' } })).toBe(true);
-    expect(terminalReady({ ...base, held: null, waiver: { user_id: 'ana', store_id: 'other' } })).toBe(false);
+    expect(terminalReady({ ...base, held }).ready).toBe(true);
+    expect(terminalReady({ ...base, held, userId: 'luis' }).ready).toBe(false);
+    expect(terminalReady({ ...base, held, storeId: 'other' }).ready).toBe(false);
+    expect(terminalReady({ ...base, held: null }).ready).toBe(false);
+    expect(terminalReady({ ...base, held: null, waiver: { user_id: 'ana', store_id: 'store' } }).ready).toBe(true);
+    expect(terminalReady({ ...base, held: null, waiver: { user_id: 'ana', store_id: 'other' } }).ready).toBe(false);
+  });
+
+  it('says which of the register branches refused, so the login screen need not guess', () => {
+    const base = { config: enabled, storeId: 'store', userId: 'ana', waiver: null, paymentConfig, hasCashBinding: false };
+    expect(terminalReady({ ...base, held, userId: 'luis' }).findings)
+      .toEqual([{ code: 'registerHeldByAnotherCashier', cashier: 'Ana' }]);
+    expect(terminalReady({ ...base, held, storeId: 'other' }).findings)
+      .toEqual([{ code: 'registerForAnotherStore' }]);
+    expect(terminalReady({ ...base, held: null }).findings).toEqual([{ code: 'registerSetupUnfinished' }]);
+  });
+
+  it('refuses a drawer whose deposit account the cash method does not serve, and says which drawer', () => {
+    const elsewhere = holdRegister({ ...session, drawer: { ...session.drawer, deposit_account_id: 'bank' } }, { id: 'ana', name: 'Ana' });
+    expect(terminalReady({
+      config: enabled, storeId: 'store', userId: 'ana', held: elsewhere, waiver: null, paymentConfig, hasCashBinding: false,
+    }).findings).toEqual([{ code: 'registerAccountUnusable', register: session.drawer.name }]);
   });
 });
 

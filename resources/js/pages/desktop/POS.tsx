@@ -30,6 +30,8 @@ import {
 import { lineStock, productReserved, refusingShortfalls, reservedShortfalls, stockShortfalls, type StockLevel, type StockLine } from '../../lib/stock';
 import { linesOverDiscountThreshold, typedDiscountCeiling } from '../../lib/line_discounts';
 import { awaitsApproval } from '../../lib/client_approval';
+import { ReadinessPanel } from '../../components/desktop/ReadinessPanel';
+import { hasReadinessFindings, terminalReadiness } from '../../lib/readiness';
 import {
   anchorClientOf, documentClientName, documentClientTaxId, preselectedClientOf,
   typedClientFields, TYPED_NAME_MAX, TYPED_TAX_ID_MAX,
@@ -329,10 +331,10 @@ export default function DesktopPOS() {
   const configStoreId = useLiveQuery(async () => (await db.syncState.get('config_store_id'))?.value ?? null, [], undefined);
   // The store the rights on hand were resolved for, against the store being sold in. Every
   // right is held per store, so anything a right alone cannot settle is asked of this.
-  const permissionScope = {
+  const permissionScope = useMemo(() => ({
     permissionsStoreId: configStoreId,
     activeStoreId: activeStore?.id ?? null,
-  };
+  }), [configStoreId, activeStore?.id]);
   // Whether this cashier may type a line price, for the store this terminal is selling in.
   const priceEditingOffered = mayTypePrice(heldPermissions, permissionScope);
   /**
@@ -876,7 +878,7 @@ export default function DesktopPOS() {
       const storedPayments = readPaymentConfiguration(configRecord?.value?.payments);
 
       // A terminal that was never bound, or whose register is not this user's, finishes setup before it can sell.
-      if (!terminalReady({
+      const binding = terminalReady({
         config: configRecord?.value,
         storeId: storeRecord?.value?.id,
         userId: userRecord?.value?.id,
@@ -884,7 +886,8 @@ export default function DesktopPOS() {
         waiver: waiverRecord?.value,
         paymentConfig: storedPayments,
         hasCashBinding: hasCashBinding(storedPayments, accountsRecord?.value || {}),
-      })) {
+      });
+      if (!binding.ready) {
         navigate('/');
         return;
       }
@@ -1271,6 +1274,33 @@ export default function DesktopPOS() {
   const registerMode = cashManagementEnabled(appConfig);
   const registerCashAccountId = registerCashAccount(paymentConfig, cashRegister);
   const cashAccountId = registerMode ? registerCashAccountId : (boundPaymentAccounts[paymentConfig.cash_method || ''] ?? null);
+  /**
+   * What this terminal cannot do, re-read from the configuration every sync wrote.
+   *
+   * `appConfig` is a live query over `syncState['config']`, which `GET /api/v1/config` rewrites
+   * on every pull along with `user.permissions`, the credit terms and the sellable document
+   * types. So a right revoked at noon narrows this till at noon rather than at tomorrow's
+   * login, with no re-render of its own needed.
+   *
+   * It reports and never refuses. The charge button's own blockers are elsewhere and stay
+   * there; a verdict that also disabled it would be a second opinion on the same question,
+   * free to disagree with the submit.
+   */
+  const readiness = useMemo(() => terminalReadiness({
+    binding: {
+      config: appConfig,
+      storeId: activeStore?.id ?? null,
+      userId: currentUser?.id ?? null,
+      held: heldRegister,
+      waiver: registerWaiver,
+      paymentConfig,
+      hasCashBinding: hasCashBinding(paymentConfig, paymentAccounts),
+    },
+    permissions: heldPermissions,
+    scope: permissionScope,
+    calendar: tenantCalendar,
+  }), [appConfig, activeStore?.id, currentUser?.id, heldRegister, registerWaiver, paymentConfig, paymentAccounts, heldPermissions, permissionScope, tenantCalendar]);
+
   // No tender is offered to a user who may not take payment: the push refuses
   // the whole sale over an embedded payment they are not entitled to, so the
   // sale goes unpaid for a cashier to collect instead (decision 7, `D §7.1`).
@@ -2862,6 +2892,24 @@ export default function DesktopPOS() {
                 <span>{t('registerNoneChip')}</span>
               </button>
             )
+          )}
+
+          {/* What this terminal cannot do: a chip only while there is something to say. */}
+          {hasReadinessFindings(readiness) && (
+            <button
+              type="button"
+              onClick={() => setShowSettingsDrawer(true)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition border ${
+                readiness.blocking.length > 0
+                  ? 'bg-red-50 dark:bg-red-950/30 border-red-300 dark:border-red-900 text-red-700 dark:text-red-300'
+                  : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-900 text-amber-800 dark:text-amber-300'
+              }`}
+              title={t('readinessTitle')}
+            >
+              <AlertCircle className="w-3.5 h-3.5" />
+              <span>{readiness.blocking.length + readiness.narrowing.length}</span>
+              <span>{t('readinessOpenDetails')}</span>
+            </button>
           )}
 
           {/* Settings Trigger */}
@@ -4918,6 +4966,12 @@ export default function DesktopPOS() {
               </div>
 
               <div className="flex flex-col gap-5 text-left">
+                {/* What this terminal cannot do today, re-read on every sync. */}
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('readinessTitle')}</label>
+                  <ReadinessPanel blocking={readiness.blocking} narrowing={readiness.narrowing} known={readiness.known} compact />
+                </div>
+
                 {/* Active Store */}
                 <div className="flex flex-col gap-1.5">
                   <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('activeStoreLabel')}</label>
