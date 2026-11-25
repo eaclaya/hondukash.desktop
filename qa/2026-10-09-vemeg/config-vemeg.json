@@ -1,0 +1,213 @@
+{
+  "accounting": {
+    "base_currency": "HNL",
+    "currency_symbol": "L",
+    "invoice_pattern": "FA-{YYYY}-{####}",
+    "quote_pattern": "PE-{YYYY}-{####}",
+    "tax_inclusive_pricing": true,
+    "tax_rate": 0.15
+  },
+  "clients": {
+    "client_approval_enabled": false,
+    "client_location_enabled": true,
+    "salesman_assignment_enabled": true,
+    "salesman_restrict_invoicing": false
+  },
+  "features": {
+    "app_invoices_enabled": false,
+    "app_invoices_roles": [],
+    "app_quotes_enabled": false,
+    "app_quotes_roles": [],
+    "cash_management": true
+  },
+  "field_sales": {
+    "comment_required": false,
+    "enabled": false,
+    "extra_photos_enabled": false,
+    "photo_max_age_min": 10,
+    "photo_required": true,
+    "signature_required": false,
+    "visit_radius_m": 100
+  },
+  "invoices": {
+    "discount_applies_to": "listing_price",
+    "discount_approval_threshold": null,
+    "discount_display_mode": "column",
+    "discount_enabled": true,
+    "discount_type": "fixed",
+    "predefined_discount_rates": [
+      5,
+      10,
+      15,
+      20,
+      25
+    ],
+    "require_open_register": false
+  },
+  "payments": {
+    "accounts": [
+      {
+        "code": "1110",
+        "id": "019ee614-72fc-70e3-a4ff-5cdd5fd6157f",
+        "is_bank_account": false,
+        "is_cash_account": true,
+        "is_register_default": false,
+        "label": "1110 Caja",
+        "name": "Caja"
+      },
+      {
+        "code": "1111",
+        "id": "01a088e5-c730-7344-a571-9d465925b623",
+        "is_bank_account": false,
+        "is_cash_account": true,
+        "is_register_default": false,
+        "label": "1111 Caja chica",
+        "name": "Caja chica"
+      },
+      {
+        "code": "1113",
+        "id": "019f0027-8678-73a0-b001-4e106e67a40a",
+        "is_bank_account": false,
+        "is_cash_account": true,
+        "is_register_default": false,
+        "label": "1113 Efectivo",
+        "name": "Efectivo"
+      },
+      {
+        "code": "1121",
+        "id": "01a088c8-6a2d-723e-b717-e57ed0d0eee3",
+        "is_bank_account": true,
+        "is_cash_account": false,
+        "is_register_default": false,
+        "label": "1121 Ficohsa",
+        "name": "Ficohsa"
+      },
+      {
+        "code": "12200202012",
+        "id": "019ee614-72ff-7081-a6bb-306503ea3578",
+        "is_bank_account": true,
+        "is_cash_account": false,
+        "is_register_default": false,
+        "label": "12200202012 Atlantida",
+        "name": "Atlantida"
+      }
+    ],
+    "cash_method": "cash",
+    "methods": [
+      {
+        "account_ids": [
+          "019ee614-72fc-70e3-a4ff-5cdd5fd6157f",
+          "01a088e5-c730-7344-a571-9d465925b623",
+          "019f0027-8678-73a0-b001-4e106e67a40a"
+        ],
+        "label": "Efectivo",
+        "value": "cash"
+      },
+      {
+        "account_ids": [
+          "01a088c8-6a2d-723e-b717-e57ed0d0eee3",
+          "019ee614-72ff-7081-a6bb-306503ea3578"
+        ],
+        "label": "Transferencia bancaria",
+        "value": "bank_transfer"
+      },
+      {
+        "account_ids": [
+          "01a088c8-6a2d-723e-b717-e57ed0d0eee3",
+          "019ee614-72ff-7081-a6bb-306503ea3578"
+        ],
+        "label": "Cheque",
+        "value": "check"
+      },
+      {
+        "account_ids": [
+          "01a088c8-6a2d-723e-b717-e57ed0d0eee3",
+          "019ee614-72ff-7081-a6bb-306503ea3578"
+        ],
+        "label": "Tarjeta de crédito",
+        "value": "credit_card"
+      },
+      {
+        "account_ids": [
+          "01a088c8-6a2d-723e-b717-e57ed0d0eee3",
+          "019ee614-72ff-7081-a6bb-306503ea3578"
+        ],
+        "label": "Tarjeta de débito",
+        "value": "debit_card"
+      },
+      {
+        "account_ids": [
+          "019ee614-72fc-70e3-a4ff-5cdd5fd6157f",
+          "01a088e5-c730-7344-a571-9d465925b623",
+          "019f0027-8678-73a0-b001-4e106e67a40a",
+          "01a088c8-6a2d-723e-b717-e57ed0d0eee3",
+          "019ee614-72ff-7081-a6bb-306503ea3578"
+        ],
+        "label": "Otro",
+        "value": "other"
+      }
+    ]
+  },
+  "pricing": {
+    "invoice_layer_enabled": true,
+    "line_item_layer_enabled": true,
+    "price_lists": [
+      {
+        "id": "019efa1b-e36c-72e4-9818-a2fcd1564474",
+        "is_default": false,
+        "name": "Especial",
+        "sort_order": 0
+      },
+      {
+        "id": "019efa1b-74ad-72ee-9e66-0e4fb9e79788",
+        "is_default": false,
+        "name": "Mayorista",
+        "sort_order": 0
+      }
+    ],
+    "pricing_rules": [
+      {
+        "conditions": [],
+        "id": "01a0acef-1f42-7104-b09b-922072dff121",
+        "is_stackable": false,
+        "name": "NOVIEMBRE",
+        "priority": 1,
+        "rule_type": "discount_percent",
+        "valid_from": "2026-10-05T01:15:00+00:00",
+        "valid_to": "2026-10-11T01:15:00+00:00",
+        "value": 20
+      }
+    ]
+  },
+  "salesman": {
+    "can_change_salesman": false,
+    "current_user_is_salesman": false,
+    "default_for_current_user": null,
+    "enabled": true,
+    "restrict_clients_by_salesman": false,
+    "salesmen": [
+      {
+        "id": "01a0b4d9-0d7b-72b9-86ee-c3c40f609391",
+        "name": "EMP-0003 — Adonay Giron",
+        "type": "employee"
+      },
+      {
+        "id": "01a08936-c287-723a-8903-4806cbbfcc24",
+        "name": "EMP-0001 — Edy Gutierrez",
+        "type": "employee"
+      },
+      {
+        "id": "01a0895a-f533-73e9-8d49-793734713524",
+        "name": "EMP-0002 — Magali Gutierrez",
+        "type": "employee"
+      }
+    ],
+    "type": "employee"
+  },
+  "user": {
+    "id": "63640075-ad60-42e6-8aaf-63363a0b2ba4",
+    "name": "Vendedor",
+    "permissions": [],
+    "role": "Vendedor"
+  }
+}

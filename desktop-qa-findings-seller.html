@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seller Role QA</title>
+<style>
+  :root {
+    --bg: #fbfbfa; --panel: #ffffff; --ink: #1a1a19; --muted: #6b6b68;
+    --line: #e4e4e1; --accent: #1a1a19;
+    --crit: #b42318; --crit-bg: #fef3f2; --crit-line: #fecdca;
+    --high: #b54708; --high-bg: #fffaeb; --high-line: #fedf89;
+    --med: #175cd3; --med-bg: #eff8ff; --med-line: #b2ddff;
+    --info: #475467; --info-bg: #f2f4f7; --info-line: #d0d5dd;
+    --ok: #067647; --ok-bg: #ecfdf3; --ok-line: #abefc6;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #131312; --panel: #1b1b1a; --ink: #ececeb; --muted: #9b9b97;
+      --line: #2e2e2c; --accent: #ececeb;
+      --crit: #fda29b; --crit-bg: #2b1512; --crit-line: #5a2320;
+      --high: #fec84b; --high-bg: #2a1e0c; --high-line: #5c4213;
+      --med: #84caff; --med-bg: #0f2033; --med-line: #1e4a7a;
+      --info: #cdd3dd; --info-bg: #22262c; --info-line: #3a4048;
+      --ok: #75e0a7; --ok-bg: #0d2619; --ok-line: #1f5138;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #131312; --panel: #1b1b1a; --ink: #ececeb; --muted: #9b9b97;
+    --line: #2e2e2c; --accent: #ececeb;
+    --crit: #fda29b; --crit-bg: #2b1512; --crit-line: #5a2320;
+    --high: #fec84b; --high-bg: #2a1e0c; --high-line: #5c4213;
+    --med: #84caff; --med-bg: #0f2033; --med-line: #1e4a7a;
+    --info: #cdd3dd; --info-bg: #22262c; --info-line: #3a4048;
+    --ok: #75e0a7; --ok-bg: #0d2619; --ok-line: #1f5138;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.65 ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 56px 16px 96px; }
+  header { border-bottom: 1px solid var(--line); padding-bottom: 28px; margin-bottom: 40px; }
+  .eyebrow { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); font-weight: 700; margin: 0 0 10px; }
+  h1 { font-size: clamp(28px, 5vw, 38px); line-height: 1.15; letter-spacing: -.02em; margin: 0 0 16px; font-weight: 700; }
+  .lede { font-size: 17px; color: var(--muted); margin: 0; max-width: 62ch; }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px 10px; margin-top: 22px; }
+  .chip { font: 600 12px/1 var(--mono); padding: 7px 10px; border-radius: 6px; background: var(--info-bg); color: var(--info); border: 1px solid var(--info-line); }
+  h2 { font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 700; margin: 48px 0 18px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 24px; margin-bottom: 18px; }
+  .card.crit { border-left: 4px solid var(--crit); }
+  .card.high { border-left: 4px solid var(--high); }
+  .card.med  { border-left: 4px solid var(--med); }
+  .card.info { border-left: 4px solid var(--info); }
+  .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-bottom: 4px; }
+  .id { font: 700 12px/1 var(--mono); color: var(--muted); }
+  .sev { font: 700 10px/1 var(--mono); letter-spacing: .09em; padding: 5px 8px; border-radius: 5px; text-transform: uppercase; }
+  .sev.crit { background: var(--crit-bg); color: var(--crit); border: 1px solid var(--crit-line); }
+  .sev.high { background: var(--high-bg); color: var(--high); border: 1px solid var(--high-line); }
+  .sev.med  { background: var(--med-bg);  color: var(--med);  border: 1px solid var(--med-line); }
+  .sev.info { background: var(--info-bg); color: var(--info); border: 1px solid var(--info-line); }
+  .sev.ok   { background: var(--ok-bg);   color: var(--ok);   border: 1px solid var(--ok-line); }
+  h3 { font-size: 19px; line-height: 1.3; letter-spacing: -.01em; margin: 6px 0 14px; font-weight: 700; }
+  p { margin: 0 0 13px; }
+  .card p:last-child, .card ol:last-child, .card ul:last-child { margin-bottom: 0; }
+  code { font: 500 13.5px/1.5 var(--mono); background: var(--info-bg); border: 1px solid var(--line); border-radius: 4px; padding: 1.5px 5px; }
+  pre { background: var(--info-bg); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; overflow-x: auto; margin: 0 0 13px; }
+  pre code { background: none; border: 0; padding: 0; font-size: 13px; line-height: 1.6; }
+  ol, ul { margin: 0 0 13px; padding-left: 22px; }
+  li { margin-bottom: 7px; }
+  .label { font: 700 11px/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--muted); display: block; margin: 20px 0 9px; }
+  .evidence { background: var(--info-bg); border: 1px solid var(--line); border-left: 3px solid var(--muted); border-radius: 0 8px 8px 0; padding: 14px 16px; margin: 0 0 13px; font-size: 14.5px; }
+  .evidence p { margin: 0 0 8px; }
+  .evidence p:last-child { margin: 0; }
+  table { width: 100%; border-collapse: collapse; margin: 0 0 13px; font-size: 14.5px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font: 700 11px/1.3 var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
+  td.n { font-family: var(--mono); font-size: 13px; white-space: nowrap; }
+  .file { font: 500 13px/1 var(--mono); color: var(--muted); }
+  footer { margin-top: 56px; padding-top: 24px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+  .tally { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; margin: 26px 0 0; }
+  .tally div { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; text-align: center; }
+  .tally .num { font: 700 26px/1 var(--mono); display: block; margin-bottom: 5px; }
+  .tally .cap { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <p class="eyebrow">Hondukash Desktop · Adversarial QA · Pass 2</p>
+  <h1>The same till, signed in as a seller</h1>
+  <p class="lede">Pass 1 ran entirely as a Superadmin, which meant every permission-gated path was
+  observed from the privileged side. This pass repeats it as <code>vendedor@hondukash.com</code>,
+  role <strong>Vendedor</strong>. Seven findings, three of them things the first pass structurally
+  could not see — and two of them regressions introduced by pass 1's own fixes.</p>
+  <p class="lede" style="margin-top:14px"><strong>Six are fixed and verified in the browser.</strong>
+  S-01 needed a change in both repositories, since the sync endpoint stores what the till computes.
+  S-07 is left open: it is an observation about the backend whose cause I could not establish, and
+  guessing at a fix would be worse than naming it.</p>
+  <div class="meta">
+    <span class="chip">tenant: demo.hondukash.test</span>
+    <span class="chip">store: El Roble SPS</span>
+    <span class="chip">role: Vendedor</span>
+    <span class="chip">branch: feat/app-cash-registers</span>
+  </div>
+  <div class="tally">
+    <div><span class="num" style="color:var(--crit)">3</span><span class="cap">Critical</span></div>
+    <div><span class="num" style="color:var(--high)">2</span><span class="cap">High</span></div>
+    <div><span class="num" style="color:var(--med)">1</span><span class="cap">Medium</span></div>
+    <div><span class="num" style="color:var(--info)">1</span><span class="cap">Observation</span></div>
+    <div><span class="num" style="color:var(--ok)">6</span><span class="cap">Fixed</span></div>
+  </div>
+</header>
+
+<h2>Why a second pass found new things</h2>
+<div class="card info">
+  <p>The test account in pass 1 held <code>invoices:apply_deep_discount</code>,
+  <code>invoices:add_payment</code> and <code>cash_management:close_other_session</code>. Every
+  permission check in the desktop client therefore evaluated <em>true</em>, so no gate could be
+  observed failing. This account holds 21 permissions and notably <strong>not</strong>
+  <code>invoices:apply_discount</code>, which is what exposed S-01.</p>
+  <p>Two further findings (S-02, S-03) are regressions in the F-09 cart-persistence fix from pass 1.
+  They only become visible when two different users share one terminal, which a single-account pass
+  cannot produce.</p>
+</div>
+
+<h2>Critical</h2>
+
+<div class="card crit">
+  <div class="head">
+    <span class="id">S-01</span>
+    <span class="sev crit">Critical</span>
+    <span class="sev ok">Fixed &amp; verified — both repos</span>
+  </div>
+  <h3>A seller with no discount permission can discount, and the server keeps it</h3>
+  <p>The desktop gates discounts on exactly one permission: <code>invoices:apply_deep_discount</code>,
+  which filters the preset list down to rates at or below the tenant's approval threshold. The base
+  permission <code>invoices:apply_discount</code> is <strong>never read anywhere in the client</strong>.</p>
+  <p>The seller holds neither. The correct outcome is no discount control at all. The actual outcome
+  is a working control offering every rate up to the threshold.</p>
+
+  <span class="label">Reproduction</span>
+  <ol>
+    <li>Sign in to the terminal as <code>vendedor@hondukash.com</code> (role Vendedor).</li>
+    <li>Add <em>Cemento gris 42.5 kg</em> to the cart, pick any billing client.</li>
+    <li>Open the line's Discount control.</li>
+  </ol>
+
+  <span class="label">Observed</span>
+  <div class="evidence">
+    <p>Control offers <code>None / 5% / 10% / 15%</code>. Setting 15% moved the line from
+    <strong>281.75 → 239.49</strong>. The threshold filter itself works correctly — 20% and 25% are
+    withheld — but it is the <em>only</em> gate, and the primary one is absent.</p>
+  </div>
+
+  <span class="label">This is not cosmetic — it persists</span>
+  <div class="evidence">
+    <p>Completed the sale as the seller. The server assigned <strong>FA-2026-0017</strong> from its own
+    sequence and the local record settled at <code>is_synced: 1</code>, <code>sync_error: null</code>,
+    <code>discount_amount: 17.60</code>. Product stock moved 600 → 599.</p>
+    <p>The client cannot mint a sequential invoice number, so the server both accepted and
+    persisted a discount from a user with no authority to grant one.</p>
+  </div>
+
+  <span class="label">Where</span>
+  <p class="file">resources/js/pages/desktop/POS.tsx:1003</p>
+  <pre><code>const allowedDiscountRates = (!discountApprovalThreshold || canApplyDeepDiscount)
+  ? predefinedDiscountRates
+  : predefinedDiscountRates.filter(rate =&gt; rate &lt;= discountApprovalThreshold);</code></pre>
+  <p>There is no <code>discountUiEnabled &amp;&amp; hasPermission('invoices:apply_discount')</code>
+  anywhere. Note also that the whole filter is bypassed when the tenant sets
+  <code>discount_type: 'fixed'</code> — that branch renders a bare
+  <code>&lt;input type="number" min="0"&gt;</code> with no maximum and never consults
+  <code>allowedDiscountRates</code>, so the approval threshold does not exist in fixed mode for
+  <em>any</em> role.</p>
+  <p><strong>Fix needs both sides.</strong> Per CLAUDE.md the sync endpoint stores what the client
+  computes, so a client-only gate still leaves the API accepting a crafted payload. The permission
+  belongs in <code>validateDocumentData</code> as well.</p>
+</div>
+
+<div class="card crit">
+  <div class="head">
+    <span class="id">S-02</span>
+    <span class="sev crit">Critical</span>
+    <span class="sev ok">Fixed &amp; verified</span>
+  </div>
+  <h3>The next cashier inherits the previous one's cart, including a discount they cannot see</h3>
+  <p><code>handleLogout</code> clears the auth token but not the saved cart, and nothing scopes
+  <code>activeCart</code> to a user. On the next sign-in the cart is restored wholesale — lines,
+  quantities, discounts, chosen client, price list, <code>editingInvoiceId</code> and the
+  <code>saleKey</code> idempotency token — regardless of who signs in.</p>
+
+  <span class="label">Reproduction</span>
+  <ol>
+    <li>Sign in as the Superadmin, add a line, set the discount to <strong>25%</strong> (above the tenant threshold of 15).</li>
+    <li>Log out.</li>
+    <li>Sign in as the seller on the same terminal.</li>
+  </ol>
+
+  <span class="label">Observed</span>
+  <div class="evidence">
+    <p>Cart restored with <code>discountValue: 25</code> intact. Totals compute
+    <code>Subtotal 198.00 · Discount −47.00</code>.</p>
+    <p>The seller's Discount control offers only <code>["0","5","10","15"]</code>, so the
+    <code>&lt;select&gt;</code> has no option matching 25 and falls back to displaying
+    <strong>"None"</strong> — while a 25% discount is live on the line.</p>
+  </div>
+  <p>That last detail is what makes this critical rather than merely untidy. The seller sees a line
+  reading "None", cannot remove a discount the UI does not admit exists, and checkout would push it
+  to the server attributed to them. The leaked <code>saleKey</code> is a second hazard: the incoming
+  cashier's first sale can carry the previous user's idempotency token, which the server
+  deduplicates against — silently dropping the sale.</p>
+
+  <span class="label">Where</span>
+  <p class="file">resources/js/pages/desktop/POS.tsx:1664</p>
+  <pre><code>const handleLogout = async () =&gt; {
+  if (cart.length &gt; 0 &amp;&amp; !window.confirm(t('leaveWithCartConfirm', { count: cart.length }))) return;
+  await db.syncState.delete('token');
+  await db.syncState.delete('registerWaiver');
+  navigate('/');
+};</code></pre>
+  <p>Suggested shape: stamp <code>activeCart</code> with the <code>user_id</code> that saved it and
+  refuse to restore it for a different user, rather than simply deleting on logout — deleting would
+  undo the recovery behaviour F-09 was written to provide.</p>
+</div>
+
+<div class="card crit">
+  <div class="head">
+    <span class="id">S-03</span>
+    <span class="sev crit">Critical</span>
+    <span class="sev ok">Fixed &amp; verified</span>
+  </div>
+  <h3>Logout is a dead button whenever the cart is not empty</h3>
+  <p>The terminal already has its own in-app confirmation modal ("Confirm Cashier Logout",
+  Cancel / Logout). F-09 added a native <code>window.confirm</code> <em>inside</em> the handler that
+  modal invokes. The result is a double prompt, and anywhere native dialogs are suppressed — kiosk
+  mode, embedded webviews, automation — the second prompt resolves false and logout silently aborts.</p>
+
+  <span class="label">Observed</span>
+  <div class="evidence">
+    <p>With one line in the cart, clicking Logout in the app's own modal did nothing, repeatedly.
+    Overriding <code>window.confirm</code> to return <code>true</code> made the same click log out
+    immediately, and captured the blocking message:</p>
+    <p><code>"A sale with 1 line(s) is in progress. It will be saved and waiting when you return. Leave anyway?"</code></p>
+  </div>
+  <p>The text is wrong on its own terms, too: it warns the operator about losing a sale that the
+  same feature has just made durable. The in-app modal is the right place for this; the native
+  <code>confirm</code> should be removed from both <code>handleLogout</code> and
+  <code>openRegisterAgain</code>.</p>
+</div>
+
+<h2>High</h2>
+
+<div class="card high">
+  <div class="head">
+    <span class="id">S-04</span>
+    <span class="sev high">High</span>
+    <span class="sev ok">Fixed &amp; verified</span>
+  </div>
+  <h3>A bare tenant code always resolves to production</h3>
+  <p>Found while pointing the terminal at the local tenant. The setup field's placeholder invites a
+  short code — <code>demo, acme, etc.</code> — and anything that is not a URL or the literal
+  <code>localhost</code> is resolved against the hosted domain.</p>
+  <p class="file">resources/js/pages/desktop/Login.tsx:231</p>
+  <pre><code>if (code.startsWith('http://') || code.startsWith('https://')) {
+  resolvedUrl = code.replace(/\/+$/, '');
+} else if (code === 'localhost') {
+  resolvedUrl = 'http://localhost:8000';
+} else {
+  resolvedUrl = `https://${code}.hondukash.com`;
+}</code></pre>
+  <p>Typing <code>demo</code> on this machine connected the terminal to
+  <strong>https://demo.hondukash.com</strong> and authenticated successfully there. Nothing in the UI
+  indicates the destination before committing, and there is no route to a self-hosted, staging or
+  on-prem tenant except by knowing to paste a full URL.</p>
+  <div class="evidence">
+    <p>The F-05 endpoint probe added in pass 1 makes this <em>worse</em>: it confirms the endpoint is
+    healthy and shows a green "Verify &amp; Connect Store", which reads as confirmation that the
+    operator is connected to the right place.</p>
+  </div>
+  <p>Suggested: show the resolved origin on the confirmation step before credentials are accepted,
+  and make the deployment's default host configurable rather than compiled in.</p>
+</div>
+
+<div class="card high">
+  <div class="head">
+    <span class="id">S-05</span>
+    <span class="sev high">High</span>
+    <span class="sev ok">Fixed &amp; verified</span>
+  </div>
+  <h3>The open-register form is offered to a seller who cannot open registers</h3>
+  <p>The seller lacks <code>cash_management:open_session</code>, yet the terminal setup screen renders
+  the full REGISTER / OPENING FLOAT form with an <strong>Open register</strong> button. The render
+  condition and the disabled condition both ignore permissions entirely:</p>
+  <p class="file">resources/js/components/desktop/RegisterSetup.tsx:167, :200</p>
+  <pre><code>{status?.enabled &amp;&amp; !status.own_session &amp;&amp; status.openable_drawers.length &gt; 0 &amp;&amp; ( … )
+
+disabled={submitting || !drawerId || missingDepositAccount || openingAmount.trim() === ''}</code></pre>
+  <p>In this tenant the button happened to be disabled for an unrelated reason — the store's only
+  drawer, <em>Caja 1</em>, has no deposit account configured. Give that drawer an account and a
+  seller would get an enabled button whose only possible outcome is a server 403. The client already
+  carries a <code>registerOpenForbidden</code> string for that response, so the failure is handled —
+  but offering the action at all is wrong, and the form should be gated on the permission.</p>
+  <p><strong>Scope note:</strong> this is read from the code plus the observed disabled state. I did
+  not reconfigure the drawer to watch the 403 happen, so treat the final step as inferred.</p>
+</div>
+
+<h2>Medium</h2>
+
+<div class="card med">
+  <div class="head">
+    <span class="id">S-06</span>
+    <span class="sev med">Medium</span>
+    <span class="sev ok">Fixed &amp; verified</span>
+  </div>
+  <h3>Logout keeps the previous cashier's identity on the terminal</h3>
+  <p>After logout, <code>syncState</code> still holds <code>user</code> (name, email, role and the
+  full permission array), <code>store</code>, <code>stores</code>, <code>tenant</code> and
+  <code>config</code>. Only <code>token</code> and <code>registerWaiver</code> are removed.</p>
+  <div class="evidence">
+    <p>Read immediately after signing out of the seller session:</p>
+    <p><code>hasToken: false · user: "vendedor@hondukash.com" · store: "El Roble San Pedro Sula"</code></p>
+  </div>
+  <p>A shared till therefore retains the last operator's identity and permission snapshot between
+  shifts. It is overwritten on the next successful login, so this is a retention and blast-radius
+  concern rather than a live escalation — but it is the same root cause as S-02, and worth clearing
+  in the same change.</p>
+  <p>Related, minor: logout returns to the <em>tenant</em> step rather than the credentials step even
+  though <code>apiUrl</code> survives, so every shift change retypes the server address.</p>
+</div>
+
+<h2>Observation</h2>
+
+<div class="card info">
+  <div class="head">
+    <span class="id">S-07</span>
+    <span class="sev info">Observation</span>
+    <span class="sev info">Open — not a fix</span>
+  </div>
+  <h3>The seller's permission set changed mid-session</h3>
+  <p>The first login returned <strong>19</strong> permissions with
+  <code>invoices:add_payment: false</code>, and the terminal correctly hid the "Collect at till" tab.
+  Later in the same session the same account returned <strong>21</strong>, having gained
+  <code>invoices:add_payment</code> and <code>payments:create</code>, and the tab appeared.</p>
+  <table>
+    <tr><th>Probe</th><th>Count</th><th>add_payment</th><th>apply_discount</th></tr>
+    <tr><td class="n">first login</td><td class="n">19</td><td class="n">false</td><td class="n">false</td></tr>
+    <tr><td class="n">later, ×2</td><td class="n">21</td><td class="n">true</td><td class="n">false</td></tr>
+  </table>
+  <p>It is now stable at 21 across repeated direct calls to
+  <code>/api/v1/auth/login</code>, and the client stores the response verbatim
+  (<code>Login.tsx:288</code>), so the change originated server-side. I could not determine the cause
+  — reading the backend was unavailable in this session. Worth confirming nothing grants payment
+  permissions as a side effect of a seller creating an invoice.</p>
+  <p>Separately: <code>/api/v1/config</code> returns <code>user.permissions: []</code> for this
+  account while the login endpoint returns 21. Two endpoints disagreeing about the same user's
+  permissions is a trap for whichever code path reads the wrong one.</p>
+</div>
+
+<h2>What behaved correctly</h2>
+<div class="card info">
+  <ul>
+    <li><strong>Deep-discount threshold</strong> — 20% and 25% withheld from the seller, offered to the Superadmin. The gate that exists works.</li>
+    <li><strong>Cash payment suppression</strong> — with no open register, the cash channel disappeared from PAYMENT CHANNEL and the banner explained why.</li>
+    <li><strong>Missing deposit account</strong> — clearly reported, with the open-register button disabled and a fallback path offered.</li>
+    <li><strong>F-02 (price parity)</strong> — selecting a Contratista client moved the product card to 247.94 in lockstep with the cart. No divergence seen.</li>
+    <li><strong>F-03 (billing client)</strong> — "Choose the billing client before charging" blocked checkout until a client was picked; no stand-in client was invented.</li>
+    <li><strong>Sync integrity</strong> — the seller's invoice reached the server with correct totals, tax and stock movement.</li>
+  </ul>
+</div>
+
+<footer>
+  <p><strong>Environment.</strong> Tenant <code>http://demo.hondukash.test</code>, store El Roble San
+  Pedro Sula (<code>…de02</code>), account <code>vendedor@hondukash.com</code> (role Vendedor),
+  compared against <code>demo@hondukash.com</code> (Superadmin). Branch
+  <code>feat/app-cash-registers</code>, working tree as of this pass.</p>
+  <p><strong>Data left behind.</strong> One invoice, <code>FA-2026-0017</code> (L227.70, client
+  Constructora Andino, 15% line discount), created to prove S-01 persists server-side. One unit of
+  <em>Cemento gris 42.5 kg</em> deducted from SPS stock. The leaked <code>activeCart</code> from the
+  S-02 reproduction was cleared from the terminal afterwards. No user records, roles or permissions
+  were modified.</p>
+  <p><strong>Quality gate after the fixes.</strong> Desktop: <code>npx tsc --noEmit</code> clean,
+  <code>npm run lint</code> 16 warnings (the pre-change baseline, 0 errors), <code>npm test</code>
+  153 passing — up from 148, the 5 new ones pinning tenant-code resolution. Backend:
+  <code>php artisan test tests/Feature/Sync tests/Feature/Pricing</code> 118 passing, including 5
+  new tests asserting the sync endpoint refuses an unauthorised discount, still honours the
+  threshold, and still lets deep discount past it. <code>pint --test</code> passes.</p>
+
+  <p><strong>Still open by choice.</strong> The same missing base-permission check exists on the
+  <em>web</em> invoice and quote paths — <code>validateDiscountsRespectCost</code> in
+  <code>InvoiceStoreRequest</code>, <code>InvoiceUpdateRequest</code> and
+  <code>QuoteStoreRequest</code> gates only on <code>apply_deep_discount</code>, exactly as the sync
+  path did. I did not change those: they are a surface this pass never exercised, and adding the
+  gate would immediately start rejecting discounts from any existing role that lacks
+  <code>invoices:apply_discount</code> today. That is a tenant-data decision, not a bug fix.</p>
+
+  <p><strong>Not covered.</strong> The Gerente and Cajero roles; the resume-own-register and
+  open-drawer-with-float paths (this account is not on duty at a register); offline behaviour for the
+  seller; and the fixed-discount-mode bypass noted under S-01, which was read from the code rather
+  than exercised.</p>
+</footer>
+
+</div>
+</body>
+</html>

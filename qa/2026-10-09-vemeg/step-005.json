@@ -1,0 +1,43 @@
+{
+  "step": 5,
+  "tenant": "vemeg",
+  "mode": "online",
+  "notes": "One line in the cart, priced and matching the server oracle exactly.",
+  "state": {
+    "screen": "checkout",
+    "connectivity": "online",
+    "cart_lines": 1,
+    "cart_contents": "1 x Arandela de presion 3/8 chrome at 2.00 gross, 20 percent rule applied",
+    "cart_total": 1.60,
+    "client_selected": "Alan Jobel Escobar Vasquez",
+    "price_list": "Precio General (no list)",
+    "payment_method": "Efectivo",
+    "register": "Especial (cash enabled)",
+    "unsynced_documents": 0
+  },
+  "questions": {
+    "action": {
+      "instructions": "You are a salesperson at a hardware and motor-parts shop counter in Honduras. One cheap item is on the ticket for 1.60 lempiras. Pick the single next thing you would do.",
+      "criteria": {
+        "add_another_line": "Add a second product to the same ticket",
+        "bump_quantity": "Raise the quantity of the line already on the ticket",
+        "apply_manual_discount": "Type a discount on the line yourself",
+        "switch_price_list": "Move this ticket onto a different price list",
+        "checkout_cash": "Take the cash and print the receipt",
+        "checkout_card_or_transfer": "Charge it to a card or a bank transfer instead",
+        "save_as_quote": "Save it as a quote rather than selling it now"
+      }
+    },
+    "category": {
+      "instructions": "Whatever you do next will involve typing or choosing something. Describe the kind of input it would be, not the value itself.",
+      "criteria": {
+        "typical": "An ordinary, unremarkable everyday value",
+        "many_decimals": "A number with more decimal places than money normally has",
+        "large_quantity": "A quantity far larger than a counter sale would normally be",
+        "round_number": "A clean round figure a person reaches for",
+        "exact_change": "Precisely the amount owed, no change given",
+        "below_cost": "A figure low enough to sell the item for less than it cost"
+      }
+    }
+  }
+}

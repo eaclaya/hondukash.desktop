@@ -7,8 +7,11 @@ import {
 import { db } from '../../lib/db';
 import api from '../../lib/axios';
 import { PaymentAccountFields } from '../../components/desktop/PaymentAccountFields';
+import { ReadinessPanel } from '../../components/desktop/ReadinessPanel';
 import { RegisterSetup } from '../../components/desktop/RegisterSetup';
 import { cashManagementEnabled, terminalReady } from '../../lib/register';
+import { readPermissions } from '../../lib/permissions';
+import { isBindingFinding, terminalReadiness } from '../../lib/readiness';
 import { readPaymentConfiguration, paymentConfigurationNeedsUpdate, availablePaymentMethods, cashPaymentConfiguration, validPaymentBindings, hasCashBinding, type PaymentConfiguration, type PaymentBindings } from '../../lib/payments';
 import { t, getLanguage, setLanguage } from '../../lib/i18n';
 import { getTheme, setTheme, type Theme } from '../../lib/theme';
@@ -71,6 +74,7 @@ export default function DesktopLogin() {
   const [selectedStoreId, setSelectedStoreId] = useState('');
   const [paymentConfigError, setPaymentConfigError] = useState<string | null>(null);
   const [paymentBindings, setPaymentBindings] = useState<PaymentBindings>({});
+  const [configStoreId, setConfigStoreId] = useState<string | null>(null);
   const [tenantCode, setTenantCode] = useState('merchant');
   
   // Credentials States
@@ -112,19 +116,33 @@ export default function DesktopLogin() {
     };
   }, []);
 
+  /**
+   * The step between signing in and selling: which store, and which drawer its takings go to.
+   *
+   * The configuration is pulled for the store the login named, which is the store the user's
+   * rights were resolved within, and `config_store_id` says so. A cashier who then picks a
+   * different store is selling with rights read for another one, and the terminal withholds
+   * what those rights gate (`rightsBelongToStore`) until the first sync for the store they chose.
+   */
   const enterTerminalSetup = async (stores: any[], primaryStore: any) => {
     setAvailableStores(stores || []);
     setSelectedStoreId(primaryStore?.id || (stores?.length === 1 ? stores[0].id : ''));
 
     const cached = await db.syncState.get('config');
+    setConfigStoreId((await db.syncState.get('config_store_id'))?.value ?? null);
     let fullConfig = cached?.value ?? null;
     let rawPayments = fullConfig?.payments;
     let config = readPaymentConfiguration(rawPayments);
     let loadError: string | null = null;
     setSignedInUser((await db.syncState.get('user'))?.value ?? null);
     try {
-      const response = await api.get('/api/v1/config');
+      const response = await api.get('/api/v1/config', {
+        params: primaryStore?.id ? { store_id: primaryStore.id } : undefined,
+      });
       await db.syncState.put({ key: 'config', value: response.data });
+      if (primaryStore?.id) await db.syncState.put({ key: 'config_store_id', value: primaryStore.id });
+      else await db.syncState.delete('config_store_id');
+      setConfigStoreId(primaryStore?.id ?? null);
       fullConfig = response.data;
       rawPayments = response.data?.payments;
       config = readPaymentConfiguration(rawPayments);
@@ -155,6 +173,28 @@ export default function DesktopLogin() {
       setLoading(false);
     }
   };
+
+  /**
+   * What this terminal will not be able to do once the cashier is through this screen.
+   *
+   * The rights come from the configuration this step just pulled, so they are the same ones
+   * the till will read; the terminal binding is left out because the fields on this screen are
+   * what answer it, and saying it twice tells the cashier nothing. Without it, a user missing
+   * `invoices:create` bound a register, opened the till and learned the truth at the first push.
+   */
+  const readiness = terminalReadiness({
+    binding: {
+      config: appConfig,
+      storeId: selectedStoreId || null,
+      userId: signedInUser?.id ?? null,
+      held: null,
+      waiver: null,
+      paymentConfig,
+      hasCashBinding: hasCashBinding(paymentConfig, paymentBindings),
+    },
+    permissions: readPermissions(appConfig, signedInUser),
+    scope: { permissionsStoreId: configStoreId, activeStoreId: selectedStoreId || null },
+  });
 
   const handleTerminalConfirm = async () => {
     const store = availableStores.find(s => s.id === selectedStoreId);
@@ -191,7 +231,7 @@ export default function DesktopLogin() {
         db.syncState.get('user'),
       ]);
       const storedPayments = readPaymentConfiguration(configRow?.value?.payments);
-      const ready = terminalReady({
+      const binding = terminalReady({
         config: configRow?.value,
         storeId: storeRow?.value?.id,
         userId: userRow?.value?.id,
@@ -200,7 +240,7 @@ export default function DesktopLogin() {
         paymentConfig: storedPayments,
         hasCashBinding: hasCashBinding(storedPayments, bound?.value || {}),
       });
-      if (token?.value && !ready) {
+      if (token?.value && !binding.ready) {
         try {
           await enterTerminalSetup(storesRow?.value || [], storeRow?.value || null);
         } catch (err) {
@@ -435,6 +475,12 @@ export default function DesktopLogin() {
                   ))}
                 </select>
               </div>
+
+              <ReadinessPanel
+                blocking={readiness.blocking.filter(entry => !isBindingFinding(entry))}
+                narrowing={readiness.narrowing.filter(entry => !isBindingFinding(entry))}
+                known={readiness.known}
+              />
 
               {cashManagementEnabled(appConfig) ? (
                 selectedStoreId && signedInUser?.id

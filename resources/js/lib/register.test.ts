@@ -3,7 +3,8 @@ vi.mock('./axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
 import api from './axios';
 import {
   closeRegister, fetchRegisterStatus, heldByAnotherCashier, holdRegister, openRegister,
-  readRegisterStatus, registerCashAccount, sharedRegisterAfter, terminalReady,
+  mayOpenRegister, readRegisterStatus, registerCashAccount, registerSetupChoice,
+  requiresOpenRegister, saleNeedsAnOpenRegister, sharedRegisterAfter, terminalReady,
 } from './register';
 import { readPaymentConfiguration } from './payments';
 
@@ -104,17 +105,173 @@ describe('who the terminal belongs to', () => {
 
   it('sells without cash management once a cash account is bound', () => {
     const base = { storeId: 'store', userId: 'ana', held: null, waiver: null, paymentConfig };
-    expect(terminalReady({ ...base, config: {}, hasCashBinding: true })).toBe(true);
-    expect(terminalReady({ ...base, config: {}, hasCashBinding: false })).toBe(false);
+    expect(terminalReady({ ...base, config: {}, hasCashBinding: true }).ready).toBe(true);
+    expect(terminalReady({ ...base, config: {}, hasCashBinding: false }).findings).toEqual([{ code: 'cashAccountUnbound' }]);
+  });
+
+  it('names the store and the cashier it has not been told about', () => {
+    const base = { config: {}, held: null, waiver: null, paymentConfig, hasCashBinding: true };
+    expect(terminalReady({ ...base, storeId: null, userId: 'ana' }).findings).toEqual([{ code: 'storeUnset' }]);
+    expect(terminalReady({ ...base, storeId: 'store', userId: null }).findings).toEqual([{ code: 'operatorUnknown' }]);
+    expect(terminalReady({ ...base, storeId: null, userId: null }).findings)
+      .toEqual([{ code: 'storeUnset' }, { code: 'operatorUnknown' }]);
   });
 
   it('with cash management sells only from the users own register at this store, or an explicit waiver', () => {
     const base = { config: enabled, storeId: 'store', userId: 'ana', waiver: null, paymentConfig, hasCashBinding: false };
-    expect(terminalReady({ ...base, held })).toBe(true);
-    expect(terminalReady({ ...base, held, userId: 'luis' })).toBe(false);
-    expect(terminalReady({ ...base, held, storeId: 'other' })).toBe(false);
-    expect(terminalReady({ ...base, held: null })).toBe(false);
-    expect(terminalReady({ ...base, held: null, waiver: { user_id: 'ana', store_id: 'store' } })).toBe(true);
-    expect(terminalReady({ ...base, held: null, waiver: { user_id: 'ana', store_id: 'other' } })).toBe(false);
+    expect(terminalReady({ ...base, held }).ready).toBe(true);
+    expect(terminalReady({ ...base, held, userId: 'luis' }).ready).toBe(false);
+    expect(terminalReady({ ...base, held, storeId: 'other' }).ready).toBe(false);
+    expect(terminalReady({ ...base, held: null }).ready).toBe(false);
+    expect(terminalReady({ ...base, held: null, waiver: { user_id: 'ana', store_id: 'store' } }).ready).toBe(true);
+    expect(terminalReady({ ...base, held: null, waiver: { user_id: 'ana', store_id: 'other' } }).ready).toBe(false);
+  });
+
+  it('says which of the register branches refused, so the login screen need not guess', () => {
+    const base = { config: enabled, storeId: 'store', userId: 'ana', waiver: null, paymentConfig, hasCashBinding: false };
+    expect(terminalReady({ ...base, held, userId: 'luis' }).findings)
+      .toEqual([{ code: 'registerHeldByAnotherCashier', cashier: 'Ana' }]);
+    expect(terminalReady({ ...base, held, storeId: 'other' }).findings)
+      .toEqual([{ code: 'registerForAnotherStore' }]);
+    expect(terminalReady({ ...base, held: null }).findings).toEqual([{ code: 'registerSetupUnfinished' }]);
+  });
+
+  it('refuses a drawer whose deposit account the cash method does not serve, and says which drawer', () => {
+    const elsewhere = holdRegister({ ...session, drawer: { ...session.drawer, deposit_account_id: 'bank' } }, { id: 'ana', name: 'Ana' });
+    expect(terminalReady({
+      config: enabled, storeId: 'store', userId: 'ana', held: elsewhere, waiver: null, paymentConfig, hasCashBinding: false,
+    }).findings).toEqual([{ code: 'registerAccountUnusable', register: session.drawer.name }]);
+  });
+});
+
+describe('what the setup screen can offer', () => {
+  const statusWith = (over: Record<string, unknown>) => readRegisterStatus({
+    enabled: true, require_open_register: true, own_session: null,
+    openable_drawers: [], store_sessions: [], ...over,
+  });
+
+  const mayOpen = { permissions: ['cash_management:open_session'] };
+  const mayNotOpen = { permissions: [] };
+
+  it('resumes an own open register before anything else', () => {
+    const choice = registerSetupChoice(statusWith({ own_session: session, on_duty: true }), mayOpen);
+    expect(choice.kind).toBe('resume');
+  });
+
+  it('offers the float form when a drawer is owed and the permission is held', () => {
+    const choice = registerSetupChoice(
+      statusWith({ on_duty: true, openable_drawers: [session.drawer] }),
+      mayOpen,
+    );
+    expect(choice.kind).toBe('open');
+  });
+
+  /**
+   * The case that stranded a cashier: on duty for the one drawer, which another cashier had
+   * already opened. Duty gated the fallbacks, so being owed the drawer you wanted to share
+   * was exactly what refused you.
+   */
+  it('offers the fallbacks to a cashier on duty whose only drawer is already open', () => {
+    const choice = registerSetupChoice(
+      statusWith({ on_duty: true, openable_drawers: [], store_sessions: [session] }),
+      mayOpen,
+    );
+    expect(choice.kind).toBe('fallback');
+    expect(choice.kind === 'fallback' && choice.reason).toBe('noneAvailable');
+    expect(choice.kind === 'fallback' && choice.sessions.map(open => open.id)).toEqual(['session']);
+  });
+
+  /**
+   * Duty and the permission are resolved from different places, so a drawer can be owed by
+   * someone who may not open it. That is an administrator's to fix, not the cashier's, so the
+   * screen says which of the two is missing and still offers a way to sell.
+   */
+  it('says the permission is missing, and still offers the fallbacks', () => {
+    const choice = registerSetupChoice(
+      statusWith({ on_duty: true, openable_drawers: [session.drawer], store_sessions: [session] }),
+      mayNotOpen,
+    );
+    expect(choice.kind).toBe('fallback');
+    expect(choice.kind === 'fallback' && choice.reason).toBe('notAllowed');
+  });
+
+  it('offers the fallbacks with no shared register to pick, so selling without one is left', () => {
+    const choice = registerSetupChoice(statusWith({ on_duty: true }), mayOpen);
+    expect(choice.kind === 'fallback' && choice.sessions).toEqual([]);
+  });
+
+  /**
+   * The terminal must not invent the account the cash lands in, so a drawer without one cannot
+   * be opened. Offering the float form for it put the cashier back at a dead end: a live Open
+   * button that stays disabled, and no fallback in sight.
+   */
+  it('does not offer a drawer that has no deposit account, and says which is missing', () => {
+    const choice = registerSetupChoice(
+      statusWith({
+        on_duty: true,
+        openable_drawers: [{ id: 'd1', name: 'Caja principal', deposit_account_id: null }],
+        store_sessions: [session],
+      }),
+      mayOpen,
+    );
+    expect(choice.kind).toBe('fallback');
+    expect(choice.kind === 'fallback' && choice.reason).toBe('needsAccount');
+    expect(choice.kind === 'fallback' && choice.sessions.map(open => open.id)).toEqual(['session']);
+  });
+
+  it('offers only the drawers that can actually take cash', () => {
+    const choice = registerSetupChoice(
+      statusWith({
+        on_duty: true,
+        openable_drawers: [
+          { id: 'd1', name: 'Sin cuenta', deposit_account_id: null },
+          { id: 'd2', name: 'Caja 2', deposit_account_id: 'till' },
+        ],
+      }),
+      mayOpen,
+    );
+    expect(choice.kind).toBe('open');
+    expect(choice.kind === 'open' && choice.drawers.map(drawer => drawer.id)).toEqual(['d2']);
+  });
+
+  it('reads an empty permission array as holding none, and a missing one as an older server', () => {
+    expect(mayOpenRegister({ permissions: [] })).toBe(false);
+    expect(mayOpenRegister({})).toBe(true);
+    expect(mayOpenRegister({ permissions: ['cash_management:open_session'] })).toBe(true);
+  });
+});
+
+describe('a cash sale the company will not have without an open register', () => {
+  const demanding = { features: { cash_management: true }, invoices: { require_open_register: true } };
+
+  it('needs one when the setting is on and this terminal holds none', () => {
+    expect(saleNeedsAnOpenRegister({ config: demanding, paymentType: 'cash', openRegister: null })).toBe(true);
+  });
+
+  it('is satisfied by any open register the terminal is selling into, own or shared', () => {
+    expect(saleNeedsAnOpenRegister({ config: demanding, paymentType: 'cash', openRegister: session })).toBe(false);
+  });
+
+  /**
+   * `ensureCashSessionIfRequired` asks it of a document whose payment type is
+   * cash; a sale on terms collects nothing now, so no register answers for it.
+   */
+  it('never asks it of a sale on credit', () => {
+    expect(saleNeedsAnOpenRegister({ config: demanding, paymentType: 'credit', openRegister: null })).toBe(false);
+  });
+
+  it('asks nothing where the tenant has not turned the setting on, or runs no cash management', () => {
+    expect(saleNeedsAnOpenRegister({ config: enabled, paymentType: 'cash', openRegister: null })).toBe(false);
+    expect(saleNeedsAnOpenRegister({
+      config: { features: { cash_management: false }, invoices: { require_open_register: true } },
+      paymentType: 'cash',
+      openRegister: null,
+    })).toBe(false);
+  });
+
+  it('reads the setting from the configuration, and a configuration that has not been pulled as off', () => {
+    expect(requiresOpenRegister(demanding)).toBe(true);
+    expect(requiresOpenRegister(enabled)).toBe(false);
+    expect(requiresOpenRegister(null)).toBe(false);
   });
 });

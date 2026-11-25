@@ -1,0 +1,57 @@
+ref	outcome	status	attempts	total	invoice_number	adjustments	discount_fixed	link	till
+01	rang	pending	0	1119	-	-	-	offline-L	T1
+02	rang	pending	0	418	-	P6 14->11 (available 11)	-	offline-L	T1
+04	rang	pending	0	246	-	-	-	offline-L	T1
+06	rang	pending	0	4452	-	-	-	offline-L	T1
+08	rang	failed	1	10	-	-	-	500	T1
+11	rang	synced	0	48	FA-2026-0066	P6 3->0 (available 0)	-	pass	T1
+13	rang	synced	0	648	FA-2026-0067	-	-	pass	T1
+15	rang	synced	0	240	FA-2026-0068	-	-	pass	T1
+17	rang	synced	0	40	FA-2026-0069	-	-	pass	T1
+19	rang	synced	0	20	FA-2026-0071	P6 10->0 (available 0)	-	pass	T1
+20	rang	pending	1	1144	-	-	-	blackhole	T1
+23	rang	pending	1	3831	-	P8 13->11 (available 11)	-	offline-S	T1
+26	rang	pending	0	58	-	P8 5->0 (available 0)	-	offline-S	T1
+28	rang	pending	1	363	-	-	-	offline-S	T1
+31	rang	pending	1	144	-	P6 3->0 (available 0)	-	offline-S	T1
+33	SKIPPED	-	-	-	-	P6 2->0 (available 0)	-	offline-S	T1
+35	SKIPPED	-	-	-	-	P8 13->0 (available 0)	-	pass	T1
+36	SKIPPED	-	-	-	-	P6 10->0 (available 0)	-	pass	T1
+38	rang	synced	0	130	FA-2026-0084	-	-	pass	T1
+39	rang	synced	0	54	FA-2026-0085	P6 5->0 (available 0)	-	pass	T1
+41	rang	synced	0	56	FA-2026-0086	P8 4->0 (available 0)	-	pass	T1
+43	rang	pending	0	115	-	-	-	offline-L	T1
+45	rang	pending	0	409	-	-	-	offline-L	T1
+47	rang	pending	0	250	-	-	-	offline-L	T1
+49	rang	synced	0	155	FA-2026-0089	P6 6->0 (available 0)	-	pass	T1
+51	rang	synced	0	177	FA-2026-0091	P6 10->0 (available 0)	-	pass	T1
+53	rang	synced	0	99	FA-2026-0092	-	-	pass	T1
+55	rang	pending	1	22	-	P8 6->0 (available 0);P6 1->0 (available 0)	-	offline-S	T1
+03	rang	synced	0	187	FA-2026-0063	-	30	pass	T2
+05	rang	synced	0	1970.2	FA-2026-0064	-	16.8	pass	T2
+07	rang	failed	1	5143	-	-	30	500	T2
+09	rang	blocked	1	4318.5	-	-	37.5	422	T2
+10	rang	pending	1	1136	-	P8 6->3 (available 3)	9	blackhole	T2
+12	rang	pending	1	80.5	-	-	4.5	offline-S	T2
+14	rang	pending	0	146.25	-	-	48.75	offline-S	T2
+16	SKIPPED	-	-	-	-	P8 6->0 (available 0)	-	offline-S	T2
+18	rang	synced	0	56.12	FA-2026-0070	P8 1->0 (available 0)	1.88	pass	T2
+21	rang	synced	0	65.4	FA-2026-0073	-	6.6	pass	T2
+22	rang	synced	0	19	FA-2026-0074	-	1	pass	T2
+24	rang	synced	0	61.2	FA-2026-0075	-	10.8	pass	T2
+25	rang	pending	0	110	-	-	10	offline-L	T2
+27	rang	pending	0	165	-	P8 13->0 (available 0)	-	offline-L	T2
+29	SKIPPED	-	-	-	-	P8 2->0 (available 0)	-	pass	T2
+30	rang	synced	0	85	FA-2026-0076	-	3	pass	T2
+32	rang	synced	0	485	FA-2026-0077	-	-	pass	T2
+34	rang	synced	0	240	FA-2026-0078	P8 12->0 (available 0)	-	pass	T2
+37	rang	pending	1	20	-	-	-	offline-S	T2
+40	rang	pending	1	44	-	-	3	offline-S	T2
+42	rang	pending	1	253	-	P8 6->0 (available 0)	52	offline-S	T2
+44	rang	pending	1	150	-	P8 13->0 (available 0)	10	offline-S	T2
+46	rang	synced	0	360	FA-2026-0087	-	-	pass	T2
+48	rang	synced	0	87.5	FA-2026-0088	-	12.5	pass	T2
+50	rang	synced	0	204	FA-2026-0090	-	36	pass	T2
+52	rang	pending	0	75.6	-	P8 2->0 (available 0)	8.4	offline-L	T2
+54	rang	pending	0	114	-	-	30	offline-L	T2
+56	rang	pending	0	337	-	P6 6->1 (available 1)	-	offline-L	T2

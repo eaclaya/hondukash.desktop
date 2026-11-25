@@ -1,0 +1,47 @@
+{
+  "step": 3,
+  "tenant": "vemeg",
+  "mode": "online",
+  "notes": "First cashier action. Catalogue fully synced: 9896 products, 292 clients, 6527 price-list overrides. One rule in force: NOVIEMBRE, 20% off every line, non-stackable.",
+  "state": {
+    "screen": "checkout",
+    "store": "Inversiones VEMEG",
+    "register": "Especial (shared, cash enabled)",
+    "connectivity": "online",
+    "cart_lines": 0,
+    "cart_total": 0.0,
+    "client_selected": null,
+    "price_list": "Precio General (no list)",
+    "price_lists_available": ["Precio General", "Mayorista", "Especial"],
+    "payment_method": "Efectivo",
+    "seller": "Sin vendedor (locked, cannot be changed)",
+    "catalogue_size": 9896,
+    "unsynced_documents": 0
+  },
+  "questions": {
+    "action": {
+      "instructions": "You are a salesperson behind the counter of a hardware and motor-parts shop in Honduras. The till is open, the cart is empty, and a customer has just walked up. Pick the single next thing you would do.",
+      "criteria": {
+        "add_line_by_search": "Type part of a product name in the search box and add what you find",
+        "add_line_by_exact_sku": "Type a product's exact SKU or scan its barcode",
+        "select_existing_client": "Pick the customer this sale is for from the registry",
+        "create_client": "Register a new customer first",
+        "switch_price_list": "Change the price list before pricing anything",
+        "open_tab_products": "Browse the catalogue tab to look something up",
+        "open_tab_invoices": "Look at recent invoices",
+        "open_tab_quotes": "Look at saved quotes"
+      }
+    },
+    "category": {
+      "instructions": "Whatever you do next will involve typing or choosing something. Describe the kind of input it would be — not the value itself.",
+      "criteria": {
+        "typical": "An ordinary, unremarkable everyday value",
+        "accented_search": "A word carrying Spanish accents or n-tilde",
+        "exact_sku": "A full product code typed out exactly, punctuation and all",
+        "partial_word": "A short fragment of a word, the way someone types when in a hurry",
+        "many_decimals": "A number with more decimal places than money normally has",
+        "large_quantity": "A quantity far larger than a counter sale would normally be"
+      }
+    }
+  }
+}

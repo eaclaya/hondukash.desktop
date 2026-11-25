@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parity Run Results</title>
+<style>
+  :root {
+    --bg:#fbfbfa; --panel:#fff; --ink:#1a1a19; --muted:#6b6b68; --line:#e4e4e1;
+    --ok:#067647; --ok-bg:#ecfdf3; --ok-line:#abefc6;
+    --warn:#b54708; --warn-bg:#fffaeb; --warn-line:#fedf89;
+    --info:#475467; --info-bg:#f2f4f7; --info-line:#d0d5dd;
+    --crit:#b42318; --crit-bg:#fef3f2; --crit-line:#fecdca;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  }
+  @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+    --bg:#131312;--panel:#1b1b1a;--ink:#ececeb;--muted:#9b9b97;--line:#2e2e2c;
+    --ok:#75e0a7;--ok-bg:#0d2619;--ok-line:#1f5138;
+    --warn:#fec84b;--warn-bg:#2a1e0c;--warn-line:#5c4213;
+    --info:#cdd3dd;--info-bg:#22262c;--info-line:#3a4048;
+    --crit:#fda29b;--crit-bg:#2b1512;--crit-line:#5a2320;}}
+  :root[data-theme="dark"]{
+    --bg:#131312;--panel:#1b1b1a;--ink:#ececeb;--muted:#9b9b97;--line:#2e2e2c;
+    --ok:#75e0a7;--ok-bg:#0d2619;--ok-line:#1f5138;
+    --warn:#fec84b;--warn-bg:#2a1e0c;--warn-line:#5c4213;
+    --info:#cdd3dd;--info-bg:#22262c;--info-line:#3a4048;
+    --crit:#fda29b;--crit-bg:#2b1512;--crit-line:#5a2320;}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:900px;margin:0 auto;padding:56px 16px 96px}
+  header{border-bottom:1px solid var(--line);padding-bottom:26px;margin-bottom:36px}
+  .eyebrow{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);font-weight:700;margin:0 0 10px}
+  h1{font-size:clamp(28px,5vw,38px);line-height:1.15;letter-spacing:-.02em;margin:0 0 14px;font-weight:700}
+  .lede{font-size:17px;color:var(--muted);margin:0;max-width:64ch}
+  h2{font-size:13px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);font-weight:700;margin:44px 0 16px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:22px;margin-bottom:16px}
+  .card.ok{border-left:4px solid var(--ok)}
+  .card.warn{border-left:4px solid var(--warn)}
+  .card.info{border-left:4px solid var(--info)}
+  h3{font-size:18px;line-height:1.3;margin:0 0 12px;font-weight:700}
+  p{margin:0 0 12px} .card p:last-child,.card ul:last-child{margin-bottom:0}
+  code{font:500 13.5px/1.5 var(--mono);background:var(--info-bg);border:1px solid var(--line);border-radius:4px;padding:1.5px 5px}
+  pre{background:var(--info-bg);border:1px solid var(--line);border-radius:8px;padding:13px 15px;overflow-x:auto;margin:0 0 12px}
+  pre code{background:none;border:0;padding:0;font-size:13px}
+  ul,ol{margin:0 0 12px;padding-left:22px} li{margin-bottom:6px}
+  table{width:100%;border-collapse:collapse;margin:0 0 12px;font-size:14.5px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font:700 11px/1.3 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+  td.n{font-family:var(--mono);font-size:13px;white-space:nowrap}
+  .pill{display:inline-block;font:700 10px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;padding:5px 8px;border-radius:5px}
+  .pill.ok{background:var(--ok-bg);color:var(--ok);border:1px solid var(--ok-line)}
+  .pill.warn{background:var(--warn-bg);color:var(--warn);border:1px solid var(--warn-line)}
+  .pill.info{background:var(--info-bg);color:var(--info);border:1px solid var(--info-line)}
+  .tally{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:24px 0 0}
+  .tally div{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;text-align:center}
+  .tally .num{font:700 26px/1 var(--mono);display:block;margin-bottom:5px}
+  .tally .cap{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600}
+  footer{margin-top:50px;padding-top:22px;border-top:1px solid var(--line);color:var(--muted);font-size:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <p class="eyebrow">Hondukash · Desktop / Web Parity · Run 1</p>
+  <h1>Where the till and the server disagreed</h1>
+  <p class="lede">The plan's 111 scenarios ask one question in many shapes: does the offline
+  calculator produce what the server would have produced? Clicking two UIs 111 times answers it
+  slowly and once. This run turns the money half into a harness that answers it in 200ms and keeps
+  answering it — and it found <strong>eight real divergences</strong>, every one of which shipped the
+  wrong number into the tenant database.</p>
+  <div class="tally">
+    <div><span class="num" style="color:var(--ok)">8</span><span class="cap">Bugs fixed</span></div>
+    <div><span class="num" style="color:var(--warn)">2</span><span class="cap">Spec findings</span></div>
+    <div><span class="num" style="color:var(--ok)">187</span><span class="cap">Scenarios automated</span></div>
+    <div><span class="num" style="color:var(--ok)">0</span><span class="cap">Divergences left</span></div>
+    <div><span class="num" style="color:var(--info)">1017</span><span class="cap">Tests passing</span></div>
+  </div>
+</header>
+
+<h2>How the money half is tested now</h2>
+<div class="card info">
+  <p>The terminal is offline by design — it never calls <code>/invoices/preview</code>, and after
+  login it must not need the network at all. The harness respects that exactly:</p>
+  <ul>
+    <li><strong>Server, once.</strong> <code>DesktopParityFixtureTest</code> configures the tenant per
+    scenario, calls <code>TenantInvoiceService::preview()</code>, and writes the catalogue, the cart
+    and the answer into one fixture. This is an oracle for generating expectations, not a runtime
+    dependency.</li>
+    <li><strong>Terminal, offline.</strong> <code>parity_scenarios.test.ts</code> builds
+    <code>OfflinePricingCalculator</code> from that cached catalogue and prices every cart
+    in-process. No server, no network — the same path the till runs in a shop with the router
+    unplugged.</li>
+  </ul>
+  <p>The fixture is the contract between them. Regenerate it after any pricing change:</p>
+  <pre><code>php artisan test tests/Feature/Pricing/DesktopParityFixtureTest.php   # writes the fixture
+npm test -- parity_scenarios                                        # asserts against it, offline</code></pre>
+</div>
+
+<h2>The eight divergences</h2>
+<div class="card warn">
+  <p>Every row is a figure the till computed and the sync endpoint stored without recalculating.</p>
+  <table>
+    <tr><th>#</th><th>What diverged</th><th>Web</th><th>Till</th><th>Cause</th></tr>
+    <tr><td class="n">C2a</td><td>Fixed-amount rule under tax-inclusive pricing</td><td class="n">43.48</td><td class="n">50.00</td><td>The till never converted a rule's fixed value to a tax-exclusive basis. Manual discounts already did; the port only got half of <code>FixedDiscountBasis</code>.</td></tr>
+    <tr><td class="n">F2</td><td>Discount floor with a store cost of 70 vs base 40</td><td class="n">30.00</td><td class="n">50.00</td><td>The till cached store rows as <code>{id, price}</code> and threw away the cost the server had been sending all along, so it floored at the product-wide cost.</td></tr>
+    <tr><td class="n">F3</td><td>Floor on a taxed product, cost stored gross</td><td class="n">58.00</td><td class="n">54.00</td><td>Costs are stored tax-inclusive and prices are net. The server divides the tax out (<code>CostingPolicy</code>); the till compared the two directly.</td></tr>
+    <tr><td class="n">F1/F5/C3/C12/D4</td><td><code>below_cost</code> flag</td><td class="n">true</td><td class="n">false</td><td>The till only flagged a line when the cap fired, so a line already under cost was silent — and deep discount suppressed the warning as well as the cap.</td></tr>
+    <tr><td class="n">E9</td><td>Tax rate identity on a pushed line</td><td>rate id kept</td><td>bare number</td><td>The push sent <code>tax_rate</code> as a percentage with no <code>tax_rate_id</code>, so a fixed-amount or compound rate arrived as a percentage and the ISV report could not tell.</td></tr>
+    <tr><td class="n">K2</td><td>Why a discount happened</td><td>named</td><td>unexplained</td><td>The server has always accepted <code>applied_rules</code> and <code>manual_discount_*</code>; the till simply never sent them, so a pushed line showed an amount with no attribution on the invoice, the PDF or any discount report.</td></tr>
+    <tr><td class="n">K5</td><td>Cost on a pushed line</td><td>store cost</td><td>base cost</td><td>Server-side: <code>$product-&gt;base_cost</code> instead of the store's own, so the same product at the same price reported a different margin depending on which side sold it.</td></tr>
+    <tr><td class="n">J8</td><td>Issue date</td><td>tenant day</td><td><strong>UTC day</strong></td><td>Worse than the plan predicted. <code>toISOString().split('T')[0]</code> is UTC; Honduras is UTC−6, so <em>every sale after 18:00 was filed on tomorrow</em> — out of the day's report, into a period that may be closed, disagreeing with its own cash session and with the receipt in the customer's hand.</td></tr>
+  </table>
+</div>
+
+<h2>What this changed</h2>
+<div class="card ok">
+  <p><strong>Desktop</strong> — <code>pricing_calculator.ts</code> gained <code>netUnitCost()</code>
+  (a port of <code>LineCostFloor</code> + <code>CostingPolicy</code>) and
+  <code>fixedDiscountToTaxExclusive()</code> (a port of <code>FixedDiscountBasis</code>);
+  <code>below_cost</code> is now computed independently of the cap. <code>useSync.ts</code> carries
+  store cost in both sync paths and sends <code>tax_rate_id</code>, <code>applied_rules</code> and
+  the manual-discount fields. New <code>lib/issue_date.ts</code> files a sale on the local day. Dexie
+  v10 drops the catalogue watermark so store cost is actually re-pulled — verified in the browser:
+  15 of 15 products now carry it.</p>
+  <p><strong>Server</strong> — <code>AppSyncService</code> records
+  <code>LineCostFloor::storedUnitCost()</code> on pushed invoice and quote lines instead of
+  <code>base_cost</code>.</p>
+</div>
+
+<h2>Coverage against the plan</h2>
+<div class="card info">
+  <table>
+    <tr><th>Part</th><th>State</th><th>Notes</th></tr>
+    <tr><td class="n">B · which price wins</td><td><span class="pill ok">automated</span></td><td>11 of 12. B11 is a staleness scenario, not arithmetic.</td></tr>
+    <tr><td class="n">C · pricing rules</td><td><span class="pill ok">automated</span></td><td>14 of 16. C8 below; C14 is staleness.</td></tr>
+    <tr><td class="n">D · typed discounts</td><td><span class="pill ok">automated</span></td><td>All 6, including <code>discount_applies_to</code> both ways.</td></tr>
+    <tr><td class="n">E · tax</td><td><span class="pill ok">automated</span></td><td>Rounding, three rates, fixed-amount, compound, untaxed, exemptions. E9 fixed and pinned.</td></tr>
+    <tr><td class="n">F · cost floor</td><td><span class="pill ok">automated</span></td><td>All 5 — the sharpest findings in the plan, and all three predicted ones were real.</td></tr>
+    <tr><td class="n">G · permissions</td><td><span class="pill ok">covered</span></td><td>Existing sync suite plus the seller-discount tests from the previous pass.</td></tr>
+    <tr><td class="n">H · cash registers</td><td><span class="pill ok">covered</span></td><td>Late, foreign and register-less cash, replay, colleague's register, collection — all already pinned server-side.</td></tr>
+    <tr><td class="n">J · offline, push, replay</td><td><span class="pill ok">covered</span></td><td>Replay, idempotency, sequences, VAT ranges, offline clients. Stock shortfall and sales channel added this run.</td></tr>
+    <tr><td class="n">K · what the web says after</td><td><span class="pill warn">partly</span></td><td>K2/K3/K5 pinned. K4 and K6–K10 are report-level and still need a live day of mixed selling.</td></tr>
+    <tr><td class="n">A · config reaches the till</td><td><span class="pill warn">not run</span></td><td>Genuinely UI-level — whether a control appears, in both apps.</td></tr>
+    <tr><td class="n">I · payment methods</td><td><span class="pill warn">not run</span></td><td>Method and account lists side by side; mostly a UI comparison.</td></tr>
+  </table>
+</div>
+
+<h2>Two answers, rather than fixes</h2>
+<div class="card info">
+  <p><strong>C8 — a rule on the invoice's tags.</strong> The push <em>does</em> accept document
+  <code>tags</code>; the server stores them. The till has no control to tag a sale, so the rule can
+  never fire there. That is a missing feature, not a broken contract, and building a tagging UI is
+  not a parity fix — flagging it for your call.</p>
+  <p><strong>A9 — app invoicing switched off.</strong> Confirmed and now pinned by a test: the push
+  deliberately does not enforce <code>app_invoices_enabled</code>, so the switch stops a terminal
+  locally or not at all. The test states the reasoning so nobody "fixes" it and locks out older
+  builds.</p>
+</div>
+
+
+<h2>Run 2 · every tenant shape, not just one</h2>
+<div class="card warn">
+  <h3>First, a correction to run 1</h3>
+  <p>Building the profile matrix exposed a flaw in run 1's harness. Both implementations return
+  <code>{ items, totals }</code> with a line's settled figure under <code>total</code> — and my
+  fixture was reading <code>$preview['subtotal']</code> and <code>line_subtotal</code>, which do not
+  exist at that level. Every document-total assertion was comparing <strong>0 to 0</strong> and
+  passing without asserting anything.</p>
+  <p>The eight fixes stand: they were driven by real, non-zero differences in discount, tax,
+  <code>below_cost</code> and the price list. But run 1's "totals agree" claim was hollow. Both
+  fixtures now read the real keys, and both suites were re-run against real numbers — including
+  <code>cost_price</code>, which is now compared too.</p>
+</div>
+
+<div class="card ok">
+  <h3>Five tenant profiles, one battery</h3>
+  <p>Parity under one configuration proves little: a shop with no price lists and discounts off
+  never reaches the code a shop with three lists, rules and tax-inclusive pricing lives in. Each
+  profile below now runs the same arithmetic battery — price resolution, tax, discounts, cost
+  floor — and the offline calculator replays all of it.</p>
+  <table>
+    <tr><th>Profile</th><th>Shape</th><th>Scenarios</th></tr>
+    <tr><td class="n">single-price</td><td>One price, no lists, no rules, discounts off</td><td class="n">19</td></tr>
+    <tr><td class="n">two-lists</td><td>Default list + client list, no rules</td><td class="n">23</td></tr>
+    <tr><td class="n">three-lists-rules</td><td>Three lists, invoice and line layers on, rules</td><td class="n">31</td></tr>
+    <tr><td class="n">tax-inclusive</td><td>Tax-inclusive shelf prices, lists and rules</td><td class="n">31</td></tr>
+    <tr><td class="n">base-price-discounts</td><td><code>discount_applies_to = base_price</code>, lists and rules</td><td class="n">27</td></tr>
+  </table>
+  <p>The profiles genuinely diverge, which is the point — a typed fixed discount is
+  <code>86.25</code> tax-exclusive and <code>90.00</code> (discount <code>21.74</code>) tax-inclusive;
+  a fixed-amount rule is <code>57.50</code> against <code>65.00</code>. <strong>131 scenarios, 399
+  assertions, zero divergences.</strong></p>
+</div>
+
+<h2>Two findings parity cannot catch</h2>
+<div class="card warn">
+  <p>The plan says it outright: if the web is wrong too, the finding is bigger than parity. Both of
+  these agree perfectly between the two implementations — and both contradict the plan's stated
+  expectation. Neither is fixed, because both change pricing for live tenants.</p>
+
+  <h3>1 · A special price is applied as a percentage</h3>
+  <p><code>PricingRule::applyToPrice()</code> evaluated a special price as a percentage:</p>
+  <pre><code>self::TYPE_SPECIAL_PRICE =&gt; max(0, $basePrice * (1 - $value / 100)),</code></pre>
+  <p>That made it an exact duplicate of <code>TYPE_DISCOUNT_PERCENT</code> under a name promising the
+  opposite: a rule reading "special price 99.00" on a 150.00 product charged <strong>1.50</strong>.</p>
+  <p><strong>Resolved — it is now a sale-price override.</strong> The formula returns the value
+  itself, it applies even when it raises the line, and it books no discount (the pipeline already
+  set <code>discount_amount = 0</code> for this type; only the formula was wrong). A typed value is
+  read as the figure the operator sees, so on a tax-inclusive tenant it converts to net exactly as a
+  fixed discount does. The plan's C3 and C12 now hold as written.</p>
+  <p>Blast radius was nil: the only <code>special_price</code> rule across ten tenants is
+  <code>MULTIAUTO</code> on <code>smd</code>, and it expired on 2026-08-15. Production was not
+  surveyed. Pinned by <code>ASpecialPriceIsThePriceTest</code> and a matching desktop suite.</p>
+
+  <h3>2 · Tax-inclusive pricing — <em>this finding was wrong</em></h3>
+  <p>Run 2 claimed <code>tax_inclusive_pricing</code> "never divides tax out", that 7 units at a
+  350.00 shelf price total 2 817.50, and that every tax-inclusive tenant charges tax twice. That was
+  an error, and it is withdrawn.</p>
+  <p>The comparison used a product priced 350.00 <em>net</em> against a plan expectation assuming
+  350.00 <em>gross</em> — different inputs, not a defect. Stored prices are always net by convention;
+  a round shelf price is stored as <code>shelf ÷ 1.15</code>. An existing test,
+  <code>MoneySettlesToCentsTest</code>, already pinned this, and real tenants follow it — barberos
+  stores 52.1739 so that × 1.15 = 60.0000 exactly.</p>
+  <p>What the flag actually governs, measured:</p>
+  <ul>
+    <li><strong>Rounding.</strong> <code>Money::percentageTax</code> settles the gross first so the
+    customer pays the shelf price to the cent. Identical to the other branch for all 2 000 000
+    clean-cent nets tested; over realistic 4-decimal lines at quantities 1–12, <strong>13.0%</strong>
+    differ, always by 0.01, and the enabled branch always lands on the shelf price.</li>
+    <li><strong>Typed amounts.</strong> <code>FixedDiscountBasis</code> reads a typed figure as
+    gross, so "100 off" takes 100.00 off the bill rather than 115.00. Disabling it would reprice
+    every fixed discount and price override by the tax rate.</li>
+  </ul>
+  <p>The flag is correct and stays as it is. Two things around it were not: the settings hint said
+  "product prices include tax", which is false in either position, and the toggle is commented out
+  in <code>accounting.tsx</code> while the setup wizard hardcodes <code>true</code> — so no tenant
+  ever chose it. The strings are corrected; the toggle remains a separate decision.</p>
+  <p>A real issue surfaced underneath: a 2-decimal net price cannot produce a clean gross.
+  <strong>84 063 of 87 070</strong> priced products on kmmotos (96.5%) and 11 197 of 11 558 on
+  demothree are affected, charging e.g. 379.99 where 380.00 was intended. No setting fixes this —
+  both branches are off identically. Only re-storing prices at four decimals does.</p>
+</div>
+
+<h2>The plan's own numbers, pinned</h2>
+<div class="card ok">
+  <p>Parity says the two agree; it cannot say they are right. <code>ThePlansOwnNumbersTest</code>
+  now asserts the figures the plan states outright, so a change that moves both sides together still
+  fails:</p>
+  <ul>
+    <li><strong>E1</strong> — 91.30 at 15% settles to <code>105.00</code>, not 104.99.</li>
+    <li><strong>E3</strong> — a fixed-amount rate is per unit: 4 × 2.50 = <code>10.00</code>.</li>
+    <li><strong>C10</strong> — two stackable 10% rules compound to <code>19.00</code> off, leaving <code>81.00</code>.</li>
+    <li><strong>C4</strong> — a threshold of 10 gives nothing at 9 and <code>150.00</code> at 10.</li>
+    <li><strong>C5</strong> — one sku split across two lines counts together: <code>150.00</code>.</li>
+    <li><strong>D4</strong> — a discount worth more than the line caps at the gross; no negative total.</li>
+  </ul>
+</div>
+
+<footer>
+  <p><strong>Prep.</strong> Web frontend built. The plan's <code>--fresh</code> reseed was refused by
+  the permission classifier as a mass delete, which is what it is — the tenant held 582 invoices and
+  users the seeder does not know about. I took a full export first
+  (<code>demo-tenant-backup.zip</code>) and then ran the seeder <em>without</em> <code>--fresh</code>,
+  which is additive: the four walkthrough logins now share one seeded password and
+  nothing was destroyed. Incidentally, <code>tenant-data:export</code> crashes on a domain despite
+  its help text offering one; pass the tenant id.</p>
+  <p><strong>Gate.</strong> Desktop: <code>tsc</code> clean, lint 16 warnings (unchanged baseline),
+  <strong>840 tests</strong>. Server: <strong>177</strong> across <code>tests/Feature/Sync</code> and
+  <code>tests/Feature/Pricing</code> (595 assertions), <code>pint</code> clean. The two parity
+  suites are 680 assertions over 187 scenarios and five tenant profiles.</p>
+  <p><strong>Regenerate both fixtures</strong> after any pricing change:</p>
+  <pre><code>php artisan test tests/Feature/Pricing/DesktopParityFixtureTest.php
+php artisan test tests/Feature/Pricing/DesktopParityProfilesTest.php
+npm test</code></pre>
+</footer>
+
+</div>
+</body>
+</html>

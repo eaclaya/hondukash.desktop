@@ -6,7 +6,7 @@ import { t } from '../../lib/i18n';
 import type { PaymentConfiguration } from '../../lib/payments';
 import {
   canClearAnotherCashiersRegister, fetchRegisterStatus, heldByAnotherCashier, holdRegister, newClientUuid,
-  openRegister, registerCashAccount, type HeldRegister, type RegisterSession, type RegisterStatus,
+  openRegister, registerCashAccount, registerSetupChoice, type HeldRegister, type RegisterSession, type RegisterStatus,
 } from '../../lib/register';
 
 /**
@@ -103,18 +103,7 @@ export function RegisterSetup({ storeId, user, paymentConfig, onReady, onBusyCha
   const selectedDrawer = status?.openable_drawers.find(drawer => drawer.id === drawerId);
   const missingDepositAccount = Boolean(selectedDrawer && !selectedDrawer.deposit_account_id);
 
-  /**
-   * Whether this user may open a drawer themselves.
-   *
-   * `openable_drawers` lists what the store has, not what the caller is allowed
-   * to do with it, so a seller without the permission was shown the float form
-   * and a live Open button whose only outcome was a 403. A server that sends no
-   * permissions at all keeps the old behaviour rather than locking every
-   * cashier out of their own register.
-   */
-  const canOpenRegister = Array.isArray(user.permissions)
-    ? user.permissions.includes('cash_management:open_session')
-    : true;
+  const choice = status ? registerSetupChoice(status, user) : null;
 
   const sharedSession = status?.store_sessions.find(open => open.id === sharedId) ?? null;
   const sharedSessionUnusable = Boolean(sharedSession && !registerCashAccount(paymentConfig, sharedSession));
@@ -177,11 +166,7 @@ export function RegisterSetup({ storeId, user, paymentConfig, onReady, onBusyCha
         </div>
       )}
 
-      {status?.enabled && !status.own_session && status.openable_drawers.length > 0 && !canOpenRegister && (
-        <p role="alert" className="text-xs text-amber-600">{t('registerOpenNotAllowed')}</p>
-      )}
-
-      {status?.enabled && !status.own_session && status.openable_drawers.length > 0 && canOpenRegister && (
+      {status?.enabled && choice?.kind === 'open' && (
         <form onSubmit={handleOpen} className="flex flex-col gap-3">
           <label className="flex flex-col gap-2 text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">
             {t('registerDrawerLabel')}
@@ -222,12 +207,14 @@ export function RegisterSetup({ storeId, user, paymentConfig, onReady, onBusyCha
         </form>
       )}
 
-      {status?.enabled && !status.own_session && status.openable_drawers.length === 0 && status.on_duty && (
-        <p role="alert" className="text-xs text-amber-600">{t('registerNoneAvailable')}</p>
-      )}
-
-      {status?.enabled && !status.own_session && !status.on_duty && (
+      {status?.enabled && choice?.kind === 'fallback' && (
         <div className="flex flex-col gap-3">
+          <p role="alert" className="text-xs text-amber-600">
+            {choice.reason === 'notAllowed' ? t('registerOpenNotAllowed')
+              : choice.reason === 'needsAccount' ? t('registerDrawerNeedsAccount')
+              : t('registerNoneAvailable')}
+          </p>
+
           {status.store_sessions.length > 0 ? (
             <>
               <p className="text-xs text-zinc-600 dark:text-zinc-300">{t('registerSharedDescription')}</p>

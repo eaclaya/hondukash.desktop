@@ -2,12 +2,42 @@ import { PaymentAccountFields } from '../../components/desktop/PaymentAccountFie
 import { CloseRegisterDialog } from '../../components/desktop/CloseRegisterDialog';
 import { CollectPendingPanel } from '../../components/desktop/CollectPendingPanel';
 import {
-  cashManagementEnabled, DRAWER_KICK, fetchRegisterStatus, registerCashAccount, sharedRegisterAfter, terminalReady,
+  cashManagementEnabled, DRAWER_KICK, fetchRegisterStatus, registerCashAccount, saleNeedsAnOpenRegister, sharedRegisterAfter, terminalReady,
   type HeldRegister, type RegisterSession, type RegisterWaiver,
 } from '../../lib/register';
 import { canPickSeller, defaultSeller, readSellerSettings } from '../../lib/seller';
 import { changeFor } from '../../lib/collections';
 import { cents } from '../../lib/money';
+import { canModifyLocally } from '../../lib/sync_retry';
+import {
+  mayChooseCreditDays, mayCreateInvoice, mayCreateQuote, mayDeepDiscount, mayDiscount, maySellBelowCost,
+  mayTakePayment, mayTypePrice, mayTypeQuotePrice, readPermissions,
+} from '../../lib/permissions';
+import {
+  committedTypedPrice, linesPinnedWithoutRight, linesUnderCostFloor, typedPriceShown,
+} from '../../lib/typed_price';
+import {
+  CASH, CREDIT, billingClientFor, creditRefusalMessage, creditSaleRefusal, creditTermFor, dueDateFor, mayOfferCredit,
+  mayTypeAnyCreditDay, offeredCreditDays, postsToAccountNow, readCreditTerms, reservedCredit,
+  spendableCredit, type PaymentType, type QueuedCreditSale,
+} from '../../lib/credit';
+import { businessDate, clockIsBehindBusinessDay, readTenantCalendar } from '../../lib/issue_date';
+import { documentTags, offeredDocumentTags } from '../../lib/document_tags';
+import {
+  chosenInvoiceType, invoiceTypeById, pushedInvoiceTypeId, readInvoiceTypes, sellableInvoiceTypes,
+  takesStockAtCreation,
+} from '../../lib/invoice_types';
+import { lineStock, productReserved, refusingShortfalls, reservedShortfalls, stockShortfalls, type StockLevel, type StockLine } from '../../lib/stock';
+import { linesOverDiscountThreshold, typedDiscountCeiling } from '../../lib/line_discounts';
+import { awaitsApproval } from '../../lib/client_approval';
+import { ReadinessPanel } from '../../components/desktop/ReadinessPanel';
+import { hasReadinessFindings, terminalReadiness } from '../../lib/readiness';
+import {
+  anchorClientOf, documentClientName, documentClientTaxId, preselectedClientOf,
+  typedClientFields, TYPED_NAME_MAX, TYPED_TAX_ID_MAX,
+} from '../../lib/counter_sale';
+import { nowIso } from '../../lib/clock';
+import { registerTill, registerTrigger } from '../../lib/qa_bridge';
 import { catalogBelongsToAnotherStore } from '../../lib/store_catalog';
 import { readPaymentConfiguration, availablePaymentMethods as getAvailablePaymentMethods, accountsForMethod, cashPaymentConfiguration, validPaymentBindings, hasCashBinding, canonicalPaymentMethod, type PaymentBindings } from '../../lib/payments';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
@@ -20,6 +50,7 @@ import {
   ShoppingBag, Package, Users, FileText, Eye, ShieldCheck,
   User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft, MoreVertical, Wallet, Lock, Loader2
 } from 'lucide-react';
+import { clientAddress } from '../../lib/client_sync';
 import { db, overridesForStore, recentInvoices, recentQuotes, searchClients, searchProducts, type LocalProduct, type LocalClient, type LocalPriceList, type PendingInvoice, type LocalQuote } from '../../lib/db';
 import { useSync } from '../../hooks/useSync';
 import { t, getLanguage, setLanguage } from '../../lib/i18n';
@@ -57,7 +88,33 @@ interface CartItem {
   quantity: number;
   discountValue?: number;
   priceListId?: string | null;
+  /**
+   * The price the cashier typed on this line, in the convention the screen shows prices in:
+   * gross under tax-inclusive pricing, net otherwise. Present means the line is pinned — no
+   * pricing rule, price list or quantity change may price it again — and the stored net is
+   * derived from it by the calculator, never kept beside it, so the two cannot disagree.
+   */
+  typedPrice?: number;
 }
+
+/**
+ * The cart as the stock arithmetic reads it, optionally against product rows
+ * read fresh from Dexie rather than the ones the cart is holding.
+ *
+ * One function for the live figure on screen and the one the charge re-reads,
+ * so the two cannot measure a cart differently.
+ */
+const stockLinesFor = (cart: CartItem[], fresh?: Array<LocalProduct | undefined>): StockLine[] =>
+  cart.map((item, index) => {
+    const product = fresh?.[index] ?? item.product;
+
+    return {
+      product_id: product.id,
+      name: product.name,
+      quantity: item.quantity,
+      is_service: Number(product.is_service) === 1,
+    };
+  });
 
 const isActivePriceList = (pl: LocalPriceList): boolean =>
   pl.is_active === undefined || Boolean(Number(pl.is_active));
@@ -139,23 +196,6 @@ const InvoiceItemRow = ({ item, t }: { item: any, t: any }) => {
  */
 const QUOTE_VALIDITY_DAYS = 15;
 
-const hasDeepDiscountPermission = (user: any): boolean =>
-  user?.permissions?.includes('invoices:apply_deep_discount') === true ||
-  user?.can_deep_discount === true;
-
-/**
- * Whether the signed-in user may discount a line at all.
- *
- * `invoices:apply_deep_discount` only lifts the tenant's approval threshold, so
- * reading it alone left the base right unchecked: a seller holding neither
- * permission was still offered every preset rate up to the threshold, and the
- * sync endpoint stored what they chose. Deep discount implies the base right,
- * so a role granted only the stronger permission keeps working.
- */
-const hasDiscountPermission = (user: any): boolean =>
-  user?.permissions?.includes('invoices:apply_discount') === true ||
-  hasDeepDiscountPermission(user);
-
 const isTauri = () => {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 };
@@ -214,6 +254,15 @@ export default function DesktopPOS() {
   // to clients[0] — whichever client Dexie happened to hold first — and every
   // walk-in was billed to that account, at that account's price list.
   const [selectedClientId, setSelectedClientId] = useState('');
+  // The name and RTN of a counter sale, typed in place of picking a record. The
+  // sale is still billed to the anchor client; these belong to the document.
+  const [typedClientName, setTypedClientName] = useState('');
+  const [typedClientTaxId, setTypedClientTaxId] = useState('');
+  // Whether a fresh sale has already been given the tenant's preselected
+  // client. A sale keeps its client through resetCart, so preselection must not
+  // be able to run a second time and put a repeat customer's cart back on the
+  // counter account; cleared by clearCart, which is where a new sale starts.
+  const preselectAppliedRef = useRef(false);
 
 
   const [billingSearchQuery, setBillingSearchQuery] = useState('');
@@ -238,6 +287,9 @@ export default function DesktopPOS() {
   const checkoutInFlightRef = useRef(false);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({});
+  // What is in a line's price field while it is being typed, so the cart is only re-priced once
+  // the cashier is done: a half-typed "1" out of "15.50" would otherwise price the line at 1.
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
 
   const nextSaleKey = () => {
     if (!saleKeyRef.current) {
@@ -246,6 +298,13 @@ export default function DesktopPOS() {
     return saleKeyRef.current;
   };
   const [paymentMethod, setPaymentMethod] = useState<string>('');
+  // When the customer pays, which the tender cannot say: the server's payment
+  // methods carry no `credit`, so the term is its own choice on the sale.
+  const [paymentType, setPaymentType] = useState<PaymentType>(CASH);
+  const [creditDays, setCreditDays] = useState<number | null>(null);
+  // What the sale being edited was rung as: the issue date the push keeps, and
+  // the term it carried before this user's own rights were applied to it.
+  const [editedDocument, setEditedDocument] = useState<{ created_at: string; payment_type: PaymentType } | null>(null);
   const [checkoutAccountId, setCheckoutAccountId] = useState('');
 
   // The accounts this terminal posts takings to, fixed at login. A register
@@ -262,6 +321,42 @@ export default function DesktopPOS() {
 
   // App Configurations & Price Lists
   const appConfig = useLiveQuery(async () => (await db.syncState.get('config'))?.value ?? null);
+  const heldPermissions = useMemo(() => readPermissions(appConfig, currentUser), [appConfig, currentUser]);
+  const permissionsKnown = heldPermissions.known;
+  const canCollect = mayTakePayment(heldPermissions);
+  const canSellHere = mayCreateInvoice(heldPermissions);
+  const canQuoteHere = mayCreateQuote(heldPermissions);
+  const canSellBelowCost = maySellBelowCost(heldPermissions);
+  // Which store the stored configuration — and so the permission array in it — was pulled for.
+  const configStoreId = useLiveQuery(async () => (await db.syncState.get('config_store_id'))?.value ?? null, [], undefined);
+  // The store the rights on hand were resolved for, against the store being sold in. Every
+  // right is held per store, so anything a right alone cannot settle is asked of this.
+  const permissionScope = useMemo(() => ({
+    permissionsStoreId: configStoreId,
+    activeStoreId: activeStore?.id ?? null,
+  }), [configStoreId, activeStore?.id]);
+  // Whether this cashier may type a line price, for the store this terminal is selling in.
+  // The sale and the quote are separate rights on the server (`TypedPrices::INVOICES` and
+  // `::QUOTES`) and this cart becomes either document, so the field is offered to a holder of
+  // either and a pinned line is refused per document, where the document is known.
+  const mayTypeSalePrice = mayTypePrice(heldPermissions, permissionScope);
+  const mayTypeQuotedPrice = mayTypeQuotePrice(heldPermissions, permissionScope);
+  const priceEditingOffered = mayTypeSalePrice || mayTypeQuotedPrice;
+  /**
+   * The sale type this document is. Null is the system invoice type, which is
+   * what every sale this terminal rang used to be.
+   */
+  const [invoiceTypeId, setInvoiceTypeId] = useState<string | null>(null);
+
+  // The sale types this user may raise, and the one this sale is. The server
+  // already filtered the list by `documents.<code>:create` for the store the
+  // configuration was pulled for; it is filtered again here because the rights
+  // are re-read on every sync and a type withdrawn mid-shift is refused
+  // `rejected` at the push, with the receipt already printed (gap A4).
+  const invoiceTypes = useMemo(() => readInvoiceTypes(appConfig), [appConfig]);
+  const sellableTypes = sellableInvoiceTypes(invoiceTypes, heldPermissions, permissionScope);
+  const saleType = chosenInvoiceType(invoiceTypes, invoiceTypeId, heldPermissions, permissionScope);
+
   const [selectedPriceListId, setSelectedPriceListId] = useState<string>('');
   const priceLists = useLiveQuery(() => db.priceLists.toArray()) || [];
   const priceListProducts = useLiveQuery(
@@ -358,6 +453,8 @@ export default function DesktopPOS() {
   const [clientPhone, setClientPhone] = useState('');
   const [clientEmail, setClientEmail] = useState('');
   const [clientIdent, setClientIdent] = useState('');
+  const [clientStreet, setClientStreet] = useState('');
+  const [clientCity, setClientCity] = useState('');
 
   // UI Toast State
   const [toast, setToast] = useState<{ message: string, type: 'success' | 'error' } | null>(null);
@@ -379,10 +476,18 @@ export default function DesktopPOS() {
    * stored before it has been read back.
    */
   const cartRestoredRef = useRef(false);
+  const [cartRestored, setCartRestored] = useState(false);
   const [invoiceSearchQuery, setInvoiceSearchQuery] = useState('');
   const [invoicePendingDelete, setInvoicePendingDelete] = useState<PendingInvoice | null>(null);
   const [selectedQuoteDetails, setSelectedQuoteDetails] = useState<LocalQuote | null>(null);
   const [editingQuote, setEditingQuote] = useState<LocalQuote | null>(null);
+
+  /**
+   * The tags this document carries. They price it — a pricing rule may be
+   * conditioned on `invoice.tags` — so they are part of the sale and not a
+   * label on it, and they travel through every restore of the cart.
+   */
+  const [saleTags, setSaleTags] = useState<string[]>([]);
 
   // Quote States
   const [quoteNotes, setQuoteNotes] = useState('');
@@ -403,6 +508,13 @@ export default function DesktopPOS() {
   const taxRates = useLiveQuery(() => db['tax-rates'].toArray()) || [];
   const clients = useLiveQuery(() => db.clients.toArray()) || [];
   const clientsById = useMemo(() => new Map(clients.map(c => [c.id, c])), [clients]);
+  // The two clients the feed already flags. The anchor is who a counter sale is
+  // billed to; without one the typed-name option is not offered at all, exactly
+  // as the web withholds it when the tenant has no such client.
+  const anchorClient = anchorClientOf(clients);
+  const preselectedClientId = preselectedClientOf(clients)?.id ?? null;
+  const isCounterSale = anchorClient !== null && selectedClientId === anchorClient.id;
+  const typedClient = isCounterSale ? typedClientFields(typedClientName, typedClientTaxId) : {};
   const heldCarts = useLiveQuery(async () => (await db.syncState.get('heldCarts'))?.value ?? [], [], []) as any[];
   const filteredBillingClients = useLiveQuery(async () => {
     const list = await searchClients(billingSearchQuery, 50);
@@ -415,44 +527,61 @@ export default function DesktopPOS() {
   const quotesList = useLiveQuery(() => recentQuotes(100)) || [];
 
   /**
-   * Stock still sellable for the lines in the cart, counted as checkout counts it.
+   * What the store can part with, for the products in the cart.
    *
-   * Mirrors the guard in handleCheckoutSubmit — the product's own quantity less
-   * whatever unsynced sales already claim — but read live, so a line can say it
-   * is over stock while the cart is being built instead of only when the
-   * customer has already been quoted a total and handed over cash.
+   * Three figures, read live so a line can say it is short while the cart is
+   * being built rather than only once the customer has been quoted a total:
+   * the store's own quantity, the units another document has reserved
+   * (`stock.ts`), and what this terminal has rung and not yet pushed.
    */
   const cartStock = useLiveQuery(async () => {
     const ids = cart.filter(item => Number(item.product.is_service) !== 1).map(item => item.product.id);
-    if (ids.length === 0) return new Map<string, number>();
+    if (ids.length === 0) return new Map<string, StockLevel>();
 
     const [stocked, unsynced] = await Promise.all([
       db.products.bulkGet(ids),
       db.pendingInvoices.where('is_synced').equals(0).toArray(),
     ]);
 
-    const reserved = new Map<string, number>();
+    const committed = new Map<string, number>();
     unsynced.filter(invoice => invoice.id !== editingInvoiceId).forEach(invoice => {
-      invoice.items.forEach(item => reserved.set(item.product_id, (reserved.get(item.product_id) || 0) + item.quantity));
+      invoice.items.forEach(item => committed.set(item.product_id, (committed.get(item.product_id) || 0) + item.quantity));
     });
 
-    const available = new Map<string, number>();
+    const levels = new Map<string, StockLevel>();
     ids.forEach((id, index) => {
-      const stock = Number(stocked[index]?.quantity || 0);
-      available.set(id, Math.max(0, stock - (reserved.get(id) || 0)));
+      levels.set(id, {
+        onHand: Number(stocked[index]?.quantity || 0),
+        reserved: productReserved(stocked[index]),
+        committed: committed.get(id) || 0,
+      });
     });
-    return available;
-  }, [cart.map(item => `${item.product.id}:${item.quantity}`).join(','), editingInvoiceId], new Map<string, number>());
+    return levels;
+  }, [cart.map(item => `${item.product.id}:${item.quantity}`).join(','), editingInvoiceId], new Map<string, StockLevel>());
 
   const lineAvailableStock = (item: CartItem): number | null => {
+    if (!takesStockAtCreation(saleType)) return null;
     if (Number(item.product.is_service) === 1) return null;
-    return cartStock.has(item.product.id) ? cartStock.get(item.product.id) ?? 0 : null;
+    const level = cartStock.get(item.product.id);
+    return level ? lineStock(level).sellable : null;
   };
 
-  const overstockedLines = cart.filter(item => {
-    const available = lineAvailableStock(item);
-    return available !== null && item.quantity > available;
-  });
+  // The lines the store cannot cover, split by what makes them short. A line
+  // past the store's own quantity is refused — that is the figure the push
+  // checks too. A line short only because another document has the units
+  // reserved is asked about at the charge: the reservation is as old as the
+  // last sync and is released on the server without this terminal hearing, so
+  // refusing on it would refuse sales there is no reason to refuse.
+  //
+  // A type that does not move stock as it is created is not measured against
+  // it at all: `validateInvoiceData` validates stock only for one that does,
+  // and the web leaves it to a later step, so refusing here would refuse at
+  // the counter sales both sides take.
+  const cartShortfalls = takesStockAtCreation(saleType)
+    ? stockShortfalls(stockLinesFor(cart), cartStock)
+    : [];
+  const overstockedLines = refusingShortfalls(cartShortfalls);
+  const reservedLines = reservedShortfalls(cartShortfalls);
 
   useEffect(() => {
     if (cartRestoredRef.current) return;
@@ -477,20 +606,59 @@ export default function DesktopPOS() {
             quantity: Number(line.quantity),
             discountValue: typeof line.discountValue === 'number' ? line.discountValue : undefined,
             priceListId: typeof line.priceListId === 'string' ? line.priceListId : null,
+            typedPrice: typeof line.typedPrice === 'number' ? line.typedPrice : undefined,
           }));
         if (lines.length === 0) return;
 
         setCart(lines);
         if (typeof stored.clientId === 'string') setSelectedClientId(stored.clientId);
+        if (typeof stored.clientName === 'string') setTypedClientName(stored.clientName);
+        if (typeof stored.clientTaxId === 'string') setTypedClientTaxId(stored.clientTaxId);
         if (typeof stored.priceListId === 'string') setSelectedPriceListId(stored.priceListId);
         if (stored.priceListTouched) priceListTouchedRef.current = true;
+        setSaleTags(documentTags(stored.tags));
+        if (typeof stored.invoiceTypeId === 'string') setInvoiceTypeId(stored.invoiceTypeId);
         if (typeof stored.editingInvoiceId === 'string') setEditingInvoiceId(stored.editingInvoiceId);
         if (typeof stored.saleKey === 'string') saleKeyRef.current = stored.saleKey;
       } finally {
         cartRestoredRef.current = true;
+        setCartRestored(true);
       }
     })();
   }, [currentUser?.id]);
+
+  /**
+   * Start a fresh sale on the client the tenant preselects, as the web create
+   * page does (`TenantClientService::getPreselectedClient()`).
+   *
+   * Once per sale, and never over a client already in place. A previous attempt
+   * at defaulting the client re-applied it after every submit, so each
+   * consecutive sale to the same repeat customer was silently re-priced and
+   * re-recorded against the counter account; resetCart deliberately keeps the
+   * client for that reason, and this keeps out of its way. A restored cart
+   * brings its own client, so this waits for the restore to finish rather than
+   * racing it.
+   */
+  useEffect(() => {
+    if (!cartRestored || preselectAppliedRef.current) return;
+    if (selectedClientId !== '' || !preselectedClientId) return;
+
+    preselectAppliedRef.current = true;
+    setSelectedClientId(preselectedClientId);
+  }, [cartRestored, preselectedClientId, selectedClientId]);
+
+  /**
+   * A typed name belongs to a counter sale and to nothing else.
+   *
+   * Picking a real client is how the web clears a name typed earlier
+   * (`DocumentClient::apply()` drops both keys when the name is blank), so the
+   * fields are emptied rather than left to reappear on the next counter sale.
+   */
+  useEffect(() => {
+    if (isCounterSale) return;
+    setTypedClientName('');
+    setTypedClientTaxId('');
+  }, [isCounterSale]);
 
   useEffect(() => {
     if (!cartRestoredRef.current) return;
@@ -506,13 +674,17 @@ export default function DesktopPOS() {
         userId: cartOwnerId,
         cart,
         clientId: selectedClientId,
+        clientName: typedClientName,
+        clientTaxId: typedClientTaxId,
         priceListId: selectedPriceListId,
         priceListTouched: priceListTouchedRef.current,
+        invoiceTypeId,
+        tags: saleTags,
         editingInvoiceId,
         saleKey: saleKeyRef.current,
       },
     });
-  }, [cart, selectedClientId, selectedPriceListId, editingInvoiceId, currentUser?.id]);
+  }, [cart, selectedClientId, typedClientName, typedClientTaxId, selectedPriceListId, invoiceTypeId, saleTags, editingInvoiceId, currentUser?.id]);
 
   /**
    * Keep the chosen client pointing at a record that still exists.
@@ -520,7 +692,8 @@ export default function DesktopPOS() {
    * A client created offline is followed to its server id once the sync maps
    * it. Anything else that no longer resolves is dropped back to no selection
    * rather than substituted: picking a stand-in here is what put walk-in sales
-   * on a named trade account.
+   * on a named trade account. Dropping it says so, because a sale half-rung
+   * against a client that has since gone only reports a disabled Cobrar button.
    */
   useEffect(() => {
     if (clients.length === 0 || selectedClientId === '') return;
@@ -534,6 +707,7 @@ export default function DesktopPOS() {
     }
 
     setSelectedClientId('');
+    setToast({ message: t('billingClientWithdrawn'), type: 'error' });
   }, [clients, selectedClientId]);
 
   const catalogStoreId = useLiveQuery(async () => (await db.syncState.get('last_sync_store_id'))?.value ?? null, [], undefined);
@@ -550,30 +724,28 @@ export default function DesktopPOS() {
   useEffect(() => {
     if (!isOnline) return;
 
-    // Run initial sync after a short delay on mount
-    const initialTimeout = setTimeout(() => {
+    const sweep = () =>
       Promise.all([pushLocalInvoices(), pushLocalQuotes()]).then(([invoiceRes, quoteRes]) => {
         if (invoiceRes.count > 0 || quoteRes.count > 0) {
           setToast({ message: t('autoSyncDocumentsSuccess', { invoices: invoiceRes.count, quotes: quoteRes.count }), type: 'success' });
         }
         if (activeStore?.id) pullAllData(activeStore.id);
       }).catch(err => console.error('Auto-sync error:', err));
-    }, 15000); // 15 seconds after mount
+
+    // Run initial sync after a short delay on mount
+    const initialTimeout = setTimeout(sweep, 15000); // 15 seconds after mount
 
     const interval = setInterval(() => {
       if (!isOnline) return;
-      
-      Promise.all([pushLocalInvoices(), pushLocalQuotes()]).then(([invoiceRes, quoteRes]) => {
-        if (invoiceRes.count > 0 || quoteRes.count > 0) {
-          setToast({ message: t('autoSyncDocumentsSuccess', { invoices: invoiceRes.count, quotes: quoteRes.count }), type: 'success' });
-        }
-        if (activeStore?.id) pullAllData(activeStore.id);
-      }).catch(err => console.error('Auto-sync error:', err));
+      sweep();
     }, 3 * 60 * 1000); // Every 3 minutes
+
+    const unregister = registerTrigger('sweep', sweep);
 
     return () => {
       clearTimeout(initialTimeout);
       clearInterval(interval);
+      unregister();
     };
   }, [isOnline, activeStore?.id]);
 
@@ -711,7 +883,7 @@ export default function DesktopPOS() {
       const storedPayments = readPaymentConfiguration(configRecord?.value?.payments);
 
       // A terminal that was never bound, or whose register is not this user's, finishes setup before it can sell.
-      if (!terminalReady({
+      const binding = terminalReady({
         config: configRecord?.value,
         storeId: storeRecord?.value?.id,
         userId: userRecord?.value?.id,
@@ -719,7 +891,8 @@ export default function DesktopPOS() {
         waiver: waiverRecord?.value,
         paymentConfig: storedPayments,
         hasCashBinding: hasCashBinding(storedPayments, accountsRecord?.value || {}),
-      })) {
+      });
+      if (!binding.ready) {
         navigate('/');
         return;
       }
@@ -845,16 +1018,21 @@ export default function DesktopPOS() {
     [pricingRules],
   );
 
+  // Whether the prices this terminal shows carry their tax, which is the tenant's own setting
+  // and never inferred: it decides what a typed price means and how a line's tax is computed.
+  const taxInclusivePricing: boolean = appConfig?.accounting?.tax_inclusive_pricing ?? false;
+
   const calculatorSettings = useMemo(() => {
     const invoicesSettings = appConfig?.module_settings?.invoices || appConfig?.invoices || {};
     return {
-      tax_inclusive_pricing: appConfig?.accounting?.tax_inclusive_pricing ?? false,
+      tax_inclusive_pricing: taxInclusivePricing,
       discount_enabled: invoicesSettings.discount_enabled ?? true,
       discount_applies_to: invoicesSettings.discount_applies_to ?? 'listing_price',
       current_store_id: activeStore?.id || null,
-      can_deep_discount: hasDeepDiscountPermission(currentUser),
+      can_deep_discount: mayDeepDiscount(heldPermissions),
+      can_sell_below_cost: canSellBelowCost,
     };
-  }, [appConfig, activeStore, currentUser]);
+  }, [appConfig, activeStore, heldPermissions, canSellBelowCost, taxInclusivePricing]);
 
   const getPricingCalculatorForProducts = (productsList: LocalProduct[]) => {
     const productsMap = new Map();
@@ -938,8 +1116,7 @@ export default function DesktopPOS() {
     const resolved = calc.resolveProductPrice(cachedProd, cachedClient, cachedInvoicePriceList, cachedInvoicePriceList === null);
 
     let price = resolved.unit_price;
-    const isTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
-    if (isTaxInclusive) {
+    if (taxInclusivePricing) {
       const rate = getTaxRate(product.tax_rate_id);
       price = price * (1 + rate / 100);
     }
@@ -963,17 +1140,27 @@ export default function DesktopPOS() {
       return { unitPrice: fallback, lineTotal: fallback * item.quantity };
     }
 
-    const isTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
-    const rate = isTaxInclusive ? getTaxRate(item.product.tax_rate_id) : 0;
-    const unitPrice = Number(computed.unit_price ?? 0) * (1 + rate / 100);
+    const unitPrice = typedPriceShown(
+      Number(computed.unit_price ?? 0),
+      { type: computed.tax_rate_type ?? null, value: computed.tax_rate_value ?? null },
+      taxInclusivePricing,
+    );
 
     return { unitPrice, lineTotal: Number(computed.total ?? 0) };
   };
 
+  /**
+   * The figure the line's price field holds: what the cashier typed, else the engine's price in
+   * the convention they would type it in. The typed figure is shown back as typed rather than
+   * grossed up again from the stored net, which rounds up and would read a hundredth of a cent
+   * above the price the customer was quoted.
+   */
+  const linePriceField = (item: CartItem): number =>
+    item.typedPrice ?? cartLineFigures(item).unitPrice;
+
   const getProductGeneralDisplayPrice = (product: LocalProduct) => {
     let price = product.base_price;
-    const isTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
-    if (isTaxInclusive) {
+    if (taxInclusivePricing) {
       const rate = getTaxRate(product.tax_rate_id);
       price = price * (1 + rate / 100);
     }
@@ -984,8 +1171,7 @@ export default function DesktopPOS() {
     const listPrices: Array<{ id: string; name: string; price: number; basePrice: number }> = [];
 
     const defaultRate = getTaxRate(product.tax_rate_id);
-    const defaultTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
-    const defaultPrice = product.base_price * (defaultTaxInclusive ? (1 + defaultRate / 100) : 1);
+    const defaultPrice = product.base_price * (taxInclusivePricing ? (1 + defaultRate / 100) : 1);
     listPrices.push({ id: 'base', name: t('basePriceLabel') || 'Precio Venta', price: defaultPrice, basePrice: product.base_price });
 
     const calc = getPricingCalculatorForProducts([product]);
@@ -1008,7 +1194,7 @@ export default function DesktopPOS() {
 
       const resolved = calc.resolveProductPrice(cachedProd, null, cachedPL, true);
       const price = resolved.unit_price;
-      const displayPrice = price * (defaultTaxInclusive ? (1 + defaultRate / 100) : 1);
+      const displayPrice = price * (taxInclusivePricing ? (1 + defaultRate / 100) : 1);
       listPrices.push({ id: pl.id, name: pl.name, price: displayPrice, basePrice: price });
     });
 
@@ -1034,14 +1220,22 @@ export default function DesktopPOS() {
     return client ? client.name : t('receiptWalkInCustomer');
   };
 
+  /**
+   * What a stored document is listed under: the name typed on it, else the
+   * client it is billed to (`DocumentClient::displayName()`). A counter sale
+   * listed under the anchor account reads as a dozen sales to one customer.
+   */
+  const documentName = (document: { client_id: string; client_name?: string | null }) =>
+    documentClientName(document, getClientName(document.client_id)) ?? t('receiptWalkInCustomer');
+
   // Discount configuration is tenant-wide (which unit a line's discount value
   // means), matching the web app — /api/v1/config already sends all of this,
   // POS.tsx previously only read 2 of the 6 fields and hardcoded a
   // percentage-only, unrestricted, no-preset, no-approval-threshold input
   // regardless of what the tenant actually configured server-side.
   const invoicesSettings = appConfig?.module_settings?.invoices || appConfig?.invoices || {};
-  const canApplyDeepDiscount = hasDeepDiscountPermission(currentUser);
-  const canApplyDiscount = hasDiscountPermission(currentUser);
+  const canApplyDeepDiscount = mayDeepDiscount(heldPermissions);
+  const canApplyDiscount = mayDiscount(heldPermissions);
   const discountUiEnabled = (invoicesSettings.discount_enabled ?? false) && canApplyDiscount;
   const discountType: 'percentage' | 'fixed' = invoicesSettings.discount_type === 'fixed' ? 'fixed' : 'percentage';
   const discountApprovalThreshold: number | null = invoicesSettings.discount_approval_threshold ?? null;
@@ -1051,6 +1245,18 @@ export default function DesktopPOS() {
   const allowedDiscountRates = (!discountApprovalThreshold || canApplyDeepDiscount)
     ? predefinedDiscountRates
     : predefinedDiscountRates.filter(rate => rate <= discountApprovalThreshold);
+
+  /**
+   * The manual discount type a line carries, for the preview and for the row
+   * that is saved and pushed alike.
+   *
+   * Both have to read the discount setting, not just the typed value: a line
+   * holding a `discountValue` from before the setting was turned off was
+   * previewed with no manual discount and saved claiming one, so the figure the
+   * cashier was shown and the figure the push stored came apart.
+   */
+  const manualDiscountTypeFor = (discountValue: number | null | undefined): 'percentage' | 'fixed' | 'none' =>
+    discountUiEnabled && (discountValue ?? 0) > 0 ? discountType : 'none';
 
   // Which of the three price-list layers the tenant has turned on. A server old
   // enough not to send these keeps both, since that was the behaviour before
@@ -1062,18 +1268,76 @@ export default function DesktopPOS() {
 
   const activePriceLists = useMemo(() => priceLists.filter(isActivePriceList), [priceLists]);
 
+  // The tenant's own calendar. The business day a sale is filed on is the
+  // shop's, not the terminal's: the push stores `issue_date` as sent, so a
+  // machine in another zone — or one whose clock is set back — files sales into
+  // a period the shop has closed.
+  const tenantCalendar = useMemo(() => readTenantCalendar(appConfig), [appConfig]);
+  const clockIsBehind = clockIsBehindBusinessDay(tenantCalendar);
   const paymentConfig = useMemo(() => readPaymentConfiguration(appConfig?.payments), [appConfig]);
   const boundPaymentAccounts = validPaymentBindings(paymentConfig, paymentAccounts);
   const registerMode = cashManagementEnabled(appConfig);
   const registerCashAccountId = registerCashAccount(paymentConfig, cashRegister);
   const cashAccountId = registerMode ? registerCashAccountId : (boundPaymentAccounts[paymentConfig.cash_method || ''] ?? null);
+  /**
+   * What this terminal cannot do, re-read from the configuration every sync wrote.
+   *
+   * `appConfig` is a live query over `syncState['config']`, which `GET /api/v1/config` rewrites
+   * on every pull along with `user.permissions`, the credit terms and the sellable document
+   * types. So a right revoked at noon narrows this till at noon rather than at tomorrow's
+   * login, with no re-render of its own needed.
+   *
+   * It reports and never refuses. The charge button's own blockers are elsewhere and stay
+   * there; a verdict that also disabled it would be a second opinion on the same question,
+   * free to disagree with the submit.
+   */
+  const readiness = useMemo(() => terminalReadiness({
+    binding: {
+      config: appConfig,
+      storeId: activeStore?.id ?? null,
+      userId: currentUser?.id ?? null,
+      held: heldRegister,
+      waiver: registerWaiver,
+      paymentConfig,
+      hasCashBinding: hasCashBinding(paymentConfig, paymentAccounts),
+    },
+    permissions: heldPermissions,
+    scope: permissionScope,
+    calendar: tenantCalendar,
+  }), [appConfig, activeStore?.id, currentUser?.id, heldRegister, registerWaiver, paymentConfig, paymentAccounts, heldPermissions, permissionScope, tenantCalendar]);
+
+  // No tender is offered to a user who may not take payment: the push refuses
+  // the whole sale over an embedded payment they are not entitled to, so the
+  // sale goes unpaid for a cashier to collect instead (decision 7, `D §7.1`).
   const availablePaymentMethods = useMemo(
-    () => getAvailablePaymentMethods(paymentConfig).filter(method => method.value !== paymentConfig.cash_method || cashAccountId !== null),
-    [paymentConfig, cashAccountId],
+    () => canCollect
+      ? getAvailablePaymentMethods(paymentConfig).filter(method => method.value !== paymentConfig.cash_method || cashAccountId !== null)
+      : [],
+    [canCollect, paymentConfig, cashAccountId],
   );
+  // The terms the company offers, and whether this seller may sell on them.
+  // Both come from the server: a term the tenant does not offer is refused
+  // `credit_days_invalid` at the push, so an unread config offers cash only.
+  const creditTerms = useMemo(() => readCreditTerms(appConfig), [appConfig]);
+  const creditOffered = mayOfferCredit(creditTerms, heldPermissions);
+  const offeredTerms = offeredCreditDays(creditTerms, heldPermissions);
+  const creditDaysAreOpen = mayTypeAnyCreditDay(creditTerms, heldPermissions);
+  const isCreditSale = paymentType === CREDIT && creditOffered;
+  // Whether this sale is one the till collects on. Decided by the right alone,
+  // never by whether a usable account happens to be configured: an empty method
+  // list is a misconfiguration the checkout must refuse, not a reason to record
+  // the sale unpaid and leave the cash outside any register session. Unread
+  // permissions read as collecting, so the refusal stands until they arrive.
+  // A credit sale takes no money now whatever the seller may collect: the
+  // balance is owed on the document until its due date.
+  const takingPayment = !isCreditSale && (!permissionsKnown || canCollect);
   const selectedPaymentMethod = availablePaymentMethods.find(method => method.value === paymentMethod);
   const selectedAccountId = paymentMethod === paymentConfig.cash_method ? cashAccountId : checkoutAccountId;
-  const isCashSale = Boolean(paymentConfig.cash_method) && paymentMethod === paymentConfig.cash_method;
+  // A credit sale takes no money now, so no tender is being counted: without
+  // `takingPayment` here the cash method stays selected behind the hidden
+  // selector, the tendered field goes on asking for money the sale does not
+  // collect, and a tender typed before the terms were agreed refuses the sale.
+  const isCashSale = takingPayment && Boolean(paymentConfig.cash_method) && paymentMethod === paymentConfig.cash_method;
 
   const sellerSettings = useMemo(() => readSellerSettings(appConfig), [appConfig]);
   const clientSellerId = clientsById.get(selectedClientId)?.salesman_id ?? null;
@@ -1083,7 +1347,6 @@ export default function DesktopPOS() {
   }, [sellerSettings, selectedClientId, clientSellerId, clientSellerType]);
   const selectedSeller = sellerSettings.sellers.find(option => option.id === sellerId)
     ?? (sellerSettings.defaultForCurrentUser?.id === sellerId ? sellerSettings.defaultForCurrentUser : null);
-  const canCollect = Array.isArray(currentUser?.permissions) && currentUser.permissions.includes('invoices:add_payment');
 
   // The register can be closed or handed over from the web; a terminal that kept selling
   // into it would only find out when its sales synced as late cash.
@@ -1105,9 +1368,11 @@ export default function DesktopPOS() {
     check();
     const interval = setInterval(check, 3 * 60 * 1000);
     window.addEventListener('focus', check);
+    const unregister = registerTrigger('registerStatus', check);
     return () => {
       clearInterval(interval);
       window.removeEventListener('focus', check);
+      unregister();
     };
   }, [registerMode, isOnline, activeStore?.id, heldRegister?.id]);
 
@@ -1140,9 +1405,11 @@ export default function DesktopPOS() {
     check();
     const interval = setInterval(check, 3 * 60 * 1000);
     window.addEventListener('focus', check);
+    const unregister = registerTrigger('sharedRegister', check);
     return () => {
       clearInterval(interval);
       window.removeEventListener('focus', check);
+      unregister();
     };
   }, [registerMode, isOnline, activeStore?.id, heldRegisterId, waiverUserId]);
 
@@ -1153,6 +1420,42 @@ export default function DesktopPOS() {
       setPaymentMethod(availablePaymentMethods[0]?.value || '');
     }
   }, [availablePaymentMethods, paymentMethod]);
+
+  // The document tags any rule on this terminal keys on. None, and the till
+  // shows no tag field at all: a tag that no rule answers to prices nothing.
+  const offeredTags = useMemo(() => offeredDocumentTags(mappedRules), [mappedRules]);
+
+  /**
+   * Choose the kind of document this sale is, and take the type's defaults with it.
+   *
+   * `/sync/invoices` applies none of them — `TypeDefaults::fill` runs on the
+   * web's own routes only — so the price list, the payment type and the term
+   * are applied here or nowhere. The default price list is treated as a pick
+   * the cashier made: it outranks the client's list, exactly as a list chosen
+   * by hand does, or switching client would silently reprice the sale off the
+   * type's own list.
+   */
+  const chooseInvoiceType = (id: string) => {
+    setInvoiceTypeId(id || null);
+
+    const defaults = invoiceTypeById(invoiceTypes, id)?.defaults;
+    if (!defaults) return;
+
+    if (defaults.price_list_id) {
+      priceListTouchedRef.current = true;
+      setSelectedPriceListId(defaults.price_list_id);
+    }
+
+    if (defaults.payment_type === CREDIT && mayOfferCredit(creditTerms, heldPermissions)) {
+      setPaymentType(CREDIT);
+      setCreditDays(creditTermFor(creditTerms, heldPermissions, defaults.due_in_days));
+    } else if (defaults.payment_type === CASH) {
+      setPaymentType(CASH);
+    }
+  };
+
+  const toggleSaleTag = (tag: string) =>
+    setSaleTags(prev => (prev.includes(tag) ? prev.filter(entry => entry !== tag) : [...prev, tag]));
 
   const showLinePriceList = linePriceListLayerEnabled && activePriceLists.length > 0;
 
@@ -1174,15 +1477,17 @@ export default function DesktopPOS() {
     const payload = {
       client_id: selectedClientId || null,
       price_list_id: selectedPriceListId || null,
-      tags: [],
+      tags: saleTags,
       items: cart.map((item, idx) => ({
         index: idx,
         product_id: item.product.id,
         sku: item.product.sku,
         quantity: item.quantity,
-        manual_discount_type: discountUiEnabled && (item.discountValue ?? 0) > 0 ? discountType : 'none',
+        manual_discount_type: manualDiscountTypeFor(item.discountValue),
         manual_discount_value: item.discountValue ?? 0,
-        price_list_id: item.priceListId ?? null
+        price_list_id: item.priceListId ?? null,
+        price_overridden: item.typedPrice !== undefined,
+        unit_price_with_tax: item.typedPrice ?? null
       }))
     };
 
@@ -1206,6 +1511,152 @@ export default function DesktopPOS() {
 
   const totals = calculateTotals();
 
+  // Lines whose whole discount is over the tenant's approval threshold. A
+  // pricing rule can put a line here on its own, which no cap on the cashier's
+  // input can prevent, so the cart has to refuse rather than the sync.
+  const overDiscountedLines = linesOverDiscountThreshold(
+    totals.items ?? [],
+    discountApprovalThreshold,
+    canApplyDeepDiscount,
+  );
+
+  // Lines the cashier priced under what the goods cost, without the right that waives the floor.
+  // `invoices:sell_below_cost` is its own right on the server and the push checks no floor at
+  // all, so a typed price under cost is refused here or nowhere.
+  const underCostLines = linesUnderCostFloor(totals.items ?? [], canSellBelowCost);
+  // Lines already carrying a hand-typed price, on a terminal where nobody may type one. The
+  // right keeps the field off the screen; it cannot unpin a line a restore brought back, and
+  // the push keeps whatever `unit_price` it is sent, so the sale is refused here or nowhere.
+  const pinnedLines = linesPinnedWithoutRight(totals.items ?? [], mayTypeSalePrice);
+  // The same lines judged by the quote right, because `/sync/quotes` stores the price it is
+  // sent and asks for neither — so a typed line on a quote is refused here or nowhere.
+  const quotePinnedLines = linesPinnedWithoutRight(totals.items ?? [], mayTypeQuotedPrice);
+
+  // A cash sale the tenant will not have without an open register
+  // (`invoices.require_open_register`). The push runs as "replaying", where the
+  // server's own two rules stand down, so this is the only place it can hold.
+  const registerRequiredForSale = saleNeedsAnOpenRegister({ config: appConfig, paymentType: isCreditSale ? CREDIT : CASH, openRegister: cashRegister });
+
+  const billingClientAwaitsApproval = awaitsApproval(clients.find(client => client.id === selectedClientId));
+
+  // The client being billed and the one whose credit it spends. A contact buys
+  // on its parent's credit (`Client::getBillingClient`), and the parent is read
+  // from Dexie rather than from the search results, which need not contain it.
+  const creditClient = useLiveQuery(
+    async () => selectedClientId ? (await db.clients.get(selectedClientId)) ?? null : null,
+    [selectedClientId],
+    null,
+  );
+  const creditParent = useLiveQuery(
+    async () => creditClient?.parent_id ? (await db.clients.get(creditClient.parent_id)) ?? null : null,
+    [creditClient?.parent_id],
+    null,
+  );
+  const creditBillingClient = billingClientFor(creditClient, creditParent);
+  // The credit sales this terminal has rung and not yet pushed, by the client
+  // whose credit each spends. The synced `balance` is as old as the last client
+  // pull, so without these a second sale is measured as though the first had
+  // never happened — and the server, which settles each push against the
+  // balance as it stands then, answers the difference as `rejected`.
+  const queuedCreditSales = useLiveQuery(async (): Promise<QueuedCreditSale[]> => {
+    const queued = (await db.pendingInvoices.where('is_synced').equals(0).toArray())
+      .filter(invoice => invoice.payment_type === CREDIT);
+    if (queued.length === 0) return [];
+
+    const owners = await db.clients.bulkGet([...new Set(queued.map(invoice => invoice.client_id))]);
+    const ownerById = new Map(owners.filter(Boolean).map(owner => [owner!.id, owner!]));
+    const parentIds = [...new Set([...ownerById.values()].map(owner => owner.parent_id).filter(Boolean))] as string[];
+    const parents = await db.clients.bulkGet(parentIds);
+    const parentById = new Map(parents.filter(Boolean).map(parent => [parent!.id, parent!]));
+
+    return queued.map(invoice => {
+      const owner = ownerById.get(invoice.client_id) ?? null;
+      const billing = billingClientFor(owner, owner?.parent_id ? parentById.get(owner.parent_id) ?? null : null);
+
+      return {
+        id: invoice.id,
+        billing_client_id: billing?.id ?? invoice.client_id,
+        payment_type: invoice.payment_type ?? null,
+        total: invoice.total,
+      };
+    });
+  }, [], [] as QueuedCreditSale[]);
+  const creditReserved = reservedCredit(creditBillingClient?.id, queuedCreditSales ?? [], editingInvoiceId);
+  const creditAvailable = spendableCredit(creditBillingClient, creditReserved);
+  // The date the push will derive the due date from is the date the sale was
+  // rung, which an edit keeps — not today, or an edit made the next morning
+  // quotes the customer a date the server will not store.
+  const creditDueDate = dueDateFor(
+    businessDate(editingInvoiceId && editedDocument ? editedDocument.created_at : nowIso(), tenantCalendar),
+    paymentType,
+    creditDays,
+  );
+  // A sale rung on terms, opened by someone this terminal may not sell credit
+  // for. Saving it records a cash sale, which is the only thing the push would
+  // take from them; the cashier is told rather than left to notice.
+  const creditTermsDropped = permissionsKnown
+    && editingInvoiceId !== null
+    && editedDocument?.payment_type === CREDIT
+    && !creditOffered;
+  // The refusal a sync would answer with, in the server's own order. Read off
+  // the chosen term rather than off `isCreditSale`, so a right withdrawn
+  // mid-shift shows the reason the push would give instead of quietly
+  // re-terming the sale.
+  const creditRefusal = paymentType === CREDIT
+    ? creditSaleRefusal({
+        terms: creditTerms,
+        held: heldPermissions,
+        client: creditClient,
+        billingClient: creditBillingClient,
+        clientName: typedClient.client_name ?? null,
+        days: creditDays,
+        total: totals.total,
+        reserved: creditReserved,
+        postsNow: postsToAccountNow(appConfig, saleType?.id ?? null),
+      })
+    : null;
+
+  // The term follows what the company offers and what this seller may choose:
+  // credit withdrawn puts the sale back on cash, and a term that is no longer
+  // on offer falls back to the default the server would hold them to.
+  //
+  // The chosen type is watched as well as the rights, because a sale may be put
+  // back on credit after this has run — opening a queued credit sale does
+  // exactly that. Left on credit it was stored as cash anyway, while the
+  // refusal that reads off the chosen type kept the charge button dead: the
+  // alert said the sale would be saved as cash and nothing could save it.
+  useEffect(() => {
+    if (!permissionsKnown) return;
+
+    if (!mayOfferCredit(creditTerms, heldPermissions)) {
+      setPaymentType(CASH);
+      setCreditDays(null);
+      return;
+    }
+
+    const offered = offeredCreditDays(creditTerms, heldPermissions);
+    const anyDay = mayTypeAnyCreditDay(creditTerms, heldPermissions);
+
+    setCreditDays(current => current !== null && (anyDay || offered.includes(current))
+      ? current
+      : creditTerms.defaultTerm);
+  }, [creditTerms, heldPermissions, permissionsKnown, paymentType]);
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    return registerTill({
+      setCart, setSelectedClientId, setSelectedPriceListId, setPaymentMethod,
+      setCheckoutAccountId, setCashTendered, setSellerId, setEditingInvoiceId,
+      setPaymentType, setCreditDays,
+      submit: handleCheckoutSubmit,
+      discountType,
+      state: () => ({ cart, selectedClientId, selectedPriceListId, paymentMethod,
+        checkoutAccountId, cashTendered, editingInvoiceId, isOnline, totals,
+        paymentType, creditDays, creditDueDate, creditOffered, offeredTerms, creditAvailable,
+        creditReserved, creditTermsDropped, isCashSale, takingPayment, creditRefusal }),
+    });
+  });
+
   // Cart operations
   /**
    * Put a product in the cart, asking first if the terminal thinks it has none.
@@ -1215,11 +1666,15 @@ export default function DesktopPOS() {
    * drawer. The stock figure here is only as fresh as the last sync, so this
    * asks rather than refuses — a service has no stock at all, and a shop that
    * knows better should not be blocked by a stale number.
+   *
+   * What counts as none is what the store can part with: its quantity less the
+   * units another document is holding, which is what the web sells.
    */
   const addToCart = (product: LocalProduct) => {
     const alreadyInCart = cart.some(item => item.product.id === product.id);
     const tracksStock = !product.is_service;
-    if (tracksStock && !alreadyInCart && Number(product.quantity ?? 0) <= 0) {
+    const sellable = lineStock({ onHand: Number(product.quantity ?? 0), reserved: productReserved(product), committed: 0 }).sellable;
+    if (tracksStock && !alreadyInCart && sellable <= 0) {
       if (!window.confirm(t('outOfStockConfirm', { name: product.name }))) return;
     }
 
@@ -1293,19 +1748,17 @@ export default function DesktopPOS() {
    * The largest discount this user may put on a line, in whichever unit the
    * tenant bills discounts.
    *
-   * The preset dropdown carries the approval threshold in percentage mode, but
-   * the fixed-amount input never consulted it, so the threshold did not exist
-   * at all for a tenant billing in amounts. The ceiling is measured against
-   * `quantity * unit_price`, the same basis the backend validates on.
+   * Measured on what the whole line will be discounted by, pricing rules
+   * included, because that is the figure both servers test: a line a rule had
+   * already taken 15% off plus a typed 20% was allowed here and refused at sync
+   * `invalid`, which is not retryable.
    */
-  const lineDiscountCeiling = (productId: string): number | null => {
-    if (canApplyDeepDiscount || !discountApprovalThreshold) return null;
-    if (discountType === 'percentage') return discountApprovalThreshold;
-
-    const computed = totals.items?.find((line: any) => line.product_id === productId);
-    const gross = Number(computed?.quantity ?? 0) * Number(computed?.unit_price ?? 0);
-    return gross > 0 ? (gross * discountApprovalThreshold) / 100 : null;
-  };
+  const lineDiscountCeiling = (productId: string): number | null => typedDiscountCeiling(
+    totals.items?.find((line: any) => line.product_id === productId),
+    discountApprovalThreshold,
+    discountType,
+    canApplyDeepDiscount,
+  );
 
   const setLineDiscount = (productId: string, value: number) => {
     const ceiling = lineDiscountCeiling(productId);
@@ -1321,14 +1774,67 @@ export default function DesktopPOS() {
     ));
   };
 
+  /**
+   * Put the cashier's own price on a line, or give the line back to the engine.
+   *
+   * The figure is kept as typed — the convention the screen reads in — and converted to the
+   * stored net by the calculator, which is also where the line stops being re-priced. Keeping
+   * the net here as well would mean two figures for one price, and the one the push stores is
+   * the one nobody checked. Which figures count as typed at all is `committedTypedPrice`.
+   */
+  const setLineTypedPrice = (productId: string, typed: number | null) => {
+    if (!priceEditingOffered) return;
+    setCart(prev => prev.map(item => {
+      if (item.product.id !== productId) return item;
+      if (typed === null) {
+        const { typedPrice: _dropped, ...released } = item;
+        return released;
+      }
+      return { ...item, typedPrice: Math.max(typed, 0) };
+    }));
+  };
+
+  const setPriceDraft = (productId: string, raw: string) =>
+    setPriceDrafts(prev => ({ ...prev, [productId]: raw }));
+
+  const clearPriceDraft = (productId: string) => {
+    setPriceDrafts(prev => {
+      if (!(productId in prev)) return prev;
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+  };
+
+  const commitPriceDraft = (productId: string) => {
+    const draft = priceDrafts[productId];
+    clearPriceDraft(productId);
+    const item = cart.find(line => line.product.id === productId);
+    if (draft === undefined || !item) return;
+
+    const committed = committedTypedPrice(draft, linePriceField(item));
+    if (committed !== null) setLineTypedPrice(productId, committed);
+  };
+
   // Cart-only reset, used after a sale/quote completes — does NOT touch the
   // selected client. The previous version always reset selectedClientId back
   // to the walk-in customer here, so every consecutive sale to the same
   // repeat customer silently re-priced (and re-recorded) against "Walk-in
   // Customer" unless the cashier remembered to re-pick them every time.
+  //
+  // A typed name is the other way round: the counter account stays chosen,
+  // because the next customer at the counter is one too, but the name belongs
+  // to the document that just printed. Left standing it bills the next walk-in
+  // under the last one's name.
   const resetCart = () => {
     setCart([]);
     setCashTendered('');
+    setPaymentType(CASH);
+    setTypedClientName('');
+    setTypedClientTaxId('');
+    setSaleTags([]);
+    setInvoiceTypeId(null);
+    setEditedDocument(null);
     priceListTouchedRef.current = false;
     saleKeyRef.current = null;
   };
@@ -1339,13 +1845,14 @@ export default function DesktopPOS() {
     setCheckoutAccountId('');
     resetCart();
     setSelectedClientId('');
+    setTypedClientName('');
+    setTypedClientTaxId('');
+    preselectAppliedRef.current = false;
     setEditingInvoiceId(null);
   };
 
-  const canModifyInvoice = (invoice: PendingInvoice) => {
-    const status = documentStatus(invoice);
-    return status === 'pending' || status === 'failed' || status === 'blocked';
-  };
+  const canModifyInvoice = (invoice: PendingInvoice) =>
+    canModifyLocally({ ...invoice, sync_status: documentStatus(invoice) });
 
   const handleEditInvoice = async (invoice: PendingInvoice) => {
     if (!canModifyInvoice(invoice)) return;
@@ -1362,9 +1869,20 @@ export default function DesktopPOS() {
       quantity: item.quantity,
       priceListId: item.price_list_id ?? undefined,
       discountValue: item.manual_discount_value ?? undefined,
+      typedPrice: item.typed_price ?? undefined,
     })));
     setSelectedClientId(invoice.client_id);
+    setTypedClientName(invoice.client_name ?? '');
+    setTypedClientTaxId(invoice.client_tax_id ?? '');
+    setSaleTags(documentTags(invoice.tags));
+    setInvoiceTypeId(invoice.invoice_type_id ?? null);
     setPaymentMethod(canonicalPaymentMethod(invoice.payment_method));
+    setPaymentType(invoice.payment_type === CREDIT ? CREDIT : CASH);
+    setCreditDays(invoice.credit_days ?? null);
+    setEditedDocument({
+      created_at: invoice.created_at,
+      payment_type: invoice.payment_type === CREDIT ? CREDIT : CASH,
+    });
     setCheckoutAccountId(invoice.payment_account_id || '');
     setEditingInvoiceId(invoice.id);
     setSelectedInvoiceDetails(null);
@@ -1426,8 +1944,8 @@ export default function DesktopPOS() {
       reference: invoice.invoice_number || invoice.id,
       issuedAt: new Date(invoice.created_at),
       locale: getLanguage() === 'es' ? 'es-HN' : 'en-US',
-      clientName: client?.name,
-      clientTaxId: client?.identification_number,
+      clientName: documentClientName(invoice, client?.name) ?? undefined,
+      clientTaxId: documentClientTaxId(invoice, client?.identification_number) ?? undefined,
       lines: invoice.items.map(it => ({
         name: it.name || it.sku || it.product_id,
         sku: it.sku || null,
@@ -1485,9 +2003,11 @@ export default function DesktopPOS() {
       quantity: item.quantity,
       priceListId: item.price_list_id ?? undefined,
       discountValue: item.manual_discount_value ?? undefined,
+      typedPrice: item.typed_price ?? undefined,
     })));
     setSelectedClientId(quote.client_id);
     setSelectedPriceListId(quote.price_list_id ?? '');
+    setSaleTags(documentTags(quote.tags));
     setSelectedQuoteDetails(null);
     setActiveTab('checkout');
 
@@ -1575,6 +2095,10 @@ export default function DesktopPOS() {
       heldAt: new Date().toISOString(),
       clientId: selectedClientId,
       clientName: clientsById.get(selectedClientId)?.name ?? null,
+      typedClientName: typedClientName,
+      typedClientTaxId: typedClientTaxId,
+      invoiceTypeId,
+      tags: saleTags,
       priceListId: selectedPriceListId,
       total: totals.total,
       items: cart.map(item => ({
@@ -1582,6 +2106,7 @@ export default function DesktopPOS() {
         quantity: item.quantity,
         priceListId: item.priceListId ?? null,
         discountValue: item.discountValue ?? null,
+        typedPrice: item.typedPrice ?? null,
       })),
     };
     await db.syncState.put({ key: 'heldCarts', value: [...heldCarts, held] });
@@ -1603,8 +2128,13 @@ export default function DesktopPOS() {
       quantity: item.quantity,
       priceListId: item.priceListId ?? undefined,
       discountValue: item.discountValue ?? undefined,
+      typedPrice: typeof item.typedPrice === 'number' ? item.typedPrice : undefined,
     })));
     setSelectedClientId(held.clientId);
+    setTypedClientName(typeof held.typedClientName === 'string' ? held.typedClientName : '');
+    setTypedClientTaxId(typeof held.typedClientTaxId === 'string' ? held.typedClientTaxId : '');
+    setSaleTags(documentTags(held.tags));
+    setInvoiceTypeId(typeof held.invoiceTypeId === 'string' ? held.invoiceTypeId : null);
     setSelectedPriceListId(held.priceListId || '');
     await db.syncState.put({ key: 'heldCarts', value: heldCarts.filter((h: any) => h.id !== heldId) });
 
@@ -1666,6 +2196,7 @@ export default function DesktopPOS() {
         phone: clientPhone || null,
         email: clientEmail || null,
         identification_number: clientIdent || null,
+        address: clientAddress(clientStreet, clientCity),
         price_list_id: null,
         updated_at: new Date().toISOString()
       };
@@ -1677,6 +2208,8 @@ export default function DesktopPOS() {
       setClientPhone('');
       setClientEmail('');
       setClientIdent('');
+      setClientStreet('');
+      setClientCity('');
       setShowNewClientModal(false);
 
       setToast({ message: `Client "${newClient.name}" registered successfully.`, type: 'success' });
@@ -1828,8 +2361,8 @@ export default function DesktopPOS() {
       locale: getLanguage() === 'es' ? 'es-HN' : 'en-US',
       cashierName: currentUser?.name || t('receiptActiveRegister'),
       sellerName: selectedSeller?.name ?? null,
-      clientName: client.name,
-      clientTaxId: client.identification_number,
+      clientName: documentClientName(typedClient, client.name),
+      clientTaxId: documentClientTaxId(typedClient, client.identification_number),
       lines: totals.items.map((line: any) => ({
         name: nameByProductId.get(line.product_id) || line.sku || '',
         sku: skuByProductId.get(line.product_id) || line.sku || null,
@@ -1843,9 +2376,12 @@ export default function DesktopPOS() {
       discountAmount: totals.discountAmount,
       taxAmount: totals.taxAmount,
       total: totals.total,
-      paymentMethodLabel: selectedPaymentMethod?.label || paymentMethod,
-      tenderedAmount: isCashSale && cashTendered.trim() !== '' ? Number(cashTendered) : null,
-      changeAmount: isCashSale ? changeFor(totals.total, cashTendered) : null,
+      paymentMethodLabel: takingPayment ? (selectedPaymentMethod?.label || paymentMethod) : '',
+      // The balance pair the renderer already prints when either figure is set,
+      // so a receipt for money the till did not take says what is still owed.
+      ...(takingPayment ? {} : { paidAmount: 0, balanceAmount: totals.total }),
+      tenderedAmount: takingPayment && isCashSale && cashTendered.trim() !== '' ? Number(cashTendered) : null,
+      changeAmount: takingPayment && isCashSale ? changeFor(totals.total, cashTendered) : null,
       sequence: sequence ?? null,
       isProvisional,
     }, receiptLabels());
@@ -1854,12 +2390,41 @@ export default function DesktopPOS() {
   const handleCheckoutSubmit = async () => {
     if (checkoutInFlightRef.current) return;
     if (cart.length === 0 || catalogIsForAnotherStore) return;
+    if (!canSellHere) {
+      setToast({ message: t('invoiceCreateNotPermitted'), type: 'error' });
+      return;
+    }
     if (!selectedClientId) {
       setToast({ message: t('billingClientRequired'), type: 'error' });
       setIsBillingDropdownOpen(true);
       return;
     }
-    if (!selectedPaymentMethod || !validCheckoutAccount) {
+    if (billingClientAwaitsApproval) {
+      setToast({ message: t('clientAwaitingApprovalBlocked'), type: 'error' });
+      setIsBillingDropdownOpen(true);
+      return;
+    }
+    if (overDiscountedLines.length > 0) {
+      setToast({ message: t('discountThresholdBlocked', { count: overDiscountedLines.length }), type: 'error' });
+      return;
+    }
+    if (underCostLines.length > 0) {
+      setToast({ message: t('typedPriceBelowCostBlocked', { count: underCostLines.length }), type: 'error' });
+      return;
+    }
+    if (pinnedLines.length > 0) {
+      setToast({ message: t('typedPriceNotPermittedBlocked', { count: pinnedLines.length }), type: 'error' });
+      return;
+    }
+    if (creditRefusal) {
+      setToast({ message: creditRefusalMessage(creditRefusal, t), type: 'error' });
+      return;
+    }
+    if (registerRequiredForSale) {
+      setToast({ message: t('registerRequiredForSale'), type: 'error' });
+      return;
+    }
+    if (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) {
       setToast({ message: t('paymentSelectionRequired'), type: 'error' });
       return;
     }
@@ -1875,25 +2440,32 @@ export default function DesktopPOS() {
     try {
       const localProducts = await db.products.bulkGet(cart.map(item => item.product.id));
       const unsyncedInvoices = await db.pendingInvoices.where('is_synced').equals(0).toArray();
-      const reservedByProduct = new Map<string, number>();
+      const committedByProduct = new Map<string, number>();
       unsyncedInvoices.filter(invoice => invoice.id !== editingInvoiceId).forEach(invoice => {
         invoice.items.forEach(item => {
-          reservedByProduct.set(item.product_id, (reservedByProduct.get(item.product_id) || 0) + item.quantity);
+          committedByProduct.set(item.product_id, (committedByProduct.get(item.product_id) || 0) + item.quantity);
         });
       });
 
-      const stockErrors = cart.flatMap((cartItem, index) => {
+      const freshLevels = new Map<string, StockLevel>();
+      cart.forEach((cartItem, index) => {
         const product = localProducts[index] || cartItem.product;
-        if (Number(product.is_service) === 1) return [];
-        const stock = Number(product.quantity || 0);
-        const reserved = reservedByProduct.get(product.id) || 0;
-        const available = Math.max(0, stock - reserved);
-        return cartItem.quantity > available
-          ? [t('stockValidationItem', { name: product.name, available, requested: cartItem.quantity })]
-          : [];
+        freshLevels.set(product.id, {
+          onHand: Number(product.quantity || 0),
+          reserved: productReserved(product),
+          committed: committedByProduct.get(product.id) || 0,
+        });
       });
 
-      if (stockErrors.length > 0) {
+      const shortfalls = stockShortfalls(stockLinesFor(cart, localProducts), freshLevels);
+      const refused = refusingShortfalls(shortfalls);
+
+      if (refused.length > 0) {
+        const stockErrors = refused.map(short => t('stockValidationItem', {
+          name: short.name,
+          available: short.available,
+          requested: short.requested,
+        }));
         const visibleErrors = stockErrors.slice(0, 3).join(' • ');
         const remaining = stockErrors.length - 3;
         setToast({
@@ -1901,6 +2473,18 @@ export default function DesktopPOS() {
           type: 'error'
         });
         return;
+      }
+
+      // Units the store holds and another document has reserved. The web
+      // refuses these and the push takes them; the figure here is as old as the
+      // last sync and a reservation is released without this terminal hearing,
+      // so the cashier is asked rather than refused — as a sale against a zero
+      // stock figure already is.
+      const held = reservedShortfalls(shortfalls);
+
+      if (held.length > 0) {
+        const names = held.map(short => short.name).slice(0, 3).join(', ');
+        if (!window.confirm(t('stockReservedConfirm', { items: names }))) return;
       }
 
       const existingInvoice = editingInvoiceId ? await db.pendingInvoices.get(editingInvoiceId) : undefined;
@@ -1914,10 +2498,19 @@ export default function DesktopPOS() {
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
         price_list_id: selectedPriceListId || null,
-        payment_method: paymentMethod,
-        payment_account_id: selectedAccountId,
+        invoice_type_id: pushedInvoiceTypeId(saleType),
+        tags: documentTags(saleTags),
+        payment_method: takingPayment ? paymentMethod : '',
+        payment_type: isCreditSale ? CREDIT : CASH,
+        credit_days: isCreditSale ? creditDays : null,
+        client_name: typedClient.client_name ?? null,
+        client_tax_id: typedClient.client_tax_id ?? null,
+        // No account is what makes the push omit the `payment` object, which is
+        // how an unpaid sale reaches `/sync/pending-collections` for a cashier
+        // to collect.
+        payment_account_id: takingPayment ? selectedAccountId : null,
         cash_session_id: registerMode ? (existingInvoice?.cash_session_id || cashRegister?.id || null) : null,
-        cash_tendered: isCashSale && cashTendered.trim() !== '' ? Number(cashTendered) : null,
+        cash_tendered: takingPayment && isCashSale && cashTendered.trim() !== '' ? Number(cashTendered) : null,
         salesman_id: selectedSeller?.id ?? null,
         salesman_type: selectedSeller?.type ?? null,
         salesman_name: selectedSeller?.name ?? null,
@@ -1936,12 +2529,11 @@ export default function DesktopPOS() {
           list_price: tItem.list_price ?? null,
           base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null,
           applied_rules: tItem.applied_rules ?? [],
-          manual_discount_type: (cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? 0) > 0
-            ? discountType
-            : 'none',
-          manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
+          manual_discount_type: manualDiscountTypeFor(cart.find(c => c.product.id === tItem.product_id)?.discountValue),
+          manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null,
+          typed_price: cart.find(c => c.product.id === tItem.product_id)?.typedPrice ?? null
         })),
-        created_at: existingInvoice?.created_at || new Date().toISOString(),
+        created_at: existingInvoice?.created_at || nowIso(),
         is_synced: 0,
         sync_status: 'pending',
         sync_error: null,
@@ -2019,6 +2611,26 @@ export default function DesktopPOS() {
   // Save active cart as a local offline customer Quote
   const handleCreateQuote = async () => {
     if (cart.length === 0) return;
+    if (!canQuoteHere) {
+      setToast({ message: t('quoteCreateNotPermitted'), type: 'error' });
+      return;
+    }
+    if (billingClientAwaitsApproval) {
+      setToast({ message: t('clientAwaitingApprovalBlocked'), type: 'error' });
+      return;
+    }
+    if (overDiscountedLines.length > 0) {
+      setToast({ message: t('discountThresholdBlocked', { count: overDiscountedLines.length }), type: 'error' });
+      return;
+    }
+    if (underCostLines.length > 0) {
+      setToast({ message: t('typedPriceBelowCostBlocked', { count: underCostLines.length }), type: 'error' });
+      return;
+    }
+    if (quotePinnedLines.length > 0) {
+      setToast({ message: t('typedPriceQuoteNotPermittedBlocked', { count: quotePinnedLines.length }), type: 'error' });
+      return;
+    }
 
     try {
       const quoteId = 'q-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
@@ -2033,6 +2645,7 @@ export default function DesktopPOS() {
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
         price_list_id: selectedPriceListId || null,
+        tags: documentTags(saleTags),
         items: totals.items.map((tItem: any) => ({
           product_id: tItem.product_id,
           quantity: tItem.quantity,
@@ -2048,13 +2661,12 @@ export default function DesktopPOS() {
           list_price: tItem.list_price ?? null,
           base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null,
           applied_rules: tItem.applied_rules ?? [],
-          manual_discount_type: (cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? 0) > 0
-            ? discountType
-            : 'none',
-          manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
+          manual_discount_type: manualDiscountTypeFor(cart.find(c => c.product.id === tItem.product_id)?.discountValue),
+          manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null,
+          typed_price: cart.find(c => c.product.id === tItem.product_id)?.typedPrice ?? null
         })),
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: nowIso(),
+        updated_at: nowIso(),
         valid_until: validUntilDate.toISOString(),
         notes: quoteNotes || undefined,
         is_synced: 0,
@@ -2135,7 +2747,8 @@ export default function DesktopPOS() {
         email: editClientEmail || null,
         identification_number: editClientIdent || null,
         price_list_id: editClientPriceListId || null,
-        updated_at: new Date().toISOString()
+        updated_at: new Date().toISOString(),
+        sync_status: 'pending'
       };
 
       await db.clients.put(updatedClient);
@@ -2287,6 +2900,24 @@ export default function DesktopPOS() {
                 <span>{t('registerNoneChip')}</span>
               </button>
             )
+          )}
+
+          {/* What this terminal cannot do: a chip only while there is something to say. */}
+          {hasReadinessFindings(readiness) && (
+            <button
+              type="button"
+              onClick={() => setShowSettingsDrawer(true)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition border ${
+                readiness.blocking.length > 0
+                  ? 'bg-red-50 dark:bg-red-950/30 border-red-300 dark:border-red-900 text-red-700 dark:text-red-300'
+                  : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-900 text-amber-800 dark:text-amber-300'
+              }`}
+              title={t('readinessTitle')}
+            >
+              <AlertCircle className="w-3.5 h-3.5" />
+              <span>{readiness.blocking.length + readiness.narrowing.length}</span>
+              <span>{t('readinessOpenDetails')}</span>
+            </button>
           )}
 
           {/* Settings Trigger */}
@@ -2455,7 +3086,20 @@ export default function DesktopPOS() {
         <div className="flex-1 flex overflow-hidden">
           
           {/* TAB 1: CHECKOUT / REGISTER */}
-          {activeTab === 'checkout' && (
+          {/* A seller who may neither invoice nor quote has nothing usable on
+              this screen: the push would refuse every document they completed,
+              so the tab says why instead of taking a cart first. */}
+          {activeTab === 'checkout' && permissionsKnown && !canSellHere && !canQuoteHere && (
+            <div className="flex-1 flex items-center justify-center p-10">
+              <div role="alert" className="max-w-md flex flex-col items-center gap-3 rounded-2xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-6 py-8 text-center">
+                <AlertCircle className="w-7 h-7 text-amber-600 dark:text-amber-400" />
+                <h2 className="text-sm font-bold text-amber-800 dark:text-amber-300">{t('sellingNotPermittedTitle')}</h2>
+                <p className="text-xs font-medium text-amber-700 dark:text-amber-400">{t('sellingNotPermittedBody')}</p>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'checkout' && (!permissionsKnown || canSellHere || canQuoteHere) && (
             <div className="flex-1 grid grid-cols-12 overflow-hidden w-full h-full">
               {/* Left Column: Catalog Search, category pills, and products grid */}
               <section className="col-span-8 flex flex-col border-r border-zinc-200 dark:border-zinc-900 bg-zinc-100/10 dark:bg-zinc-950/20 overflow-hidden">
@@ -2610,13 +3254,19 @@ export default function DesktopPOS() {
                           <button
                             type="button"
                             role="menuitem"
-                            disabled={cart.length === 0}
+                            disabled={cart.length === 0 || !canQuoteHere || underCostLines.length > 0 || quotePinnedLines.length > 0}
+                            title={canQuoteHere ? undefined : t('quoteCreateNotPermitted')}
                             onClick={() => { setCartMenuOpen(false); handleCreateQuote(); }}
                             className="w-full px-3 py-2.5 flex items-center gap-2 text-xs font-bold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer text-left"
                           >
                             <FileText className="w-3.5 h-3.5 shrink-0" />
                             {t('saveQuoteButton')}
                           </button>
+                          {permissionsKnown && !canQuoteHere && (
+                            <p role="status" className="px-3 pb-2 text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                              {t('quoteCreateNotPermitted')}
+                            </p>
+                          )}
                           <button
                             type="button"
                             role="menuitem"
@@ -2665,7 +3315,7 @@ export default function DesktopPOS() {
                                     className="flex-1 px-3 py-2 flex flex-col gap-0.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-900 transition cursor-pointer"
                                   >
                                     <span className="text-[11px] font-bold text-zinc-800 dark:text-zinc-200 truncate">
-                                      {held.clientName || t('receiptWalkInCustomer')}
+                                      {held.typedClientName || held.clientName || t('receiptWalkInCustomer')}
                                     </span>
                                     <span className="text-[9px] font-mono text-zinc-500 dark:text-zinc-400">
                                       {held.items.length} · {Number(held.total ?? 0).toFixed(2)} · {new Date(held.heldAt).toLocaleTimeString()}
@@ -2708,7 +3358,9 @@ export default function DesktopPOS() {
                               className="w-full flex items-center justify-between bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg py-2 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition text-left"
                             >
                               <span className="truncate">
-                                {currentClient.name} {currentClient.identification_number ? `(${currentClient.identification_number})` : ''}
+                                {isCounterSale
+                                  ? `${t('counterSaleOption')}${typedClient.client_name ? `: ${typedClient.client_name}` : ''}`
+                                  : `${currentClient.name}${currentClient.identification_number ? ` (${currentClient.identification_number})` : ''}`}
                               </span>
                               <ChevronDown className="w-4 h-4 text-zinc-400 flex-shrink-0" />
                             </button>
@@ -2740,12 +3392,38 @@ export default function DesktopPOS() {
 
                                 {/* Client List */}
                                 <div className="max-h-60 overflow-y-auto scrollbar">
+                                  {anchorClient && billingSearchQuery.trim() === '' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedClientId(anchorClient.id);
+                                        setIsBillingDropdownOpen(false);
+                                      }}
+                                      className={`w-full flex items-center justify-between text-left py-2 px-3 hover:bg-zinc-50 dark:hover:bg-zinc-900/60 cursor-pointer transition border-b border-zinc-100/50 dark:border-zinc-900/30 ${
+                                        isCounterSale ? 'bg-zinc-50/80 dark:bg-zinc-900/40' : ''
+                                      }`}
+                                    >
+                                      <div className="flex-1 min-w-0 pr-2">
+                                        <div className="font-bold text-xs text-zinc-800 dark:text-zinc-200 truncate">
+                                          {t('counterSaleOption')}
+                                        </div>
+                                        <div className="text-[9px] text-zinc-550 dark:text-zinc-500 font-semibold mt-0.5 font-sans truncate">
+                                          {t('counterSaleOptionHint', { client: anchorClient.name ?? '' })}
+                                        </div>
+                                      </div>
+                                      {isCounterSale && (
+                                        <Check className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0" />
+                                      )}
+                                    </button>
+                                  )}
                                   {filteredBillingClients.length === 0 ? (
                                     <div className="py-4 px-3 text-center text-xs text-zinc-550 dark:text-zinc-500">
                                       {t('noMatchingClients') || 'No se encontraron clientes'}
                                     </div>
                                   ) : (
-                                    filteredBillingClients.map((c) => (
+                                    filteredBillingClients
+                                      .filter(c => !(anchorClient && billingSearchQuery.trim() === '' && c.id === anchorClient.id))
+                                      .map((c) => (
                                       <button
                                         type="button"
                                         key={c.id}
@@ -2791,6 +3469,34 @@ export default function DesktopPOS() {
                     >
                       <UserPlus className="w-4 h-4" />
                     </button>
+                  {isCounterSale && (
+                    <div className="col-span-3 grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-2">
+                      <div className="min-w-0 flex flex-col gap-1">
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('typedClientNameLabel')}</label>
+                        <input
+                          type="text"
+                          maxLength={TYPED_NAME_MAX}
+                          value={typedClientName}
+                          onChange={(e) => setTypedClientName(e.target.value)}
+                          placeholder={t('typedClientNamePlaceholder')}
+                          className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg py-2 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
+                        />
+                      </div>
+                      <div className="min-w-0 flex flex-col gap-1">
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('taxIdLabel')}</label>
+                        <input
+                          type="text"
+                          maxLength={TYPED_TAX_ID_MAX}
+                          value={typedClientTaxId}
+                          onChange={(e) => setTypedClientTaxId(e.target.value)}
+                          className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg py-2 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
+                        />
+                      </div>
+                      <p className="col-span-2 text-[10px] text-zinc-550 dark:text-zinc-500 leading-snug">
+                        {t('counterSaleBilledTo', { client: anchorClient?.name ?? '' })}
+                      </p>
+                    </div>
+                  )}
                   {invoicePriceListLayerEnabled && activePriceLists.length > 0 && (
                     <div className="min-w-0 flex flex-col gap-1 col-start-2 row-start-1">
                       <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('priceListLabel') || 'Lista de Precios'}</label>
@@ -2905,8 +3611,46 @@ export default function DesktopPOS() {
                         </div>
                       </div>
 
-                      {(showLinePriceList || discountUiEnabled) && (
+                      {(showLinePriceList || discountUiEnabled || priceEditingOffered) && (
                         <div className="flex items-end gap-2 pt-0.5">
+                          {priceEditingOffered && (
+                            <label className="flex-1 min-w-0 flex flex-col gap-1">
+                              <span className="flex items-baseline justify-between gap-2 text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
+                                {t('typedPriceLabel')}
+                                {item.typedPrice !== undefined && (
+                                  <button
+                                    type="button"
+                                    onClick={() => { clearPriceDraft(item.product.id); setLineTypedPrice(item.product.id, null); }}
+                                    title={t('typedPriceRestore')}
+                                    aria-label={t('typedPriceRestore')}
+                                    className="flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                                  >
+                                    {t('typedPriceManual')}
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
+                              </span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={priceDrafts[item.product.id] ?? linePriceField(item).toFixed(2)}
+                                onChange={event => setPriceDraft(item.product.id, event.target.value)}
+                                onFocus={event => event.target.select()}
+                                onBlur={() => commitPriceDraft(item.product.id)}
+                                onKeyDown={event => {
+                                  if (event.key === 'Enter') {
+                                    event.preventDefault();
+                                    commitPriceDraft(item.product.id);
+                                  }
+                                  if (event.key === 'Escape') clearPriceDraft(item.product.id);
+                                }}
+                                aria-label={t('typedPriceLabel')}
+                                title={t('typedPriceLabel')}
+                                className={`w-full min-w-0 px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border rounded-md text-[11px] font-bold text-right text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition ${item.typedPrice !== undefined ? 'border-blue-400 dark:border-blue-800' : 'border-zinc-200 dark:border-zinc-900'}`}
+                              />
+                            </label>
+                          )}
+
                           {showLinePriceList && (
                             <label className="flex-1 min-w-0 flex flex-col gap-1">
                               <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
@@ -3016,11 +3760,147 @@ export default function DesktopPOS() {
                     </label>
                   )}
 
+                  {/* What kind of document this sale is. Offered only where the
+                      tenant has more than one sellable type and this cashier
+                      may raise it; the system invoice type is what a terminal
+                      with one choice has always pushed. */}
+                  {sellableTypes.length > 1 && (
+                    <label className="flex flex-col gap-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      {t('invoiceTypeLabel')}
+                      <select
+                        value={saleType?.id ?? ''}
+                        onChange={event => chooseInvoiceType(event.target.value)}
+                        className="w-full rounded-lg border border-zinc-300 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-xs normal-case tracking-normal font-medium"
+                      >
+                        {sellableTypes.map(type => (
+                          <option key={type.id} value={type.id}>{type.name}</option>
+                        ))}
+                      </select>
+                      {saleType && !saleType.uses_sequences && (
+                        <span className="text-[10px] font-medium normal-case tracking-normal text-zinc-500 dark:text-zinc-400">{t('invoiceTypeNoSequence')}</span>
+                      )}
+                    </label>
+                  )}
+
+                  {/* The document's tags. Offered only where a pricing rule on
+                      this terminal keys on one, because a tag no rule answers
+                      to prices nothing and the push stores it unread. */}
+                  {offeredTags.length > 0 && (
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('documentTagsLabel')}</label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {offeredTags.map(tag => (
+                          <button
+                            key={tag}
+                            type="button"
+                            aria-pressed={saleTags.includes(tag)}
+                            onClick={() => toggleSaleTag(tag)}
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                              saleTags.includes(tag)
+                                ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
+                                : 'bg-white text-zinc-600 border-zinc-300 hover:border-zinc-400 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800'
+                            }`}
+                          >
+                            {tag}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="text-[10px] font-medium normal-case tracking-normal text-zinc-500 dark:text-zinc-400">{t('documentTagsHint')}</span>
+                    </div>
+                  )}
+
                   {registerMode && !cashRegister && (
                     <p role="status" className="text-[11px] text-amber-700 dark:text-amber-400">{t('registerNoneCashDisabled')}</p>
                   )}
 
-                  {/* Payment Mode Selector */}
+                  {/* When the customer pays. Offered only where the company has
+                      terms and the seller holds `invoices:set_payment_type`;
+                      everyone else sells on cash terms, as the push would. */}
+                  {creditOffered && (
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('paymentTermLabel')}</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {([CASH, CREDIT] as PaymentType[]).map(term => (
+                        <button
+                          key={term}
+                          onClick={() => setPaymentType(term)}
+                          className={`py-2 px-1 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition cursor-pointer ${paymentType === term
+                            ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950'
+                            : 'bg-white border-zinc-200 text-zinc-500 dark:bg-zinc-900 dark:border-zinc-800'}`}
+                        >
+                          {term === CASH ? <Wallet className="w-3.5 h-3.5" /> : <Clock3 className="w-3.5 h-3.5" />}
+                          {term === CASH ? t('paymentTermCash') : t('paymentTermCredit')}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  )}
+
+                  {isCreditSale && (
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      {t('creditDaysLabel')}
+                    </label>
+                    {creditDaysAreOpen ? (
+                      <input
+                        type="number"
+                        min="1"
+                        max={creditTerms.maxTerm ?? undefined}
+                        step="1"
+                        inputMode="numeric"
+                        value={creditDays ?? ''}
+                        onChange={event => setCreditDays(event.target.value === '' ? null : Number(event.target.value))}
+                        className="w-full rounded-lg border border-zinc-300 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-sm"
+                      />
+                    ) : (
+                      <select
+                        value={creditDays ?? ''}
+                        disabled={offeredTerms.length <= 1}
+                        onChange={event => setCreditDays(event.target.value === '' ? null : Number(event.target.value))}
+                        className="w-full rounded-lg border border-zinc-300 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-xs font-medium disabled:opacity-70"
+                      >
+                        {offeredTerms.map(days => (
+                          <option key={days} value={days}>{t('creditDaysOption', { days })}</option>
+                        ))}
+                      </select>
+                    )}
+                    <span className="text-[11px] font-bold text-zinc-700 dark:text-zinc-300">{t('creditDueDate', { date: creditDueDate })}</span>
+                    {permissionsKnown && !mayChooseCreditDays(heldPermissions) && creditTerms.defaultTerm !== null && (
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{t('creditDaysHeldToDefault', { days: creditTerms.defaultTerm })}</span>
+                    )}
+                    {creditClient && creditBillingClient && creditBillingClient.id !== creditClient.id && (
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{t('creditBilledToParent', { client: creditBillingClient.name ?? '' })}</span>
+                    )}
+                    <p role="status" className="rounded-xl border border-sky-300 dark:border-sky-900 bg-sky-50 dark:bg-sky-950/40 px-3 py-2 text-[11px] font-bold text-sky-800 dark:text-sky-300">
+                      {t('creditSaleUnpaidNotice', { date: creditDueDate })}
+                    </p>
+                    {/* The server settles the limit against unpaid invoices at
+                        sync, not against the balance this terminal synced, so
+                        the figure is an estimate and says so. */}
+                    <p role="status" className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {creditAvailable === null
+                        ? t('creditLimitNone')
+                        : t('creditLimitEstimate', { available: creditAvailable.toFixed(2) })}
+                    </p>
+                  </div>
+                  )}
+
+                  {/* Payment Mode Selector — only for a user who may take the
+                      money and has somewhere to put it. Without either, the
+                      sale is recorded unpaid and collected later. */}
+                  {creditTermsDropped && (
+                    <p role="alert" className="rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                      {t('creditTermsDropped')}
+                    </p>
+                  )}
+
+                  {!takingPayment && !isCreditSale && (
+                    <p role="status" className="rounded-xl border border-sky-300 dark:border-sky-900 bg-sky-50 dark:bg-sky-950/40 px-3 py-2 text-[11px] font-bold text-sky-800 dark:text-sky-300">
+                      {t('saleUnpaidNoPermission')}
+                    </p>
+                  )}
+
+                  {takingPayment && (
                   <div className="flex flex-col gap-1.5">
                     <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('paymentChannelLabel')}</label>
                     <div className="grid grid-cols-2 gap-2">
@@ -3041,9 +3921,10 @@ export default function DesktopPOS() {
                       )}
                     </div>
                   </div>
+                  )}
 
 
-                  {selectedPaymentMethod && paymentMethod !== paymentConfig.cash_method && (
+                  {takingPayment && selectedPaymentMethod && paymentMethod !== paymentConfig.cash_method && (
                     <label className="flex flex-col gap-2 text-xs text-zinc-500">
                       {t('checkoutDepositAccount')}
                       <select value={checkoutAccountId} onChange={event => setCheckoutAccountId(event.target.value)} className="w-full rounded-lg border border-zinc-300 bg-white p-2 dark:bg-zinc-900">
@@ -3085,6 +3966,12 @@ export default function DesktopPOS() {
                         <span>{t('catalogForAnotherStore')}</span>
                       </div>
                     )}
+                    {clockIsBehind && tenantCalendar.today && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('clockBehindBusinessDay', { date: tenantCalendar.today })}</span>
+                      </div>
+                    )}
                     {totals.failed && (
                       <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-[11px] font-bold text-red-700 dark:text-red-400">
                         <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
@@ -3097,15 +3984,63 @@ export default function DesktopPOS() {
                         <span>{t('stockCartBlocked', { count: overstockedLines.length })}</span>
                       </div>
                     )}
+                    {reservedLines.length > 0 && (
+                      <div role="status" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('stockReservedWarning', { count: reservedLines.length })}</span>
+                      </div>
+                    )}
                     {cart.length > 0 && !selectedClientId && (
                       <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
                         <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
                         <span>{t('billingClientRequired')}</span>
                       </div>
                     )}
+                    {permissionsKnown && !canSellHere && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('invoiceCreateNotPermitted')}</span>
+                      </div>
+                    )}
+                    {billingClientAwaitsApproval && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('clientAwaitingApprovalBlocked')}</span>
+                      </div>
+                    )}
+                    {overDiscountedLines.length > 0 && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('discountThresholdBlocked', { count: overDiscountedLines.length })}</span>
+                      </div>
+                    )}
+                    {underCostLines.length > 0 && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('typedPriceBelowCostBlocked', { count: underCostLines.length })}</span>
+                      </div>
+                    )}
+                    {pinnedLines.length > 0 && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('typedPriceNotPermittedBlocked', { count: pinnedLines.length })}</span>
+                      </div>
+                    )}
+                    {creditRefusal && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{creditRefusalMessage(creditRefusal, t)}</span>
+                      </div>
+                    )}
+                    {registerRequiredForSale && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('registerRequiredForSale')}</span>
+                      </div>
+                    )}
                     <button
                       onClick={handleCheckoutSubmit}
-                      disabled={checkoutBusy || cart.length === 0 || !selectedClientId || overstockedLines.length > 0 || catalogIsForAnotherStore || totals.failed || !selectedPaymentMethod || !validCheckoutAccount || (isCashSale && changeFor(totals.total, cashTendered) === null)}
+                      disabled={checkoutBusy || cart.length === 0 || !canSellHere || !selectedClientId || billingClientAwaitsApproval || overstockedLines.length > 0 || overDiscountedLines.length > 0 || underCostLines.length > 0 || pinnedLines.length > 0 || catalogIsForAnotherStore || totals.failed || creditRefusal !== null || registerRequiredForSale || (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) || (takingPayment && isCashSale && changeFor(totals.total, cashTendered) === null)}
                       className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
                     >
                       {checkoutBusy ? (
@@ -3116,7 +4051,7 @@ export default function DesktopPOS() {
                       ) : (
                         <>
                           <Receipt className="w-4 h-4" />
-                          {t('payPrintButton')} ({totals.total.toFixed(2)})
+                          {takingPayment ? t('payPrintButton') : t('recordUnpaidButton')} ({totals.total.toFixed(2)})
                         </>
                       )}
                     </button>
@@ -3570,7 +4505,7 @@ export default function DesktopPOS() {
                             </button>
                           </td>
                           <td className="py-3.5 px-4 font-bold text-zinc-850 dark:text-zinc-200">
-                            {getClientName(inv.client_id)}
+                            {documentName(inv)}
                           </td>
                           <td className="py-3.5 px-4 text-center font-bold">
                             <span className="text-[10px] uppercase font-bold text-zinc-750 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded border border-zinc-205 dark:border-zinc-750">
@@ -3983,6 +4918,32 @@ export default function DesktopPOS() {
                 </div>
               </div>
 
+              <div className="grid grid-cols-2 gap-4">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('addressStreetLabel')}</label>
+                  <input
+                    type="text"
+                    value={clientStreet}
+                    onChange={(e) => setClientStreet(e.target.value)}
+                    className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                    placeholder={t('addressStreetPlaceholder')}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('addressCityLabel')}</label>
+                  <input
+                    type="text"
+                    value={clientCity}
+                    onChange={(e) => setClientCity(e.target.value)}
+                    className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                    placeholder={t('addressCityPlaceholder')}
+                  />
+                </div>
+                <p className="col-span-2 text-[10px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                  {t('clientCreditContactHint')}
+                </p>
+              </div>
+
               <button
                 type="submit"
                 className="w-full mt-2 bg-zinc-950 hover:bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer"
@@ -4013,6 +4974,12 @@ export default function DesktopPOS() {
               </div>
 
               <div className="flex flex-col gap-5 text-left">
+                {/* What this terminal cannot do today, re-read on every sync. */}
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('readinessTitle')}</label>
+                  <ReadinessPanel blocking={readiness.blocking} narrowing={readiness.narrowing} known={readiness.known} compact />
+                </div>
+
                 {/* Active Store */}
                 <div className="flex flex-col gap-1.5">
                   <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">{t('activeStoreLabel')}</label>
@@ -4607,7 +5574,7 @@ export default function DesktopPOS() {
                 <div className="bg-zinc-50/50 dark:bg-zinc-950/40 p-4 rounded-2xl border border-zinc-200 dark:border-zinc-800/60 text-xs">
                   <h3 className="font-bold text-zinc-500 dark:text-zinc-400 uppercase text-[9px] mb-2 tracking-wider">{t('billedToLabel')}</h3>
                   <div className="flex flex-col gap-1">
-                    <p className="font-bold text-zinc-800 dark:text-zinc-200">{getClientName(selectedInvoiceDetails.client_id)}</p>
+                    <p className="font-bold text-zinc-800 dark:text-zinc-200">{documentName(selectedInvoiceDetails)}</p>
                     <p className="text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">ID: {selectedInvoiceDetails.client_id}</p>
                   </div>
                 </div>

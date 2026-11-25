@@ -1,0 +1,30 @@
+{
+  "recorded_at": "2026-10-15T12:55:00Z",
+  "terminals": {
+    "T1": {
+      "origin": "http://localhost:5173", "proxy": 8899, "user": "Vendedor",
+      "register": "shares Ivonne's CAJA PRINCIPAL under a waiver",
+      "indexeddb": "NOT fresh — carries state from the 9 Oct run on this origin",
+      "products": 9896, "clients": 292, "priceLists": 2,
+      "pendingInvoices_total": 71,
+      "queue_at_start": [
+        {"id": "inv-17915683…", "sync_status": "blocked", "sync_attempts": 1, "total": 7.2,
+         "note": "pre-existing: almost certainly the 422 from offline-run-02, never retried. Excluded from this run's accounting; its survival across sessions is itself evidence that 'blocked' is durable."}
+      ]
+    },
+    "T2": {
+      "origin": "http://localhost:5174", "proxy": 8900, "user": "Ivonne",
+      "register": "holds CAJA PRINCIPAL, opened 2000.00 float, session 01a13f99-c49d-72ea-9c16-0ff206a0adaa",
+      "indexeddb": "fresh — booted with no tenant configured",
+      "products": 9896, "clients": 292, "priceLists": 2,
+      "pendingInvoices_total": 21, "queue_at_start": []
+    }
+  },
+  "api_served_from": {
+    "path": "/Users/eaclaya/Herd/hondukash/.claude/worktrees/eac-27-activity-log-search",
+    "commit": "43118c57",
+    "branch": "ealexanderzm/eac-27-activity-log-search-and-assistant-history-lookup-who-changed",
+    "oracle_ran_against": "main checkout /Users/eaclaya/Herd/hondukash @ 37bb45e7 (perf/shared-props-diet)",
+    "verified": "the two commits differ in 8 files, all in the Transfers module — no pricing, sync, payment or cash-management code differs, so the oracle is valid for this run"
+  }
+}

@@ -14,10 +14,10 @@ import {
  * The desktop half of the desktop/web pricing parity suite.
  *
  * Each scenario carries a catalogue, a cart, and what the server's
- * TenantInvoiceService::preview() made of it. The sync endpoint stores whatever
- * this calculator produces without recalculating, so a difference here is the
- * wrong number in the tenant database rather than a display bug — which is why
- * these compare to the cent and name both figures when they disagree.
+ * TenantInvoiceService::preview() made of it. The sync endpoint never re-prices
+ * a cart, so a difference here is the wrong number in the tenant database rather
+ * than a display bug — which is why these compare to the cent and name both
+ * figures when they disagree.
  *
  * Regenerate the fixture from the server repo with:
  *   php artisan test tests/Feature/Pricing/DesktopParityFixtureTest.php
@@ -79,6 +79,20 @@ describe('pricing parity with the server', () => {
     expect(cases.length).toBeGreaterThan(0);
   });
 
+  /**
+   * A fixture regenerated from a tenant whose pricing rules have all expired passes every
+   * comparison below without evaluating one: both sides attribute no rules, and the suite
+   * agrees that nothing happened. The vemeg tenant was in exactly that state on 15 Oct, which
+   * is how a 9,896-cart sweep came back green while saying nothing about the rule engine.
+   */
+  it('exercises the rule engine, rather than agreeing that no rule applied', () => {
+    const attributed = new Set<string>();
+    cases.forEach(scenario => scenario.server.items.forEach(item =>
+      item.applied_rules.forEach(rule => { if (rule.rule_id) attributed.add(rule.rule_id); })));
+
+    expect(attributed.size).toBeGreaterThan(0);
+  });
+
   describe.each(cases.map(scenario => [scenario.id, scenario.title, scenario] as const))(
     '%s — %s',
     (_id, _title, scenario) => {
@@ -109,14 +123,14 @@ describe('pricing parity with the server', () => {
           expect({
             line: index,
             unit_price: price(actual?.unit_price),
-            discount_amount: money(actual?.discount_amount),
+            discount_amount: price(actual?.discount_amount),
             tax_amount: money(actual?.tax_amount),
             total: money(actual?.total),
             cost_price: actual?.cost_price == null ? null : price(actual.cost_price),
           }).toEqual({
             line: index,
             unit_price: price(expected.unit_price),
-            discount_amount: money(expected.discount_amount),
+            discount_amount: price(expected.discount_amount),
             tax_amount: money(expected.tax_amount),
             total: money(expected.total),
             cost_price: expected.cost_price == null ? null : price(expected.cost_price),

@@ -1,0 +1,54 @@
+{
+  "reference": "0001-0001-0000002",
+  "till_id": "01a120e4-5869-7348-aa2c-ea80d91e7393",
+  "rung_at": "2026-10-09 13:39:58",
+  "cart": {
+    "client": "Alan Jobel Escobar Vasquez",
+    "client_id": "782509ad-6fc8-4f95-8ad2-2a8371b3d616",
+    "price_list": null,
+    "payment_method": "cash",
+    "register": "Especial (01a0c50a-4b10-738b-bc47-6c9eb8ff8f0b)",
+    "deposit_account": "1110 Caja (019ee614-72fc-70e3-a4ff-5cdd5fd6157f)",
+    "items": [
+      {
+        "sku": "142-12-0000",
+        "name": "Arandela de presión 3/8 chrome",
+        "quantity": 1
+      }
+    ]
+  },
+  "comparison": {
+    "1_till_indexeddb": {
+      "subtotal": 1.39,
+      "discount": 0.35,
+      "tax_amount": 0.21,
+      "total": 1.6,
+      "unit_price": 1.7391
+    },
+    "2_server_preview": {
+      "subtotal": 1.39,
+      "discount": 0.35,
+      "tax_amount": 0.21,
+      "total": 1.6,
+      "unit_price": 1.7391
+    },
+    "3_stored_row": {
+      "subtotal": 1.39,
+      "discount": 0.35,
+      "tax_amount": 0.21,
+      "total": 1.6,
+      "unit_price": 1.7391
+    },
+    "4_web_document": {
+      "total": 1.6,
+      "confirmed_by": "operator, web app",
+      "at": "2026-10-09"
+    }
+  },
+  "verdict": "FULL MATCH. 1 == 2 == 3 == 4 at 1.60. applied_rules carried through to the stored row with rule id and name intact.",
+  "observations": [
+    "salesman_id is NULL on the stored invoice while config reports salesman.enabled = true. The server accepted it; salesman_restrict_invoicing is false.",
+    "cash_tendered stored as null: the typed tender did not reach React state (harness gap, see harness-notes.md), so tendering is still untested.",
+    "sequence issued: FA0001-CA0002-B0003-A0007, range 0001-0001-0000001..1000000, limit 2026-12-31."
+  ]
+}

@@ -129,7 +129,7 @@ describe('pricing parity across tenant configurations', () => {
             expect({
               line: index,
               unit_price: price(actual?.unit_price),
-              discount_amount: money(actual?.discount_amount),
+              discount_amount: price(actual?.discount_amount),
               tax_amount: money(actual?.tax_amount),
               total: money(actual?.total),
               cost_price: actual?.cost_price == null ? null : price(actual.cost_price),
@@ -137,7 +137,7 @@ describe('pricing parity across tenant configurations', () => {
             }).toEqual({
               line: index,
               unit_price: price(expected.unit_price),
-              discount_amount: money(expected.discount_amount),
+              discount_amount: price(expected.discount_amount),
               tax_amount: money(expected.tax_amount),
               total: money(expected.total),
               cost_price: expected.cost_price == null ? null : price(expected.cost_price),
@@ -155,13 +155,13 @@ describe('pricing parity across tenant configurations', () => {
               list_price: actual?.list_price == null ? null : price(actual.list_price),
               rules: rules.map(rule => ({
                 rule_id: (rule.rule_id ?? rule.id ?? null) as string | null,
-                discount_amount: money(rule.discount_amount),
+                discount_amount: price(rule.discount_amount),
               })),
             }).toEqual({
               list_price: expected.list_price == null ? null : price(expected.list_price),
               rules: expected.applied_rules.map(rule => ({
                 rule_id: rule.rule_id ?? null,
-                discount_amount: money(rule.discount_amount),
+                discount_amount: price(rule.discount_amount),
               })),
             });
           });

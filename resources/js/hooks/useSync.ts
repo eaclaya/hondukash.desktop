@@ -1,12 +1,17 @@
-import { prepareDocumentClients, isLocalClient } from '../lib/client_sync';
+import { prepareDocumentClients, isLocalClient, pushClientEdits } from '../lib/client_sync';
+import { awaitsApproval } from '../lib/client_approval';
 import { settledLineTotal, settledSubtotal } from '../lib/money';
-import { catalogBelongsToAnotherStore, STORE_SCOPED_SYNC_KEYS, storeQuantity } from '../lib/store_catalog';
+import { pushedInvoicePayload } from '../lib/invoice_push';
+import { documentTags } from '../lib/document_tags';
+import { businessDate, readTenantCalendar } from '../lib/issue_date';
+import { catalogBelongsToAnotherStore, STORE_SCOPED_SYNC_KEYS, storeQuantity, storeReserved } from '../lib/store_catalog';
 import { canonicalPaymentMethod } from '../lib/payments';
 import { useState } from 'react';
 import api from '../lib/axios';
 import { db, priceListProductStoreKey, searchTokens } from '../lib/db';
-import { isDueForRetry, statusAfterRejection, statusAfterRequestFailure } from '../lib/sync_retry';
-import { localIssueDate } from '../lib/issue_date';
+import { isDueForClientRetry, isDueForRetry, statusAfterRejection, statusAfterRequestFailure } from '../lib/sync_retry';
+import { now, nowIso } from '../lib/clock';
+import { normalizeSyncedClient, partitionWithdrawn, staleIds, withoutUnsentEdits } from '../lib/synced_rows';
 
 // Module-level, not component state: POS.tsx's auto-sync interval never
 // checked the hook's `syncing` state before firing again, and a full sync
@@ -153,19 +158,20 @@ export function useSync() {
     let latestTimestamp = sinceTimestamp || 0;
 
     /**
-     * Every product this full pull served, so the ones it did not can be
-     * dropped afterwards.
+     * Every row this full pull served, so the ones it did not can be dropped
+     * afterwards.
      *
      * An incremental pull only names what changed since the terminal last
-     * asked, so a product deleted before that watermark is never mentioned
+     * asked, so a row deleted before that watermark is never mentioned
      * again — and bulkPut only ever adds. A till that had already synced past
      * the deletion therefore keeps selling it forever, and the server refuses
      * every sale that contains it, after the receipt has printed. A full pull
      * is the one moment the terminal holds the authoritative set, so it is the
      * one moment it can tell.
      */
-    const fullCatalogSync = !sinceTimestamp && (entityName === 'catalog' || entityName === 'products');
-    const servedProductIds = fullCatalogSync ? new Set<string>() : null;
+    const reconciles = !sinceTimestamp
+      && (entityName === 'catalog' || entityName === 'products' || entityName === 'clients');
+    const servedIds = reconciles ? new Set<string>() : null;
 
     while (hasMore) {
       const params: Record<string, any> = {
@@ -198,9 +204,9 @@ export function useSync() {
                      entityName === 'quote-items' ? 'quote_items' :
                      entityName;
       const entityChanges = changes[apiKey] || { created: [], updated: [], deleted: [] };
-      if (servedProductIds) {
+      if (servedIds) {
         for (const row of [...(entityChanges.created ?? []), ...(entityChanges.updated ?? [])]) {
-          if (row?.id) servedProductIds.add(row.id);
+          if (row?.id) servedIds.add(row.id);
         }
       }
       console.log(`[Sync Debug] Pulled entity: ${entityName}. API key: ${apiKey}. Created count: ${entityChanges.created?.length || 0}. Updated: ${entityChanges.updated?.length || 0}`);
@@ -273,7 +279,16 @@ export function useSync() {
             }
           }
         } else if (entityName === 'catalog') {
-          const upserts = [...entityChanges.created, ...entityChanges.updated];
+          const { alive: upserts, withdrawn } = partitionWithdrawn(
+            [...entityChanges.created, ...entityChanges.updated] as Array<{ id: string; deleted_at?: string | null }>,
+          );
+
+          if (withdrawn.length > 0) {
+            console.log(`[Sync] Withdrawing ${withdrawn.length} deleted product(s) from the catalogue.`);
+            await db.products.bulkDelete(withdrawn);
+            await db.priceListProducts.where('product_id').anyOf(withdrawn).delete();
+          }
+
           if (upserts.length > 0) {
             const ids = upserts.map((row: any) => row.id);
             const existing = await db.products.bulkGet(ids);
@@ -298,6 +313,7 @@ export function useSync() {
                 ...productFields,
                 stores,
                 quantity: storeQuantity(row),
+                reserved_quantity: storeReserved(row),
               };
               return { ...merged, search_tokens: searchTokens(merged) };
             });
@@ -340,6 +356,7 @@ export function useSync() {
               if (rawStockQuantity !== undefined && rawStockQuantity !== null && Number.isFinite(stockQuantity)) {
                 updates.quantity = stockQuantity;
               }
+              updates.reserved_quantity = storeReserved({ stock: ps });
               await db.products.update(ps.product_id, updates);
             }
           }
@@ -405,16 +422,38 @@ export function useSync() {
             }
             upserts = normalizedQuotes;
           }
-          if (upserts.length > 0) {
+          // Products and clients are the only pages that carry deleted_at, and
+          // only an incremental pull includes the deleted rows. Everything else
+          // the terminal caches can only be withdrawn by a full pull.
+          const tombstoned = entityName === 'clients' || entityName === 'products';
+          const { alive, withdrawn } = tombstoned
+            ? partitionWithdrawn(upserts as Array<{ id: string; deleted_at?: string | null }>)
+            : { alive: upserts, withdrawn: [] as string[] };
+
+          if (withdrawn.length > 0) {
+            console.log(`[Sync] Withdrawing ${withdrawn.length} deleted ${entityName} row(s).`);
+            await table.bulkDelete(withdrawn);
+          }
+
+          let storable = alive;
+          if (entityName === 'clients' && alive.length > 0) {
+            const held = await db.clients.bulkGet(alive.map((row: any) => row.id));
+            const byId = new Map(alive.map((row: any, at: number) => [row.id, held[at]]));
+            storable = withoutUnsentEdits(alive as Array<{ id: string }>, byId) as typeof alive;
+          }
+
+          if (storable.length > 0) {
             await table.bulkPut(
               entityName === 'products'
-                ? upserts.map((row: any) => ({ ...row, search_tokens: searchTokens(row) }))
-                : entityName === 'price-list-products'
-                  ? upserts.map((row: any) => ({
-                      ...row,
-                      store_key: priceListProductStoreKey(row.store_id ?? null),
-                    }))
-                  : upserts
+                ? storable.map((row: any) => ({ ...row, search_tokens: searchTokens(row) }))
+                : entityName === 'clients'
+                  ? storable.map((row: any) => normalizeSyncedClient(row))
+                  : entityName === 'price-list-products'
+                    ? storable.map((row: any) => ({
+                        ...row,
+                        store_key: priceListProductStoreKey(row.store_id ?? null),
+                      }))
+                    : storable
             );
           }
         }
@@ -427,23 +466,49 @@ export function useSync() {
       }
     }
 
-    // Only when the pull actually produced a catalogue: an empty or failed
-    // response must never be read as "the shop sells nothing".
-    if (servedProductIds && servedProductIds.size > 0) {
+    // Only when the pull actually produced rows: an empty or failed response
+    // must never be read as "the shop sells nothing" or "there are no customers".
+    if (servedIds && servedIds.size > 0) {
       const stale: string[] = [];
-      await db.products.each(product => {
-        if (!servedProductIds.has(product.id)) stale.push(product.id);
-      });
-      if (stale.length > 0) {
-        console.log(`[Sync] Withdrawing ${stale.length} product(s) the server no longer serves.`);
-        await db.products.bulkDelete(stale);
-        await db.priceListProducts.where('product_id').anyOf(stale).delete();
+
+      if (entityName === 'clients') {
+        const held = await db.clients.toArray();
+        // A full pull serves active clients only, so a client waiting for
+        // approval reads as one the server no longer has. Withdrawing it would
+        // strand the sales held for it on a client row nothing can resolve.
+        const keep = (id: string) => {
+          if (isLocalClient(id)) return true;
+          const row = held.find(c => c.id === id);
+          return row?.sync_status === 'pending' || awaitsApproval(row);
+        };
+        stale.push(...staleIds(held, servedIds, keep));
+        if (stale.length > 0) {
+          console.log(`[Sync] Withdrawing ${stale.length} client(s) the server no longer has.`);
+          await db.clients.bulkDelete(stale);
+        }
+      } else {
+        stale.push(...staleIds(await db.products.toArray(), servedIds));
+        if (stale.length > 0) {
+          console.log(`[Sync] Withdrawing ${stale.length} product(s) the server no longer serves.`);
+          await db.products.bulkDelete(stale);
+          await db.priceListProducts.where('product_id').anyOf(stale).delete();
+        }
       }
     }
 
     return latestTimestamp;
   };
 
+  /**
+   * Refresh everything this terminal sells from, for one store.
+   *
+   * `/api/v1/config` is asked for that store by name, because every right is held per store and
+   * a request naming none resolves the permission array within the user's *first* active store
+   * instead (`ActsWithinAStore::actWithinDefaultStore`). `config_store_id` records which store
+   * the stored copy speaks for, so a right granted in one store cannot gate a sale rung in
+   * another — the terminal has no other way to tell, and for the typed price and the cost floor
+   * the push applies no check of its own.
+   */
   const pullAllData = async (storeId: string) => {
     if (syncInFlight) {
       console.warn('[Sync] pullAllData already running, skipping overlapping call.');
@@ -464,8 +529,18 @@ export function useSync() {
         }
       });
 
-      const configResponse = await api.get('/api/v1/config');
+      const configResponse = await api.get('/api/v1/config', { params: { store_id: storeId } });
       await db.syncState.put({ key: 'config', value: configResponse.data });
+      await db.syncState.put({ key: 'config_store_id', value: storeId });
+
+      try {
+        const edits = await pushClientEdits(storeId);
+        if (edits.sent > 0 || edits.refused > 0) {
+          console.log(`[Sync] Client edits sent: ${edits.sent}, refused: ${edits.refused}.`);
+        }
+      } catch (error) {
+        console.warn('[Sync] Client edits could not be sent; they stay queued.', error);
+      }
 
       const pulledForStore = (await db.syncState.get('last_sync_store_id'))?.value;
       if (catalogBelongsToAnotherStore(pulledForStore, storeId)) {
@@ -628,17 +703,19 @@ export function useSync() {
    * better signal than the schedule. A sweep with no id honours both.
    */
   const pushLocalInvoicesInternal = async (invoiceId?: string) => {
-    const now = Date.now();
+    const retryNow = now();
     let unsynced = invoiceId
       ? [await db.pendingInvoices.get(invoiceId)].filter((invoice): invoice is NonNullable<typeof invoice> => Boolean(invoice && invoice.is_synced === 0))
       : (await db.pendingInvoices.where('is_synced').equals(0).toArray())
-          .filter(invoice => isDueForRetry(invoice, now) || (isLocalClient(invoice.client_id) && invoice.sync_error?.includes(invoice.client_id)));
+          .filter(invoice => isDueForRetry(invoice, retryNow)
+            || (isLocalClient(invoice.client_id) && invoice.sync_error?.includes(invoice.client_id)
+                && isDueForClientRetry(invoice, retryNow)));
     if (unsynced.length === 0) return { success: true, count: 0, mappings: {} };
     const clients = await prepareDocumentClients(unsynced, 'invoices');
     unsynced = clients.ready;
     if (!unsynced.length) return { success: false, count: 0, mappings: {}, error: clients.failures[0] };
 
-    const attemptTime = new Date().toISOString();
+    const attemptTime = nowIso();
     await db.transaction('rw', db.pendingInvoices, async () => {
       for (const invoice of unsynced) {
         await db.pendingInvoices.update(invoice.id, {
@@ -652,67 +729,9 @@ export function useSync() {
 
     const storeId = unsynced[0].store_id;
 
-    // Map each unsynced invoice to the format expected by the Laravel backend
-    const createdInvoices = unsynced.map(invoice => {
-      const issueDate = localIssueDate(invoice.created_at);
-      const invoiceSubtotal = settledSubtotal(invoice.total, invoice.tax_amount);
+    const calendar = readTenantCalendar((await db.syncState.get('config'))?.value);
 
-      return {
-        id: invoice.id,
-        client_uuid: invoice.id,
-        client_id: invoice.client_id,
-        payment_type: invoice.payment_method.toLowerCase() === 'credit' ? 'credit' : 'cash',
-        issue_date: issueDate,
-        due_date: issueDate,
-        subtotal: invoiceSubtotal,
-        tax_amount: invoice.tax_amount,
-        discount_amount: invoice.discount_amount,
-        price_list_id: invoice.price_list_id ?? null,
-        total: invoice.total,
-        // Without this the server records the sale and no payment against it,
-        // so every till sale sat in receivables as unpaid. Omitted rather than
-        // sent half-filled when the terminal has no account for the method —
-        // the server only creates a payment when both are present.
-        occurred_at: invoice.created_at,
-        ...(invoice.cash_session_id ? { cash_session_id: invoice.cash_session_id } : {}),
-        ...(invoice.salesman_id ? { salesman_id: invoice.salesman_id, salesman_type: invoice.salesman_type ?? undefined } : {}),
-        payment: invoice.payment_account_id
-          ? {
-              method: canonicalPaymentMethod(invoice.payment_method),
-              account_id: invoice.payment_account_id,
-              amount: invoice.total,
-              ...(invoice.cash_tendered ? { cash_tendered: invoice.cash_tendered } : {}),
-            }
-          : undefined,
-        items: invoice.items.map(item => {
-          const taxRate = (item as any).tax_rate ?? 0;
-          const itemDiscount = (item as any).discount_amount ?? 0;
-          return {
-            product_id: item.product_id,
-            product_server_id: item.product_id,
-            quantity: item.quantity,
-            unit_price: item.price,
-            discount_amount: itemDiscount,
-            tax_amount: item.tax_amount,
-            tax_rate: taxRate,
-            // The rate's id, not just its number: a fixed-amount or compound
-            // rate is a shape the bare percentage cannot carry, and the server
-            // was left inferring it from the product — which loses a line that
-            // overrode its own rate.
-            tax_rate_id: (item as any).tax_rate_id ?? null,
-            price_list_id: (item as any).price_list_id ?? null,
-            // Why the discount happened. The server has always stored these;
-            // the till simply never sent them, so a pushed line showed an
-            // amount with no explanation on the invoice, the PDF or any
-            // discount report.
-            applied_rules: (item as any).applied_rules ?? [],
-            manual_discount_type: (item as any).manual_discount_type ?? 'none',
-            manual_discount_value: Number((item as any).manual_discount_value ?? 0),
-            total: item.total ?? settledLineTotal(item.price, item.quantity, itemDiscount, item.tax_amount),
-          };
-        })
-      };
-    });
+    const createdInvoices = unsynced.map(invoice => pushedInvoicePayload(invoice, calendar));
 
     try {
       const payload = {
@@ -814,7 +833,7 @@ export function useSync() {
     }
     quotePushInFlight = true;
     try {
-      const quoteRetryNow = Date.now();
+      const quoteRetryNow = now();
       let unsynced = (await db.quotes.where('is_synced').equals(0).toArray())
         .filter(quote => isDueForRetry(quote, quoteRetryNow));
       if (unsynced.length === 0) return { success: true, count: 0 };
@@ -822,7 +841,7 @@ export function useSync() {
       unsynced = clients.ready;
       if (!unsynced.length) return { success: false, count: 0, error: clients.failures[0] };
 
-      const attemptTime = new Date().toISOString();
+      const attemptTime = nowIso();
       await db.transaction('rw', db.quotes, async () => {
         for (const quote of unsynced) {
           await db.quotes.update(quote.id, {
@@ -834,6 +853,8 @@ export function useSync() {
         }
       });
 
+      const calendar = readTenantCalendar((await db.syncState.get('config'))?.value);
+
       const created = unsynced.map(quote => {
         return {
           id: quote.id,
@@ -841,12 +862,13 @@ export function useSync() {
           client_id: quote.client_id,
           client_server_id: quote.client_id,
           status: quote.status || 'draft',
-          issue_date: quote.created_at.split('T')[0],
-          expiry_date: quote.valid_until.split('T')[0],
+          issue_date: businessDate(quote.created_at, calendar),
+          expiry_date: businessDate(quote.valid_until, calendar),
           subtotal: settledSubtotal(quote.total, quote.tax_amount),
           tax_amount: quote.tax_amount,
           discount_amount: quote.discount_amount,
           price_list_id: quote.price_list_id ?? null,
+          tags: documentTags(quote.tags),
           total: quote.total,
           notes: quote.notes || null,
           items: quote.items.map(item => ({

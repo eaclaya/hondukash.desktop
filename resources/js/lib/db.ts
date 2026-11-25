@@ -16,6 +16,12 @@ export interface LocalProduct {
   tax_rate_id: string | null;
   is_active: number;
   quantity?: number;
+  /**
+   * `product_store.reserved_quantity`: units of this product in the pulled
+   * store that another document is already holding. The web sells
+   * `quantity − reserved_quantity`; read through `stock.ts`, never on its own.
+   */
+  reserved_quantity?: number;
   updated_at: string;
   /** Maintained by {@link searchTokens}; never sent by the server. */
   search_tokens?: string[];
@@ -42,10 +48,43 @@ export interface LocalClient {
   identification_number: string | null;
   price_list_id: string | null;
   updated_at: string;
+  /** 'pending' means this terminal edited the row and the server has not been told yet. */
+  sync_status?: 'pending' | 'synced';
+  /**
+   * Where the client stands with the tenant's approval queue, as the client
+   * push reported it: `approved`, `pending`, `rejected` or `inactive`. Absent
+   * on a row this terminal has only ever pulled, which carries `is_active`
+   * instead; `awaitsApproval` in `client_approval.ts` reads both.
+   */
+  approval_status?: string | null;
+  /** The server's own flag; a document billed to an inactive client is refused `invalid`. */
+  is_active?: number | boolean | null;
   type?: string | null;
   tags?: string[];
   salesman_id?: string | null;
   salesman_type?: 'user' | 'employee' | null;
+  /**
+   * Where this client stands on credit, as `/sync/clients` sends it.
+   *
+   * The pull has always stored these columns verbatim; nothing declared them,
+   * so nothing could read them and the terminal sold on credit blind. They are
+   * read through `credit.ts`, which resolves the billing client first: a
+   * contact's `credit_allowed`, `credit_limit` and `balance` belong to its
+   * parent (`Client::getBillingClient`), while the phone and the address
+   * checked are the contact's own.
+   *
+   * `address` is selected straight off the column by a query builder that
+   * applies no cast, so it arrives as the stored JSON string rather than as the
+   * object the server's own code sees.
+   */
+  parent_id?: string | null;
+  credit_limit?: number | null;
+  credit_allowed?: boolean | number | null;
+  /** The stored balance column, which is not what the server settles the limit against. */
+  balance?: number | null;
+  address?: unknown;
+  is_walk_in?: boolean | number | null;
+  is_preselected?: boolean | number | null;
 }
 
 export interface LocalCategory {
@@ -165,6 +204,46 @@ export interface PendingInvoice {
     limit_date: string | null;
   } | null;
   payment_method: string;
+  /**
+   * When the customer pays, which is not what they pay with.
+   *
+   * Absent on a sale queued before the terminal could sell on terms; those are
+   * pushed as cash, which is how they were rung. `credit_days` is the term the
+   * due date is derived from at push time, so the date and the term cannot come
+   * apart — a credit sale whose due date equals its issue date is refused
+   * `credit_days_invalid`, and that refusal is not retryable.
+   */
+  payment_type?: 'cash' | 'credit';
+  credit_days?: number | null;
+  /**
+   * The name and RTN typed onto a counter sale, instead of a client record.
+   *
+   * The sale is still billed to `client_id` — the anchor client — and these
+   * belong to the document: the push sends them both at the top level, where
+   * the credit rule reads the name, and inside `meta`, which is the only place
+   * either survives and therefore what the paper shows. Read through
+   * `counter_sale.ts`, which also decides what a receipt prints: a typed name
+   * owns the tax id, so a counter sale with no RTN typed prints none rather
+   * than the anchor account's.
+   */
+  client_name?: string | null;
+  client_tax_id?: string | null;
+  /**
+   * The sale type this document is filed under, when it is not the system one.
+   *
+   * Absent *is* the system invoice type — `AppSyncService::pushedInvoiceType`
+   * resolves an absent id to `InvoiceType::systemDefault()` — so a plain sale
+   * carries nothing here and a terminal holding a stale configuration never
+   * names a type it did not have to name. Read through `invoice_types.ts`.
+   */
+  invoice_type_id?: string | null;
+  /**
+   * The document's own tags, which a pricing rule may key on
+   * (`ConditionEvaluator` reads `invoice.tags`), so they belong to the priced
+   * figures and have to survive every restore of the cart. Read through
+   * `document_tags.ts`.
+   */
+  tags?: string[] | null;
   items: Array<{
     id?: string;
     product_id: string;
@@ -192,6 +271,19 @@ export interface PendingInvoice {
      * again; this is the only part that belongs to the person.
      */
     manual_discount_value?: number | null;
+    /**
+     * The price the cashier typed on this line, as they typed it: gross under
+     * tax-inclusive pricing, net otherwise.
+     *
+     * `price` above is the net the push stores, derived from this. Both are
+     * kept because a document re-opened for editing has to be priced the way
+     * it was rung: without the typed figure the line falls back to the
+     * engine's price, which is how a negotiated price would quietly become a
+     * different one — and the push keeps whatever it is sent. A line with no
+     * typed price is absent here, which is what `price_overridden` means on
+     * the web's own lines.
+     */
+    typed_price?: number | null;
   }>;
   created_at: string;
   is_synced: number; // 0 = False, 1 = True
@@ -205,6 +297,7 @@ export interface PendingInvoice {
   sync_status?: 'pending' | 'syncing' | 'synced' | 'failed' | 'blocked';
   sync_error?: string | null;
   sync_attempts?: number;
+  client_sync_attempts?: number;
   last_sync_attempt_at?: string | null;
   invoice_number?: string;
 }
@@ -222,6 +315,8 @@ export interface LocalQuote {
   tax_amount: number;
   discount_amount: number;
   price_list_id?: string | null;
+  /** The document's own tags, which price it: see {@link PendingInvoice.tags}. */
+  tags?: string[] | null;
   items: Array<{
     id?: string;
     product_id: string;
@@ -249,6 +344,19 @@ export interface LocalQuote {
      * again; this is the only part that belongs to the person.
      */
     manual_discount_value?: number | null;
+    /**
+     * The price the cashier typed on this line, as they typed it: gross under
+     * tax-inclusive pricing, net otherwise.
+     *
+     * `price` above is the net the push stores, derived from this. Both are
+     * kept because a document re-opened for editing has to be priced the way
+     * it was rung: without the typed figure the line falls back to the
+     * engine's price, which is how a negotiated price would quietly become a
+     * different one — and the push keeps whatever it is sent. A line with no
+     * typed price is absent here, which is what `price_overridden` means on
+     * the web's own lines.
+     */
+    typed_price?: number | null;
   }>;
   created_at: string;
   updated_at: string;
@@ -265,6 +373,7 @@ export interface LocalQuote {
   sync_status?: 'pending' | 'syncing' | 'synced' | 'failed' | 'blocked';
   sync_error?: string | null;
   sync_attempts?: number;
+  client_sync_attempts?: number;
   last_sync_attempt_at?: string | null;
   quote_number?: string;
   status?: string;
@@ -607,6 +716,25 @@ class HondukashLocalDB extends Dexie {
     this.version(11).stores({}).upgrade(async transaction => {
       await transaction.table('syncState').delete('last_sync_timestamp');
       await transaction.table('syncState').delete('last_sync_store_id');
+    });
+    /**
+     * Puts each cached client's RTN under the name the terminal reads it by.
+     *
+     * The sync API's field is `tax_id` and `LocalClient`'s is
+     * `identification_number`. The pull stored the server's spelling, so a
+     * pulled client had no RTN at all: it never printed on a receipt and never
+     * matched a search, though the field was there under the other name all
+     * along. The pull now translates, but an incremental one never mentions an
+     * unchanged client again, so rows already held have to be repaired in place
+     * rather than waiting for a re-pull the terminal may never make.
+     */
+    this.version(12).stores({}).upgrade(async transaction => {
+      await transaction.table('clients').toCollection().modify((client: any) => {
+        if (client.identification_number == null && client.tax_id != null) {
+          client.identification_number = client.tax_id;
+        }
+        delete client.tax_id;
+      });
     });
   }
 }

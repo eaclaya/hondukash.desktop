@@ -1,0 +1,176 @@
+{
+  "resolved_at": "2026-10-15T13:41:17.495342+00:00",
+  "supersedes": "slots.json (14:24) — re-resolved against the live tenant at run time",
+  "why": "The tenant moved between the plan and the run: drawer duty swapped between the two users, and the ledger's list and account names do not exist under those names in this tenant.",
+  "store": {
+    "id": "019ee975-b684-7032-bc30-bcdbd14fb9ea",
+    "name": "Inversiones VEMEG #2"
+  },
+  "products": {
+    "P1": {
+      "id": "5429ce77-357b-4f3d-a38a-7fda3fefd97b",
+      "sku": "2050000367847",
+      "name": "CINTAS PLASTICAS VERDE 3.6X300MM NYLON CABLE TIE 100 UNIDADES",
+      "stock_at_baseline": 254.0,
+      "net": 2.6087,
+      "gross": 3.0,
+      "role": "taxed, plenty stock"
+    },
+    "P2": {
+      "id": "30a449bd-003e-4735-b316-d05bcf54f2f2",
+      "sku": "BTH-5421",
+      "name": "YARDA CABLE PARLANTE TRANSPARENTE 2X16 AWG 500P (166 YARDAS) BTH-5421",
+      "stock_at_baseline": 649.0,
+      "net": 13.0435,
+      "gross": 15.0,
+      "role": "taxed, net does not divide"
+    },
+    "P3": {
+      "id": "04910255-846e-4839-8801-0e5d0b3a90d6",
+      "sku": "5008",
+      "name": "MANGUERA P/GASOLINA COLOR NEGRO (POR PIE)",
+      "stock_at_baseline": 250.0,
+      "net": 13.0435,
+      "gross": null,
+      "role": "SUBSTITUTE for exempt — vemeg has no exempt product; all 9896 are ISV 15%"
+    },
+    "P4": {
+      "id": "dea01995-378c-4044-bff5-619c4de0b0d1",
+      "sku": "210134",
+      "name": "Sticker por unidad",
+      "stock_at_baseline": 360.0,
+      "net": 17.3913,
+      "gross": null,
+      "role": "SUBSTITUTE for Liquidacion tag — vemeg has zero product tags"
+    },
+    "P5": {
+      "id": "7839a89f-88bc-46e7-b7e3-e69046729c4b",
+      "sku": "340224",
+      "name": "CINTA LED GEL VARIOS COLORES (PAQUETE DE 20 UNIDADES)",
+      "stock_at_baseline": 467.0,
+      "net": 17.3913,
+      "gross": null,
+      "role": "SUBSTITUTE for service — vemeg has zero services at this store"
+    },
+    "P6": {
+      "id": "6dfc5428-03ab-4e4e-a2ab-e82fc4f3e95c",
+      "sku": "4018354009095",
+      "name": "FUSIBLE PEQUEÑO PARA CARRO 10A",
+      "stock_at_baseline": 11.0,
+      "net": 17.3913,
+      "gross": null,
+      "role": "low stock — the oversell hazard H8"
+    },
+    "P7": {
+      "id": "4224b96f-913e-4437-8c7e-c459b87f42d1",
+      "sku": "990867",
+      "name": "UNIDAD RAYOS DIFERENTES NUMEROS",
+      "stock_at_baseline": 855.0,
+      "net": 6.9565,
+      "gross": null,
+      "role": "price-list override"
+    },
+    "P8": {
+      "id": "88de6934-cd3b-4f53-88b2-3e3981d72007",
+      "sku": "3374650247410",
+      "name": "ACEITE 7100 20W50 4T 1 LT MOTUL",
+      "stock_at_baseline": 29.0,
+      "net": 313.0435,
+      "gross": null,
+      "role": "cost floor — already priced BELOW its own cost"
+    }
+  },
+  "clients": {
+    "CL-1": {
+      "id": "09981695-068f-4bd2-872e-0443433c3adc",
+      "name": "MIGUEL CRUZ TEJADA",
+      "price_list_id": null
+    },
+    "CL-2": {
+      "id": "c6626e68-7933-4e2d-aafb-29c0500733eb",
+      "name": "PROYECTO ALDEA GLOBAL",
+      "price_list_id": null
+    },
+    "CL-3": {
+      "id": "019f052d-a5d9-7287-a00d-7b76c8de7ae6",
+      "name": "Edy",
+      "price_list_id": "019efa1b-74ad-72ee-9e66-0e4fb9e79788"
+    },
+    "CL-4": {
+      "id": "01a07ca5-e360-713d-8152-90ba1ca4493d",
+      "name": "Magali",
+      "price_list_id": "019efa1b-74ad-72ee-9e66-0e4fb9e79788"
+    },
+    "CL-5": {
+      "id": "01a07cba-406e-7359-9523-267b1e718422",
+      "name": "Constructora JM",
+      "price_list_id": "019efa1b-e36c-72e4-9818-a2fcd1564474"
+    },
+    "CL-6": {
+      "id": "01a0acc9-7d82-723a-9338-78774288dd9e",
+      "name": "Ricardo Ramos",
+      "price_list_id": null,
+      "note": "no RTN"
+    },
+    "CL-W": {
+      "id": "01a0b2ca-48e0-7186-b963-64c7d0786634",
+      "name": "Luis Gonzales",
+      "price_list_id": null
+    }
+  },
+  "price_lists": {
+    "Publico": {
+      "id": "",
+      "resolves_to": "Precio General (no list; base price)"
+    },
+    "Contratista": {
+      "id": "019efa1b-74ad-72ee-9e66-0e4fb9e79788",
+      "resolves_to": "Mayorista"
+    },
+    "Mayoreo": {
+      "id": "019efa1b-e36c-72e4-9818-a2fcd1564474",
+      "resolves_to": "Especial"
+    }
+  },
+  "accounts": {
+    "Caja": {
+      "id": "019f0027-8678-73a0-b001-4e106e67a40a",
+      "resolves_to": "1113 Efectivo",
+      "why": "the open drawer's own deposit account, so the register close reconciles against it"
+    },
+    "Bancos": {
+      "id": "01a125e2-44d5-7338-b50b-dbec6475f03e",
+      "resolves_to": "1120 Bancos"
+    },
+    "BAC": {
+      "id": "01a088c8-6a2d-723e-b717-e57ed0d0eee3",
+      "resolves_to": "1121 Ficohsa",
+      "why": "no BAC account exists in this tenant; Ficohsa is the second bank account"
+    }
+  },
+  "register": {
+    "drawer": "caja2",
+    "drawer_id": "01a13fa4-f3ca-71be-8c9b-bb1761e0727c",
+    "session": "CS-20261015-002",
+    "session_id": "01a13fba-d27b-72ca-a72e-9533c573dce8",
+    "opening_amount": 2000.0,
+    "deposit_account": "1113 Efectivo",
+    "held_by": "T2 (Ivonne)",
+    "shared_with": "T1 (Vendedor) under a waiver",
+    "note": "the plan's CAJA PRINCIPAL now sits with Vendedor, who has no permission to open it"
+  },
+  "settings_in_force": {
+    "discount_type": "fixed",
+    "discount_approval_threshold": null,
+    "predefined_discount_rates": [
+      5,
+      10,
+      15,
+      20,
+      25
+    ],
+    "require_open_register": false,
+    "pricing_rules_reaching_the_till": 0,
+    "vendedor_permissions": 0
+  }
+}

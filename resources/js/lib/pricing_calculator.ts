@@ -1,4 +1,5 @@
-import { cents, percentageTax } from './money';
+import { cents, percentageTax, precise } from './money';
+import { netFromTypedPrice, typedPriceShown, type LineTaxRate } from './typed_price';
 
 // TypeScript Reference Implementation of the Offline Pricing Calculator
 // This code aligns 1-to-1 with the Laravel backend calculation logic.
@@ -98,6 +99,17 @@ export interface LocalAccountingSettings {
   discount_applies_to: 'base_price' | 'listing_price';
   current_store_id: string | null;
   can_deep_discount: boolean;
+  can_sell_below_cost: boolean;
+  /**
+   * The instant a rule's window is judged against. Absent means now, which is
+   * every sale this terminal rings.
+   *
+   * It exists for the parity fixture, which carries the instant the server
+   * priced each scenario at: a rule's window is a date, so expectations frozen
+   * on one day describe a different cart on the next, and a replay reading its
+   * own clock went red the morning after it was generated.
+   */
+  evaluated_at?: string | null;
 }
 
 function dataGet(obj: any, path: string): any {
@@ -143,6 +155,16 @@ export class OfflinePricingCalculator {
     this.settings = settings;
   }
 
+  /**
+   * Price a cart exactly as `TenantInvoiceService::preview()` would.
+   *
+   * A line carrying `price_overridden` is pinned here and nowhere else, which is the point: it
+   * keeps the price it was given, no pricing rule is offered it, and no price list — the line's,
+   * the document's, the client's or the default — replaces it. Guarding each of those callers
+   * instead would leave the next one to be written unguarded, and the push stores whatever price
+   * it is handed. The typed figure arrives as `unit_price_with_tax`, in the convention the screen
+   * shows it in; see `netFromTypedPrice`.
+   */
   public preview(payload: any): any {
     const rawItems = Array.isArray(payload.items) ? payload.items : [];
     const items = this.normalisePreviewItems(rawItems);
@@ -192,7 +214,20 @@ export class OfflinePricingCalculator {
 
       let preResolved: { unit_price: number; price_list_price: number | null; has_list_price: boolean };
 
-      if (itemPriceListId === ITEM_PRICE_LIST_NONE && product) {
+      const priceTyped = item.price_overridden === true;
+      const typedPrice = priceTyped && item.unit_price_with_tax !== null ? item.unit_price_with_tax : null;
+
+      if (typedPrice !== null) {
+        item.unit_price = netFromTypedPrice(
+          typedPrice,
+          this.resolveItemTaxRate(item, product),
+          this.settings.tax_inclusive_pricing,
+        );
+      }
+
+      if (priceTyped) {
+        preResolved = { unit_price: Math.max(item.unit_price, 0), price_list_price: null, has_list_price: false };
+      } else if (itemPriceListId === ITEM_PRICE_LIST_NONE && product) {
         preResolved = {
           unit_price: this.storeOrBasePrice(product),
           price_list_price: null,
@@ -217,7 +252,7 @@ export class OfflinePricingCalculator {
       const lineResult = this.applyPricingRulesToItem(
         item,
         product,
-        activeRules,
+        priceTyped ? [] : activeRules,
         invoiceContext,
         skuQuantityTotals,
         preResolved
@@ -263,6 +298,16 @@ export class OfflinePricingCalculator {
         tax_rate_value: lineResult.tax_rate_value,
         cost_price: lineResult.cost_price,
         below_cost: lineResult.below_cost,
+        price_overridden: priceTyped,
+        unit_price_with_tax: priceTyped
+          ? (typedPrice !== null
+              ? typedPrice
+              : typedPriceShown(
+                  lineResult.unit_price,
+                  this.resolveItemTaxRate(item, product),
+                  this.settings.tax_inclusive_pricing,
+                ))
+          : null,
       });
     }
 
@@ -341,11 +386,16 @@ export class OfflinePricingCalculator {
    * What a line is worth once every price list is out of the picture — either
    * because none matched, or because the line opted out with
    * ITEM_PRICE_LIST_NONE.
+   *
+   * A store price of zero is what a seed or an import leaves on goods the store
+   * does not sell, not an offer to give them away, so the base price takes over:
+   * `Product::getPriceForStore` and the service's own pivot fallback both test
+   * the figure is above zero rather than merely present.
    */
   private storeOrBasePrice(product: CachedProduct): number {
     if (this.settings.current_store_id) {
       const storeOverride = product.stores?.find(s => s.id === this.settings.current_store_id);
-      if (storeOverride && storeOverride.price !== null && storeOverride.price !== undefined) {
+      if (storeOverride && storeOverride.price !== null && storeOverride.price !== undefined && storeOverride.price > 0) {
         return storeOverride.price;
       }
     }
@@ -428,15 +478,15 @@ export class OfflinePricingCalculator {
         continue;
       }
 
-      const ruleValue = rule.rule_type === 'discount_fixed' || rule.rule_type === 'special_price'
+      const ruleValue = rule.rule_type === 'discount_fixed'
         ? this.fixedDiscountToTaxExclusive(rule.value, this.resolveItemTaxRateValue(item, product))
         : rule.value;
       const candidatePrice = Math.max(this.applyRuleToPrice(rule, effectivePrice, ruleValue), 0);
       const perUnitDiscount = Math.max(effectivePrice - candidatePrice, 0);
 
-      if (perUnitDiscount <= 0 && rule.rule_type !== 'special_price') continue;
+      if (perUnitDiscount <= 0) continue;
 
-      const lineDiscount = this.cents(perUnitDiscount * quantity);
+      const lineDiscount = this.precise(perUnitDiscount * quantity);
       let discountPercentage: number | null = null;
       let displayText = '';
 
@@ -446,7 +496,7 @@ export class OfflinePricingCalculator {
       } else if (rule.rule_type === 'discount_fixed') {
         displayText = `$${rule.value.toFixed(2)} off`;
       } else if (rule.rule_type === 'special_price') {
-        displayText = `Sale price ${rule.value.toFixed(2)}`;
+        displayText = `Sale price -${rule.value.toFixed(2)}%`;
       }
 
       const ruleEntry = {
@@ -497,16 +547,12 @@ export class OfflinePricingCalculator {
       if (this.settings.discount_applies_to === 'base_price' && priceWasModified) {
         // Ignored
       } else if (manualDiscountType === 'percentage') {
-        manualDiscount = this.cents(unitPrice * quantity * (manualDiscountValue / 100));
+        manualDiscount = this.precise(unitPrice * quantity * (manualDiscountValue / 100));
       } else {
-        let fixedAmount = manualDiscountValue;
-        if (this.settings.tax_inclusive_pricing) {
-          const taxRateVal = this.resolveItemTaxRateValue(item, product);
-          if (taxRateVal > 0) {
-            fixedAmount = fixedAmount / (1 + taxRateVal / 100);
-          }
-        }
-        manualDiscount = this.cents(fixedAmount);
+        manualDiscount = this.precise(this.fixedDiscountToTaxExclusive(
+          manualDiscountValue,
+          this.resolveItemTaxRateValue(item, product),
+        ));
       }
 
       if (manualDiscount > 0) {
@@ -524,11 +570,11 @@ export class OfflinePricingCalculator {
     }
 
     const existingDiscount = Math.max(item.discount_amount || 0, 0);
-    let totalDiscount = this.cents(Math.min(existingDiscount + rulesDiscount + manualDiscount, quantity * unitPrice));
+    let totalDiscount = this.precise(Math.min(existingDiscount + rulesDiscount + manualDiscount, quantity * unitPrice));
 
     const costPrice = this.netUnitCost(product, item);
 
-    if (costPrice !== null && costPrice > 0 && quantity > 0 && !this.settings.can_deep_discount) {
+    if (costPrice !== null && costPrice > 0 && quantity > 0 && !this.settings.can_sell_below_cost) {
       const maxAllowedDiscount = Math.max((unitPrice - costPrice) * quantity, 0);
       if (totalDiscount > maxAllowedDiscount + 0.001) {
         totalDiscount = this.cents(maxAllowedDiscount);
@@ -569,10 +615,22 @@ export class OfflinePricingCalculator {
 
   private isRuleValid(rule: CachedPricingRule): boolean {
     if (!rule.is_active) return false;
-    const now = new Date();
+    const now = this.pricedAt();
     if (rule.valid_from && new Date(rule.valid_from) > now) return false;
     if (rule.valid_to && new Date(rule.valid_to) < now) return false;
     return true;
+  }
+
+  /**
+   * The instant this cart is priced at: `evaluated_at` where one was given, else now.
+   *
+   * An unreadable one is the clock, never 1970 — that would expire every rule
+   * the tenant has.
+   */
+  private pricedAt(): Date {
+    const given = this.settings.evaluated_at ? new Date(this.settings.evaluated_at) : null;
+
+    return given && !Number.isNaN(given.getTime()) ? given : new Date();
   }
 
   private evaluateConditionGroup(conditions: PricingConditionGroup | null, context: any): boolean {
@@ -708,7 +766,7 @@ export class OfflinePricingCalculator {
       case 'discount_fixed':
         return Math.max(0, basePrice - ruleValue);
       case 'special_price':
-        return Math.max(0, ruleValue);
+        return basePrice * (1 - Math.min(Math.max(ruleValue, 0), 100) / 100);
       default:
         return basePrice;
     }
@@ -732,6 +790,15 @@ export class OfflinePricingCalculator {
     return amount / (1 + taxRatePercent / 100);
   }
 
+  /**
+   * The tax a line owes: the rate the line carries, else the product's own.
+   *
+   * A product whose `tax_rate_id` is not in the local table is taxed nothing,
+   * as `ProductLineTax::amount` taxes nothing when the relation is empty. The
+   * tenant's `is_default` rate used to stand in, which turned an incomplete
+   * `tax-rates` pull into a plausible wrong figure on the receipt and in the
+   * tenant database; no tax at all is the discrepancy a cashier can see.
+   */
   private resolveItemTax(product: CachedProduct | null, item: any, lineSubtotal: number, quantity: number): any {
     const taxRateId = item.tax_rate_id || null;
     const taxRateType = this.normaliseTaxRateType(item.tax_rate_type);
@@ -749,8 +816,7 @@ export class OfflinePricingCalculator {
     }
 
     if (product && product.tax_rate_id) {
-      const taxRate = this.taxRates.get(product.tax_rate_id)
-        ?? Array.from(this.taxRates.values()).find(rate => rate.is_default);
+      const taxRate = this.taxRates.get(product.tax_rate_id);
       if (taxRate) {
         return {
           amount: this.calculateProductTax(product, taxRate, lineSubtotal, quantity),
@@ -810,6 +876,23 @@ export class OfflinePricingCalculator {
     return percentageTax(lineSubtotal, rateValue, this.settings.tax_inclusive_pricing);
   }
 
+  /**
+   * The rate a typed price is converted through: the line's own where it carries one, else the
+   * product's. Port of the resolution in TypedPrices::netFromTyped(), which reads the rate's
+   * calculation type as well as its number — a fixed-amount rate is added per unit rather than
+   * taken as a proportion, so the two cannot be collapsed into a percentage.
+   */
+  private resolveItemTaxRate(item: any, product: CachedProduct | null): LineTaxRate {
+    const itemType = this.normaliseTaxRateType(item.tax_rate_type);
+    if (itemType && item.tax_rate_value !== null && item.tax_rate_value !== undefined) {
+      return { type: itemType, value: item.tax_rate_value };
+    }
+
+    const taxRate = product?.tax_rate_id ? this.taxRates.get(product.tax_rate_id) : undefined;
+
+    return taxRate ? { type: taxRate.calculation_type, value: taxRate.tax_rate } : { type: null, value: null };
+  }
+
   private resolveItemTaxRateValue(item: any, product: CachedProduct | null): number {
     if (item.tax_rate_type === 'percentage' && item.tax_rate_value !== null) {
       return item.tax_rate_value;
@@ -859,6 +942,10 @@ export class OfflinePricingCalculator {
         manual_discount_type: ['none', 'percentage', 'fixed'].includes(item.manual_discount_type) ? item.manual_discount_type : 'none',
         manual_discount_value: this.parseNum(item.manual_discount_value, 0),
         price_list_id: item.price_list_id || null,
+        price_overridden: item.price_overridden === true,
+        unit_price_with_tax: item.unit_price_with_tax !== undefined
+          ? this.parseNum(item.unit_price_with_tax, null)
+          : null,
       };
     });
   }
@@ -929,5 +1016,9 @@ export class OfflinePricingCalculator {
   /** Money on a sales document settles to whole cents, as App\Support\Pricing\Money does on the server. */
   private cents(val: number): number {
     return cents(val);
+  }
+
+  private precise(val: number): number {
+    return precise(val);
   }
 }

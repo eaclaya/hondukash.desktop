@@ -175,16 +175,88 @@ export function heldByAnotherCashier(held: HeldRegister | null | undefined, user
   return Boolean(held?.id && userId && held.user_id !== userId);
 }
 
+/** The right to open a drawer, which drawer duty and the user's role can withhold separately. */
+export const OPEN_SESSION = 'cash_management:open_session';
+
+/**
+ * Whether this user may open a drawer themselves.
+ *
+ * An empty array is an answer — the server resolved their permissions and they hold none — so
+ * it closes the gate. Only a payload with no permissions key at all keeps the old behaviour,
+ * for a server too old to send them.
+ */
+export const mayOpenRegister = (user: { permissions?: string[] } | null | undefined): boolean =>
+  Array.isArray(user?.permissions) ? user.permissions.includes(OPEN_SESSION) : true;
+
+/**
+ * What the setup screen can offer this user: their own open register, a drawer to open, or
+ * neither.
+ *
+ * `openable_drawers` comes from drawer duty and the permission from their role, so either can
+ * be missing on its own and neither is the cashier's to fix from the terminal. A user who
+ * cannot open one is therefore always offered the fallbacks — share an open register of the
+ * store, or sell without one — which is what a cashier off duty has always been offered.
+ * Gating those on being off duty stranded the one person who owed the drawer somebody else
+ * had already opened.
+ *
+ * A drawer with no deposit account cannot be opened either: the terminal must not invent an
+ * account for the cash to land in, so it is not offered as openable and the cashier is told
+ * which of the three is missing.
+ */
+export type RegisterSetupChoice =
+  | { kind: 'resume'; session: RegisterSession }
+  | { kind: 'open'; drawers: RegisterDrawer[] }
+  | { kind: 'fallback'; reason: 'notAllowed' | 'noneAvailable' | 'needsAccount'; sessions: RegisterSession[] };
+
+export function registerSetupChoice(status: RegisterStatus, user: { permissions?: string[] } | null | undefined): RegisterSetupChoice {
+  if (status.own_session) return { kind: 'resume', session: status.own_session };
+
+  const mayOpen = mayOpenRegister(user);
+  const openable = status.openable_drawers.filter(drawer => drawer.deposit_account_id);
+
+  if (mayOpen && openable.length > 0) {
+    return { kind: 'open', drawers: openable };
+  }
+
+  const reason = !mayOpen ? 'notAllowed'
+    : status.openable_drawers.length > 0 ? 'needsAccount'
+    : 'noneAvailable';
+
+  return { kind: 'fallback', reason, sessions: status.store_sessions };
+}
+
 export const canClearAnotherCashiersRegister = (user: any): boolean =>
   Array.isArray(user?.permissions) && user.permissions.includes('cash_management:close_other_session');
 
 /**
- * Whether the terminal may start selling for this user at this store.
+ * Why this terminal cannot start selling, where it cannot.
  *
- * Without cash management the terminal needs a cash account bound. With it, the user
- * holds their own open register here, or owes none and chose to sell without one.
+ * Each entry is one branch of {@link terminalReady}. A register held by somebody else, one
+ * opened in another store, and a drawer whose deposit account the cash method does not serve
+ * are three different problems with three different answers — and before these travelled they
+ * were one `false`, so the login screen could only send the cashier back through a setup that
+ * would fail the same way again.
+ *
+ * The three reasons `registerSetupChoice` produces are the setup screen's own: they need the
+ * `/api/v1/register` status, which only that screen fetches, and it renders them there.
  */
-export function terminalReady(input: {
+export type TerminalBindingFinding =
+  | { code: 'storeUnset' }
+  | { code: 'operatorUnknown' }
+  | { code: 'cashAccountUnbound' }
+  | { code: 'registerSetupUnfinished' }
+  | { code: 'registerHeldByAnotherCashier'; cashier: string | null }
+  | { code: 'registerForAnotherStore' }
+  | { code: 'registerAccountUnusable'; register: string | null };
+
+export interface TerminalBinding {
+  /** Whether a shift can start here. */
+  ready: boolean;
+  /** Empty exactly when it can. */
+  findings: TerminalBindingFinding[];
+}
+
+export interface TerminalReadyInput {
   config: any;
   storeId: string | null | undefined;
   userId: string | null | undefined;
@@ -192,17 +264,85 @@ export function terminalReady(input: {
   waiver: RegisterWaiver | null | undefined;
   paymentConfig: PaymentConfiguration;
   hasCashBinding: boolean;
-}): boolean {
-  if (!input.storeId || !input.userId) return false;
-  if (!cashManagementEnabled(input.config)) return input.hasCashBinding;
+}
 
-  if (input.held?.id) {
-    return input.held.user_id === input.userId
-      && input.held.store_id === input.storeId
-      && registerCashAccount(input.paymentConfig, input.held) !== null;
+/**
+ * Whether the terminal may start selling for this user at this store, and what is owing.
+ *
+ * Without cash management the terminal needs a cash account bound. With it, the user holds
+ * their own open register here, or owes none and chose to sell without one.
+ *
+ * The verdict carries the findings rather than a bare boolean: refusing a terminal without
+ * saying which precondition failed is how a cashier ends up reading the same setup screen
+ * twice. `ready` is the old answer and the one both guards still read.
+ */
+export function terminalReady(input: TerminalReadyInput): TerminalBinding {
+  const verdict = (findings: TerminalBindingFinding[]): TerminalBinding => ({ ready: findings.length === 0, findings });
+
+  if (!input.storeId || !input.userId) {
+    return verdict([
+      ...(!input.storeId ? [{ code: 'storeUnset' } as const] : []),
+      ...(!input.userId ? [{ code: 'operatorUnknown' } as const] : []),
+    ]);
   }
 
-  return input.waiver?.user_id === input.userId && input.waiver.store_id === input.storeId;
+  if (!cashManagementEnabled(input.config)) {
+    return verdict(input.hasCashBinding ? [] : [{ code: 'cashAccountUnbound' }]);
+  }
+
+  if (input.held?.id) {
+    if (heldByAnotherCashier(input.held, input.userId)) {
+      return verdict([{ code: 'registerHeldByAnotherCashier', cashier: input.held.user_name }]);
+    }
+    if (input.held.store_id !== input.storeId) {
+      return verdict([{ code: 'registerForAnotherStore' }]);
+    }
+    if (registerCashAccount(input.paymentConfig, input.held) === null) {
+      return verdict([{ code: 'registerAccountUnusable', register: input.held.drawer?.name ?? input.held.session_number ?? null }]);
+    }
+
+    return verdict([]);
+  }
+
+  const waived = input.waiver?.user_id === input.userId && input.waiver.store_id === input.storeId;
+
+  return verdict(waived ? [] : [{ code: 'registerSetupUnfinished' }]);
+}
+
+/**
+ * Whether the company will not have a cash sale written without an open register.
+ *
+ * `invoices.require_open_register`, read from the configuration rather than from
+ * the `/api/v1/register` payload that carries the same flag: the configuration
+ * is pulled for the store being sold in and kept, so the answer survives a
+ * terminal that is offline when the sale is rung.
+ */
+export const requiresOpenRegister = (config: any): boolean =>
+  config?.invoices?.require_open_register === true;
+
+/**
+ * Whether this sale is one the tenant refuses without an open register in the store.
+ *
+ * `TenantInvoiceService::ensureCashSessionIfRequired` asks it of a document
+ * whose **payment type** is cash — not of its tender — and satisfies it with
+ * `RegisterDuty::assertCashHasARegister`, which accepts any open register in
+ * the store rather than only the operator's own. A sale on credit is exempt:
+ * nothing is collected, so there is nothing for a register to answer for.
+ *
+ * The push never asks. It runs inside `RegisterDuty::replaying`, where both
+ * rules stand down because refusing a sale that has already happened does not
+ * put the notes back — so this is the only place the setting can hold, and a
+ * terminal that ignores it writes documents the web would have refused.
+ */
+export function saleNeedsAnOpenRegister(input: {
+  config: any;
+  paymentType: string | null | undefined;
+  openRegister: RegisterSession | null | undefined;
+}): boolean {
+  if (!cashManagementEnabled(input.config) || !requiresOpenRegister(input.config)) return false;
+  if (input.paymentType !== 'cash') return false;
+
+  return !input.openRegister?.id;
 }
 
 /** ESC p 0: pulse the cash drawer connected to the receipt printer. */

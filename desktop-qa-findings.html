@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Till Break Report</title>
+<style>
+  :root {
+    --bg: #fbfbfa;
+    --surface: #ffffff;
+    --surface-2: #f4f4f2;
+    --border: #e2e2dd;
+    --text: #1a1a18;
+    --muted: #6b6b65;
+    --faint: #94948c;
+    --accent: #1a1a18;
+    --crit: #b4232a;
+    --crit-bg: #fdf0f0;
+    --high: #b8651a;
+    --high-bg: #fdf4ea;
+    --med: #8a6d1f;
+    --med-bg: #fbf7e8;
+    --low: #4a5568;
+    --low-bg: #f1f3f6;
+    --ok: #2a6b45;
+    --ok-bg: #eef6f1;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #111110;
+      --surface: #1a1a18;
+      --surface-2: #232320;
+      --border: #32322e;
+      --text: #ececE6;
+      --muted: #a3a39a;
+      --faint: #74746c;
+      --accent: #ececE6;
+      --crit: #f0888c;
+      --crit-bg: #2a1618;
+      --high: #e8a765;
+      --high-bg: #2a1f12;
+      --med: #d8c471;
+      --med-bg: #26220f;
+      --low: #a7b3c4;
+      --low-bg: #1b1f25;
+      --ok: #7cc79d;
+      --ok-bg: #12241a;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #111110;
+    --surface: #1a1a18;
+    --surface-2: #232320;
+    --border: #32322e;
+    --text: #ececE6;
+    --muted: #a3a39a;
+    --faint: #74746c;
+    --accent: #ececE6;
+    --crit: #f0888c;
+    --crit-bg: #2a1618;
+    --high: #e8a765;
+    --high-bg: #2a1f12;
+    --med: #d8c471;
+    --med-bg: #26220f;
+    --low: #a7b3c4;
+    --low-bg: #1b1f25;
+    --ok: #7cc79d;
+    --ok-bg: #12241a;
+  }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.6 ui-sans-serif, -apple-system, "Segoe UI", Inter, system-ui, sans-serif;
+    font-feature-settings: "kern", "liga";
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 56px 16px 120px; }
+
+  header.page { border-bottom: 1px solid var(--border); padding-bottom: 28px; margin-bottom: 40px; }
+  .kicker {
+    font: 600 11px/1 var(--mono);
+    letter-spacing: .14em; text-transform: uppercase;
+    color: var(--faint); margin-bottom: 14px;
+  }
+  h1 { font-size: clamp(28px, 5vw, 40px); line-height: 1.12; letter-spacing: -.02em; margin: 0 0 14px; font-weight: 680; }
+  .lede { color: var(--muted); font-size: 17px; margin: 0 0 22px; max-width: 62ch; }
+
+  .meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px 22px; }
+  .meta div { font-size: 13px; }
+  .meta dt { color: var(--faint); font: 600 10px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; margin-bottom: 5px; }
+  .meta dd { margin: 0; font-family: var(--mono); font-size: 12.5px; word-break: break-word; }
+
+  .tally { display: flex; flex-wrap: wrap; gap: 8px; margin: 32px 0 44px; }
+  .tally span {
+    font: 600 12px/1 var(--mono); letter-spacing: .04em;
+    padding: 7px 11px; border-radius: 6px; border: 1px solid transparent;
+  }
+  .t-crit { color: var(--crit); background: var(--crit-bg); border-color: color-mix(in srgb, var(--crit) 26%, transparent); }
+  .t-high { color: var(--high); background: var(--high-bg); border-color: color-mix(in srgb, var(--high) 26%, transparent); }
+  .t-med  { color: var(--med);  background: var(--med-bg);  border-color: color-mix(in srgb, var(--med) 26%, transparent); }
+  .t-low  { color: var(--low);  background: var(--low-bg);  border-color: color-mix(in srgb, var(--low) 26%, transparent); }
+
+  h2.sec {
+    font: 600 11px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase;
+    color: var(--faint); margin: 52px 0 18px; padding-bottom: 10px; border-bottom: 1px solid var(--border);
+  }
+
+  article {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 22px 22px 6px; margin-bottom: 18px;
+  }
+  .head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 4px; }
+  .sev {
+    flex: none; font: 700 9.5px/1 var(--mono); letter-spacing: .1em;
+    padding: 6px 8px; border-radius: 5px; margin-top: 3px;
+  }
+  .s-crit { color: var(--crit); background: var(--crit-bg); }
+  .s-high { color: var(--high); background: var(--high-bg); }
+  .s-med  { color: var(--med);  background: var(--med-bg); }
+  .s-low  { color: var(--low);  background: var(--low-bg); }
+  .s-ok   { color: var(--ok);   background: var(--ok-bg); }
+  h3 { font-size: 18px; line-height: 1.32; letter-spacing: -.01em; margin: 0; font-weight: 640; }
+  .id { font: 600 11px var(--mono); color: var(--faint); margin-bottom: 5px; }
+
+  article > p { margin: 14px 0; color: var(--text); }
+  article > p.why { color: var(--muted); }
+
+  .label { font: 600 10px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--faint); margin: 20px 0 9px; }
+  ol.steps { margin: 0 0 16px; padding-left: 20px; }
+  ol.steps li { margin-bottom: 6px; color: var(--muted); font-size: 14.5px; }
+  ol.steps li b { color: var(--text); font-weight: 600; }
+
+  pre {
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px;
+    padding: 13px 15px; overflow-x: auto; margin: 0 0 18px;
+    font: 12.5px/1.65 var(--mono); color: var(--text);
+  }
+  code { font-family: var(--mono); font-size: .89em; background: var(--surface-2); padding: 1.5px 5px; border-radius: 4px; }
+  pre code { background: none; padding: 0; font-size: inherit; }
+  .hl { color: var(--crit); font-weight: 600; }
+
+  table { width: 100%; border-collapse: collapse; margin: 0 0 18px; font-size: 13.5px; }
+  th, td { text-align: left; padding: 9px 12px 9px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font: 600 10px/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--faint); }
+  td.num { font-family: var(--mono); white-space: nowrap; }
+
+  .src { font: 12px/1.6 var(--mono); color: var(--muted); margin: 0 0 18px; }
+  .src a { color: inherit; }
+
+  ul.plain { margin: 0 0 18px; padding-left: 20px; }
+  ul.plain li { margin-bottom: 7px; color: var(--muted); font-size: 14.5px; }
+  ul.plain li b { color: var(--text); font-weight: 600; }
+
+  .note {
+    border-left: 2px solid var(--border); padding: 2px 0 2px 16px;
+    margin: 20px 0; color: var(--muted); font-size: 14px;
+  }
+
+  .status {
+    display: inline-flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+    margin: 14px 0 0; padding: 9px 12px; border-radius: 7px;
+    font-size: 13.5px; line-height: 1.5;
+  }
+  .status b { font: 700 10px/1 var(--mono); letter-spacing: .09em; }
+  .st-fixed { background: var(--ok-bg); color: var(--ok); }
+  .st-fixed span { color: var(--text); }
+  .st-open { background: var(--med-bg); color: var(--med); }
+  .st-open span { color: var(--text); }
+
+  footer.page { margin-top: 56px; padding-top: 24px; border-top: 1px solid var(--border); color: var(--faint); font-size: 13px; }
+  footer.page p { margin: 0 0 9px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="page">
+  <div class="kicker">Exploratory QA · Hondukash Desktop</div>
+  <h1>Trying to break the till</h1>
+  <p class="lede">An exploratory pass over the desktop POS against the <code>demo</code> tenant, followed by the fixes. Thirteen defects were found by clicking through the app; <b>twelve are fixed and re-verified in the running app</b>, and one is left deliberately alone because changing it here would break parity with the backend.</p>
+  <dl class="meta">
+    <div><dt>Tenant</dt><dd>demo.hondukash.test</dd></div>
+    <div><dt>Store</dt><dd>El Roble Tegucigalpa (TGU)</dd></div>
+    <div><dt>Signed in as</dt><dd>demo@hondukash.com · Superadmin</dd></div>
+    <div><dt>Build</dt><dd>feat/app-cash-registers @ b88136b</dd></div>
+    <div><dt>Harness</dt><dd>npm run desktop:dev</dd></div>
+    <div><dt>Date</dt><dd>2026-09-22</dd></div>
+  </dl>
+</header>
+
+<div class="tally">
+  <span class="t-crit">1 CRITICAL</span>
+  <span class="t-high">3 HIGH</span>
+  <span class="t-med">6 MEDIUM</span>
+  <span class="t-low">3 LOW</span>
+  <span class="t-ok">12 FIXED · 1 DEFERRED</span>
+</div>
+
+<p>Two findings were worth reading before anything else. <b>F-01</b> booked a customer twice for one payment, confirmed in the tenant database. <b>F-02</b> meant the price on the product card and the price the till charges came from two different code paths, so they disagreed — the screen showed one number and the invoice carried another. Both are fixed, and each finding below carries the fix and how it was re-tested.</p>
+
+<div class="note">
+  Everything reported here was reproduced live. Where a finding turns on a number, the number comes from the running app's own DOM, its IndexedDB, or the tenant API — not from reading the source. Source references are given only to explain <em>why</em>, after the behaviour was observed.
+</div>
+
+<h2 class="sec">Critical</h2>
+
+<article>
+  <div class="head">
+    <span class="sev s-crit">CRIT</span>
+    <div>
+      <div class="id">F-01</div>
+      <h3>A double-click on “Charge &amp; Print Receipt” creates two paid invoices</h3>
+    </div>
+  </div>
+
+  <p class="status st-fixed"><b>FIXED &amp; VERIFIED</b> <span>One stable sale key per cart plus an in-flight lock. Re-tested: a double-click now yields a single invoice (FA-2026-0015), delta of 1 locally and 1 on the server.</span></p>
+
+  <p>The checkout button is not guarded against a second click while the first submission is in flight. One ordinary double-click produced <b>two complete invoices</b>, each with its own payment, each posted to the tenant database, and each decrementing stock. The cashier sees a single success dialog and has no indication anything went wrong.</p>
+
+  <div class="label">Steps</div>
+  <ol class="steps">
+    <li>Open the till with any register.</li>
+    <li>Add <b>Cemento gris 42.5 kg</b> and <b>Carretilla de construcción</b> (qty 1 each) — total <b>L 1,949.25</b>.</li>
+    <li>Enter cash received.</li>
+    <li><b>Double-click</b> “Cobrar e Imprimir Recibo” once.</li>
+  </ol>
+
+  <div class="label">What landed in the tenant database</div>
+  <pre><code>GET /api/v1/sync/invoices?store_id=0192f0a0-…-00000000de01
+
+FA-2026-0012  1949.25  client 01a0be89-713a-…  2026-09-22 20:13:22
+FA-2026-0013  1949.25  client 01a0be89-713a-…  2026-09-22 20:13:23
+                              ^ one second apart, both has_payments: true
+                                both meta.source "app", sales_channel "desktop"</code></pre>
+
+  <p>Local <code>pendingInvoices</code> went from 578 to <b>580</b> — a delta of two for one click gesture. Inventory was debited twice as well: <b>Carretilla de construcción fell from 5 to 3</b> for a sale of one unit, visible on the product card straight after the sync.</p>
+
+  <div class="label">Impact</div>
+  <p>L 1,949.25 collected, L 3,898.50 booked. Revenue, tax, the customer's balance and stock on hand are all wrong, and the cash drawer will not reconcile at close. Because the duplicate syncs successfully it is not caught downstream — it has to be found and credited by hand.</p>
+
+  <div class="label">Where</div>
+  <p class="src">The submit handler behind “Cobrar e Imprimir Recibo” in <code>resources/js/pages/desktop/POS.tsx</code>. There is no in-flight flag disabling the button, and no client-side idempotency key on the sale — note that register <em>opening</em> already does this correctly via <code>client_uuid</code> in <code>lib/register.ts</code>, so the pattern exists in the codebase.</p>
+</article>
+
+<h2 class="sec">High</h2>
+
+<article>
+  <div class="head">
+    <span class="sev s-high">HIGH</span>
+    <div>
+      <div class="id">F-02</div>
+      <h3>The price on the product card is not the price the till charges</h3>
+    </div>
+  </div>
+
+  <p class="status st-fixed"><b>FIXED &amp; VERIFIED</b> <span>The card now asks the calculator the same question the cart does. Re-tested: card, line caption, line total and invoice total all read 281.75; displayed lines sum exactly to the total.</span></p>
+
+  <p>The catalogue grid and the cart's “per unit” caption are priced by one function; the invoice totals are priced by another. When the two disagree, the screen shows the cheaper number and the invoice carries the dearer one. The cashier quotes what the card says and the customer is charged something else.</p>
+
+  <div class="label">Reproduction, single line</div>
+  <ol class="steps">
+    <li>Billing client <b>Ferretería La Esperanza</b> (the one the POS picks on its own — see F-03).</li>
+    <li>Price list → <b>Precio General</b>.</li>
+    <li>Add <b>Cemento gris 42.5 kg</b>, qty 1.</li>
+  </ol>
+
+  <table>
+    <tr><th>Where on screen</th><th>Shows</th><th>Should be</th></tr>
+    <tr><td>Catalogue card</td><td class="num">259.21</td><td class="num">281.75</td></tr>
+    <tr><td>Cart line “/ unit”</td><td class="num">259.21</td><td class="num">281.75</td></tr>
+    <tr><td>Cart line total (×1)</td><td class="num">259.21</td><td class="num">281.75</td></tr>
+    <tr><td><b>Total Factura</b></td><td class="num"><b>281.75</b></td><td class="num">281.75</td></tr>
+  </table>
+
+  <p>A single line item reading <code>259.21 × 1 = 259.21</code> sits directly above a total of <code>281.75</code>. The panel contradicts itself arithmetically.</p>
+
+  <div class="label">It compounds across lines</div>
+  <p>Same settings, adding <b>Carretilla de construcción</b> at qty 7:</p>
+  <pre><code>Cart lines as displayed        Totals block
+  Cemento gris      259.21       Subtotal        10,395.00
+  Carretilla     10,738.70       ISV Impuesto     1,559.25
+  ────────────────────────       Total Factura   11,954.25
+  sum            10,997.91
+                                 <span class="hl">discrepancy      956.34</span></code></pre>
+
+  <div class="label">Which side is right</div>
+  <p>The <b>totals are correct</b>. The tenant's own pricing engine, queried directly, agrees with the cart and not with the card:</p>
+  <pre><code>POST /invoices/preview  { client_id: …Esperanza, price_list_id: null,
+                          items: [{ product_id: CEM-42, quantity: 1 }] }
+
+→ unit_price 245.00   tax 36.75   total <span class="hl">281.75</span>   ✓ matches the cart</code></pre>
+  <p>So this is not a client/server pricing-parity break — <code>pricing_calculator.ts</code> is faithful to the backend. It is purely a display bug, which makes it easy to fix and easy to miss.</p>
+
+  <div class="label">Root cause</div>
+  <p class="src">
+    <code>POS.tsx:760</code> — the grid calls <code>calc.resolveProductPrice(prod, client, invoicePriceList, <b>false</b>)</code>, hardcoding <code>skipClientPriceList = false</code>.<br>
+    <code>POS.tsx:969</code> — the cart calls <code>calc.preview(payload)</code>, and <code>pricing_calculator.ts:163</code> derives <code>skipClientPriceList = ('price_list_id' in payload) &amp;&amp; invoicePriceList === null</code>, i.e. <b>true</b> when “Precio General” is selected.<br>
+    With the flag false the grid falls through to the client's own price list (<code>pricing_calculator.ts:308</code>) and shows the Mayoreo price of 225.40 net; the cart skips that fallback and correctly uses the base price of 245.00. The gap is exactly the client's list discount.
+  </p>
+  <p class="why">The same <code>getProductDisplayPrice</code> is reused for the cart line caption at <code>POS.tsx:2548</code>, which is why the line item itself is wrong and not merely the catalogue.</p>
+</article>
+
+<article>
+  <div class="head">
+    <span class="sev s-high">HIGH</span>
+    <div>
+      <div class="id">F-03</div>
+      <h3>Every sale is billed to a real named customer nobody chose</h3>
+    </div>
+  </div>
+
+  <p class="status st-fixed"><b>FIXED &amp; VERIFIED</b> <span>No client until one is chosen, and the checkout is blocked until then. The hardcoded <code>c-1</code> and the <code>clients[0]</code> substitution are gone.</span></p>
+
+  <p>The POS opens with <b>Ferretería La Esperanza</b> already selected as the billing client and <b>Mayoreo</b> (wholesale) as the price list. Nobody picked either. A cashier serving a walk-in who does not think to change the dropdown puts that sale on a named trade account, at that account's wholesale prices.</p>
+
+  <div class="label">Why that customer</div>
+  <p><code>selectedClientId</code> initialises to the string <code>'c-1'</code> (<code>POS.tsx:199</code>), which is not a real id in this tenant — nor, presumably, in any tenant. The reconciliation effect at <code>POS.tsx:370</code> sees the id does not exist and falls back to <code>clients[0].id</code>: whichever client happens to sit first in IndexedDB. Here that is Ferretería La Esperanza, whose <code>price_list_id</code> is Mayoreo, which is then auto-applied by the effect at <code>POS.tsx:588</code>.</p>
+
+  <pre><code>db.clients.toArray()[0]
+  { id: "01a0be89-713a-7300-b6cd-7345e00f7c50",
+    name: "Ferretería La Esperanza",
+    price_list_id: "01a0be89-7ad1-…" }   ← Mayoreo, not the tenant default</code></pre>
+
+  <p>It also persists: “Iniciar Nueva Orden” after a completed sale deliberately keeps the client (see the comment at <code>POS.tsx:1077</code>). That is the right call for a repeat customer, but combined with an arbitrary starting client it means <em>a whole shift</em> can be billed to a trade account nobody selected.</p>
+
+  <div class="label">Notes</div>
+  <ul class="plain">
+    <li>The receipt has a <code>t('receiptWalkInCustomer')</code> fallback at <code>POS.tsx:1522</code> that can never fire, because a client always resolves.</li>
+    <li>A hardcoded client-record id in the frontend is what <code>AGENTS.md</code> rules out under <b>API-owned data</b>: “Never hardcode … fallback business records in the client.”</li>
+  </ul>
+</article>
+
+<article>
+  <div class="head">
+    <span class="sev s-high">HIGH</span>
+    <div>
+      <div class="id">F-04</div>
+      <h3>Terminal setup can dead-end with no way forward — and it does on the demo tenant</h3>
+    </div>
+  </div>
+
+  <p class="status st-fixed"><b>FIXED &amp; VERIFIED</b> <span>"Continue without a register" is now offered in every not-on-duty state, not only when no register is open. Verified on the demo tenant.</span></p>
+
+  <p>This is what the app did on first contact, before any deliberate provocation. A cashier who is not on duty at any register is offered the store's open registers to take cash into. If the chosen register's drawer has no deposit account, the app refuses — correctly — but offers <b>no alternative</b>. There is no path into the POS at all.</p>
+
+  <pre><code>GET /api/v1/register?store_id=0192f0a0-…-00000000de01
+
+  on_duty:          false
+  openable_drawers: []                      ← no "open a register" form
+  store_sessions:   [ Caja 1 · Karla Discua
+                      drawer.deposit_account_id: <span class="hl">null</span> ]</code></pre>
+
+  <p>The screen then shows only “La cuenta de depósito de esta caja no está habilitada para efectivo. Pida a un administrador que la configure”, a “Recargar configuración” link that changes nothing, and a Continue button that fails every time.</p>
+
+  <div class="label">Why there is no escape</div>
+  <p class="src">In <code>RegisterSetup.tsx</code> the “sell without a register” fallback is rendered only in the branch where <code>status.store_sessions.length === 0</code>. With exactly one open register that happens to be misconfigured, that branch is unreachable, the “open a drawer” form needs a non-empty <code>openable_drawers</code>, and the <code>registerNoneAvailable</code> message needs <code>on_duty</code>. All four exits are closed simultaneously.</p>
+
+  <div class="label">Impact</div>
+  <p>The till is unusable until someone fixes the drawer in the web admin. The message says to ask an administrator — but the signed-in user <em>is</em> a Superadmin, and the desktop app gives them nothing to act on. On a real counter this is a store that cannot open.</p>
+
+  <p class="why">To carry on testing I set CAJA-1's deposit account to <code>1110 Caja</code> via the web admin (Flujo de Caja → Cajas Registradoras → edit). That change is still in place on the demo tenant; revert it if you want to reproduce the dead-end.</p>
+</article>
+
+<h2 class="sec">Medium</h2>
+
+<article>
+  <div class="head">
+    <span class="sev s-med">MED</span>
+    <div>
+      <div class="id">F-05</div>
+      <h3>“Verify &amp; Connect Store” verifies nothing, then posts the password to whatever host it guessed</h3>
+    </div>
+  </div>
+
+  <p class="status st-fixed"><b>FIXED &amp; VERIFIED</b> <span>The tenant step probes <code>/api/v1/config</code> first. Re-tested: the bogus tenant is rejected on that screen, before any password is typed, and the password field is cleared on a tenant change.</span></p>
+  <p>The tenant step accepts any input and advances. Network capture during the click shows <b>zero requests</b> — <code>handleTenantNext</code> only writes <code>tenantCode</code> and a derived <code>apiUrl</code> to Dexie. A bare code becomes <code>https://&lt;code&gt;.hondukash.com</code>; anything starting <code>http://</code> or <code>https://</code> is taken verbatim as the server.</p>
+  <p>Typing <code>totally-bogus-tenant-xyz</code> sailed through to the password screen. The failure only surfaced <em>after</em> the cashier had typed their credentials and pressed Sign in — by which point those credentials had been POSTed to an unvalidated host.</p>
+  <ul class="plain">
+    <li>The button's label promises a check it does not perform. A cheap <code>GET /api/v1/config</code> (or any reachability probe) would catch the typo before any secret is sent.</li>
+    <li>The email and password fields <b>retain their values</b> when you go back and switch tenants, so the same credentials can be replayed to a second host with one click.</li>
+    <li>The tenant chip truncates (<code>TOTALLY-BOGUS-TENANT-…</code>), so the cashier cannot read back which server they are actually on.</li>
+  </ul>
+</article>
+
+<article>
+  <div class="head">
+    <span class="sev s-med">MED</span>
+    <div>
+      <div class="id">F-06</div>
+      <h3>Choosing “Público (Predeterminada)” does not price at Público</h3>
+    </div>
+  </div>
+
+  <p class="status st-open"><b>NOT CHANGED</b> <span>Deliberately unchanged. The desktop matches the backend exactly here, so "fixing" it client-side would break the parity CLAUDE.md requires. It needs a decision and a matching change on the PHP side — see the note below.</span></p>
+  <p>Público is the tenant's default list and carries no per-product overrides, so it should resolve to base price. Selecting it explicitly instead yields the <em>client's</em> list price:</p>
+  <table>
+    <tr><th>Price list selected</th><th>Net unit</th><th>Which list that actually is</th></tr>
+    <tr><td>Precio General</td><td class="num">245.00</td><td>base price ✓</td></tr>
+    <tr><td><b>Público (Predeterminada)</b></td><td class="num">225.40</td><td><b>Mayoreo</b> — the client's list ✗</td></tr>
+    <tr><td>Contratista</td><td class="num">215.60</td><td>Contratista ✓</td></tr>
+  </table>
+  <p>The backend <code>preview()</code> returns the same 225.40, so the client is faithful and this is <em>not</em> a parity defect. But the fallback chain at <code>pricing_calculator.ts:300–320</code> cannot distinguish “this list has no override for this product” from “no list was chosen”, so an explicit choice is silently overridden by the client's list. Whatever the engine does, a dropdown labelled “Público” that charges Mayoreo prices will be read as a bug by whoever is standing at the counter.</p>
+</article>
+
+<article>
+  <div class="head">
+    <span class="sev s-med">MED</span>
+    <div>
+      <div class="id">F-07</div>
+      <h3>Quantity cannot be typed — only clicked, one at a time</h3>
+    </div>
+  </div>
+
+  <p class="status st-fixed"><b>FIXED &amp; VERIFIED</b> <span>The quantity is a text field. Re-tested: typing 40 in one action priced the line at 66,700.00.</span></p>
+  <p>The cart line renders quantity as a plain <code>&lt;span&gt;</code> between a minus and a plus button. There is no input, no keyboard entry, no multiply, and no way to paste a number.</p>
+  <pre><code>&lt;button aria-label="Disminuir cantidad"&gt;…&lt;/button&gt;
+&lt;span class="px-2 text-xs font-extrabold"&gt;<span class="hl">1</span>&lt;/span&gt;   ← not editable
+&lt;button aria-label="Aumentar cantidad"&gt;…&lt;/button&gt;</code></pre>
+  <p>Selling 240 blocks of concrete — an ordinary order for this tenant's catalogue — takes 239 clicks. Getting to qty 7 during this test already felt wrong.</p>
+</article>
+
+<article>
+  <div class="head">
+    <span class="sev s-med">MED</span>
+    <div>
+      <div class="id">F-08</div>
+      <h3>Stock is only checked at the moment of payment, never while building the cart</h3>
+    </div>
+  </div>
+
+  <p class="status st-fixed"><b>FIXED &amp; VERIFIED</b> <span>Each line shows "Short on stock: 3 left, 40 requested" as it is built, a banner counts the offending lines, and the charge button is disabled until they are fixed.</span></p>
+  <p>The guard itself is sound and fires online <em>and</em> offline — credit where due. The problem is timing. Nothing stops or warns you while the quantity climbs past stock; the card keeps showing <code>Stock: 5</code> unchanged while the cart says 7.</p>
+  <p>The refusal arrives only on pressing Charge:</p>
+  <pre><code>No se puede registrar la factura por falta de inventario.
+Carretilla de construcción: disponibles 5, solicitados 7.</code></pre>
+  <p>By then the cashier has quoted a total and taken the customer's cash. The information needed to avoid that was on screen the whole time — it just was not used until the last possible instant.</p>
+</article>
+
+<article>
+  <div class="head">
+    <span class="sev s-med">MED</span>
+    <div>
+      <div class="id">F-09</div>
+      <h3>An in-progress cart is lost on reload, and on one stray click in the header</h3>
+    </div>
+  </div>
+
+  <p class="status st-fixed"><b>FIXED &amp; VERIFIED</b> <span>The cart is written to Dexie and restored on start. Re-tested: a L777.63 cart with its client and price list survived a full reload. Leaving via the register chip or logout now asks first.</span></p>
+  <p>The cart lives only in React state. Two easy ways to lose it:</p>
+  <ul class="plain">
+    <li><b>Reload / app restart.</b> A cart of L 777.63 was gone after <code>location.reload()</code>. The session itself restores fine — token, store, register waiver and config are all still in Dexie — but the basket is not persisted alongside them. For a desktop app that will be force-quit, updated and crash-restarted on a shop counter, that is a sale re-rung from scratch.</li>
+    <li><b>The register chip.</b> Clicking “Caja 1 · Cambiar” in the header drops straight back to terminal setup and discards the cart with no confirmation. A 6-line cart worth L 9,204.60 vanished this way. The chip looks like a status label, and it sits one inch from the sync button.</li>
+  </ul>
+  <p class="why">A held-cart feature exists (<code>heldCarts</code> in <code>syncState</code>) but it is manual and opt-in, so it does not help with either case.</p>
+</article>
+
+<article>
+  <div class="head">
+    <span class="sev s-med">MED</span>
+    <div>
+      <div class="id">F-10</div>
+      <h3>Product search is accent-sensitive, in a Spanish-language POS</h3>
+    </div>
+  </div>
+
+  <p class="status st-fixed"><b>FIXED &amp; VERIFIED</b> <span>Tokens and queries are both accent-folded, with a schema bump to re-index terminals that already synced. Re-tested: "lamina" returns both Lámina products, and "ferreteria" finds Ferretería La Esperanza.</span></p>
+  <table>
+    <tr><th>Typed</th><th>Results</th></tr>
+    <tr><td class="num">lámina</td><td>2 — ZIN-26-12, ZIN-28-10</td></tr>
+    <tr><td class="num">lamina</td><td><b>0 — “No products found”</b></td></tr>
+  </table>
+  <p><code>searchTokens()</code> in <code>lib/search_tokens.ts</code> lowercases and splits on non-alphanumerics but never strips diacritics, so an accented product is only findable by someone who types the accent. Cashiers working a keypad under time pressure do not. A <code>normalize('NFD')</code> pass on both the stored tokens and the query would close it.</p>
+  <p class="why">Worth checking the same tokens for <code>ñ</code> and for clients as well as products — the same helper feeds both.</p>
+</article>
+
+<h2 class="sec">Low</h2>
+
+<article>
+  <div class="head">
+    <span class="sev s-low">LOW</span>
+    <div>
+      <div class="id">F-11</div>
+      <h3>The layout breaks at common POS screen sizes</h3>
+    </div>
+  </div>
+
+  <p class="status st-fixed"><b>FIXED &amp; VERIFIED</b> <span>The amount due and the charge button are pinned; only the payment channels scroll. Re-tested at 800×600, 1024×640 and 1440×900 — nothing clipped, nothing overlapping.</span></p>
+  <p>The checkout column has no viewport budget below roughly 720px of height.</p>
+  <ul class="plain">
+    <li><b>1024 × 640</b> — the payment-method buttons fall below the fold. Scrolling to reach them pushes Subtotal and Total Factura out of view, so the cashier picks a payment channel without the amount visible.</li>
+    <li><b>800 × 600</b> — the totals block disappears entirely and the floating “Pay &amp; Print Receipt” button <b>overlaps</b> the payment-method grid, covering “Tarjeta de débito” and “Otro”. The price-list dropdown clips to “Mayo…”.</li>
+  </ul>
+  <p>Both are standard resolutions for the small panel PCs this kind of terminal runs on.</p>
+</article>
+
+<article>
+  <div class="head">
+    <span class="sev s-low">LOW</span>
+    <div>
+      <div class="id">F-12</div>
+      <h3>The connection badge reads “Online” while the server is unreachable</h3>
+    </div>
+  </div>
+
+  <p class="status st-fixed"><b>FIXED &amp; VERIFIED</b> <span>The badge reads the last sync verdict, not just the interface. Re-tested: pointing at a dead port turns it amber "No server", and it returns to green once the real server answers.</span></p>
+  <p>Pointing Server Address at a dead port (<code>http://127.0.0.1:9</code>) and saving leaves the header badge green and reading <b>Online</b>. Sales queue locally and a red count appears on Sync Cloud, so the state is recoverable — but the one indicator a cashier is trained to glance at is reporting on <code>navigator.onLine</code>, which only says the machine has a network, not that the till can reach its backend.</p>
+  <p class="why">Credit where due: the offline path itself is solid. A sale rung with the server down was written locally with a provisional id, survived, and synced cleanly once the address was restored — stock and totals reconciled correctly.</p>
+</article>
+
+<article>
+  <div class="head">
+    <span class="sev s-low">LOW</span>
+    <div>
+      <div class="id">F-13</div>
+      <h3>Hardcoded strings leak past i18n in both directions</h3>
+    </div>
+  </div>
+
+  <p class="status st-fixed"><b>FIXED &amp; VERIFIED</b> <span>All five strings go through <code>t()</code> with both locales added. Re-tested in English: "per unit", "Select a client", "(Default)", "Lists", "Price List Prices".</span></p>
+  <p>The <code>en</code> and <code>es</code> dictionaries in <code>lib/i18n.ts</code> are complete — 416 keys each, no gaps in either direction, and every key referenced in the source resolves. The leaks are strings that never went through <code>t()</code> at all:</p>
+  <table>
+    <tr><th>String</th><th>Where</th><th>Shows up as</th></tr>
+    <tr><td class="num">/ unit</td><td>POS.tsx:2548</td><td>English inside the Spanish cart</td></tr>
+    <tr><td class="num">Walk-in Customer</td><td>POS.tsx:832, 2411</td><td>English inside the Spanish UI</td></tr>
+    <tr><td class="num">(Predeterminada)</td><td>POS.tsx:2518</td><td>Spanish inside the English price list</td></tr>
+    <tr><td class="num">Listas</td><td>POS.tsx:3807</td><td>Spanish inside English Terminal Settings</td></tr>
+    <tr><td class="num">Precios por Lista</td><td>POS.tsx:3020, 3811</td><td>Spanish inside English Terminal Settings</td></tr>
+  </table>
+  <p class="why">Payment-method labels staying Spanish in the English UI is <em>correct</em> — those are API-owned labels from the tenant config, exactly as <code>AGENTS.md</code> requires. Not a defect.</p>
+</article>
+
+<h2 class="sec">Held up under pressure</h2>
+
+<article>
+  <div class="head">
+    <span class="sev s-ok">PASS</span>
+    <div>
+      <div class="id">—</div>
+      <h3>Things I tried to break and could not</h3>
+    </div>
+  </div>
+  <p>Recording these so they do not get "fixed" by accident, and so the list above is read as what it is — a set of specific defects in an app that is mostly behaving.</p>
+  <ul class="plain">
+    <li><b>Underpayment is refused.</b> Cash received below the total disables the charge button and shows “El efectivo recibido no cubre el total.”</li>
+    <li><b>Change is computed correctly.</b> L 12,000.00 against L 11,954.25 returned exactly 45.75.</li>
+    <li><b>Stock is enforced offline too</b>, with the same message and the same numbers as online.</li>
+    <li><b>The offline queue works.</b> Sale rung against a dead server, stored with a local id, synced correctly on reconnect with stock adjusting to match.</li>
+    <li><b>The discount approval threshold is honoured.</b> <code>predefined_discount_rates</code> is filtered against <code>discount_approval_threshold</code> unless the user holds <code>invoices:apply_deep_discount</code> — correct behaviour, correctly driven by the API.</li>
+    <li><b>Pricing matches the backend exactly.</b> Every cart total checked against <code>POST /invoices/preview</code> agreed to the cent, across three price lists. The port in <code>pricing_calculator.ts</code> is doing its job.</li>
+    <li><b>Clearing the store selection is handled.</b> Choosing the blank “Seleccione una tienda” option degrades to a prompt rather than firing a request with an empty id.</li>
+    <li><b>An empty cart cannot be charged.</b> The button is a no-op at 0.00.</li>
+    <li><b>Register hand-off is guarded.</b> A register held by another cashier blocks the terminal and only a user with <code>cash_management:close_other_session</code> is offered the override.</li>
+  </ul>
+</article>
+
+<h2 class="sec">The one left open</h2>
+
+<article>
+  <div class="head">
+    <span class="sev s-med">OPEN</span>
+    <div><div class="id">F-06</div><h3>Why the price-list fallback was not touched</h3></div>
+  </div>
+  <p>Selecting “Público (Predeterminada)” still charges the client's own list price when Público has no override for that product. That reads as a bug at the counter, and it is — but it is a bug the desktop and the backend share exactly.</p>
+  <p>CLAUDE.md is explicit that <code>pricing_calculator.ts</code> is a port of the Laravel pricing logic and that the two must change together, because the sync endpoint stores whatever the client computes. Changing the fallback chain here alone would make every till disagree with the web app and with invoices already issued. Changing both would reprice existing tenants — a product decision, not a QA fix.</p>
+  <p class="why">What <em>is</em> fixed is the part that was purely a display defect: after F-02, the card and the cart agree, so whatever the engine decides, the cashier now sees the price that will actually be charged. Deciding the fallback itself needs the PHP side in the same change — <code>ConditionEvaluatorTest</code> and <code>PricingParityTest</code> are where the backend pins it.</p>
+</article>
+
+<h2 class="sec">What the fixes cover</h2>
+
+<article>
+  <div class="head">
+    <span class="sev s-crit">1</span>
+    <div><div class="id">F-01</div><h3>Disable the charge button while a sale is in flight, and send an idempotency key</h3></div>
+  </div>
+  <p>This one is duplicating real money today. The <code>client_uuid</code> pattern already used by <code>openRegister()</code> is the model — the server can then collapse a retry instead of trusting the client to click once.</p>
+</article>
+
+<article>
+  <div class="head">
+    <span class="sev s-high">2</span>
+    <div><div class="id">F-02 · F-03</div><h3>Make one pricing path, and stop inventing a default client</h3></div>
+  </div>
+  <p>F-02 is a one-argument fix in spirit: the grid should ask the calculator the same question the cart asks. F-03 wants a real walk-in client from the API, or an explicit empty selection — not <code>'c-1'</code> and not <code>clients[0]</code>.</p>
+</article>
+
+<article>
+  <div class="head">
+    <span class="sev s-high">3</span>
+    <div><div class="id">F-04</div><h3>Give terminal setup an exit that is always reachable</h3></div>
+  </div>
+  <p>The “sell without a register” fallback should not be conditional on there being zero open registers. Any state where all four branches refuse needs to degrade to something the cashier can act on.</p>
+</article>
+
+<footer class="page">
+  <p>Quality gate after the fixes: <code>npx tsc --noEmit</code> clean, <code>npm run lint</code> unchanged at 16 pre-existing warnings and no errors, <code>npm test</code> 148 passing (up from 142 — new coverage for accent folding and for card/cart price agreement).</p>
+  <p>Nothing under <code>src-tauri/</code> was touched. Changes are in <code>POS.tsx</code>, <code>Login.tsx</code>, <code>RegisterSetup.tsx</code>, <code>db.ts</code>, <code>search_tokens.ts</code> and <code>i18n.ts</code>, plus tests. The Dexie schema moves to v9 to re-index search tokens on terminals that have already synced.</p>
+  <p>Data left behind on the demo tenant: invoices <code>FA-2026-0012</code> and <code>FA-2026-0013</code> (the F-01 duplicates from before the fix, L 1,949.25 each), test sales <code>FA-2026-0014</code> and <code>FA-2026-0015</code>, and CAJA-1's deposit account set to <code>1110 Caja</code>.</p>
+</footer>
+
+</div>
+</body>
+</html>

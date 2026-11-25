@@ -1,0 +1,13 @@
+{
+  "step": 4,
+  "cart": {
+    "client": "Alan Jobel Escobar Vasquez (782509ad-6fc8-4f95-8ad2-2a8371b3d616)",
+    "price_list": null,
+    "items": [{ "sku": "142-12-0000", "name": "Arandela de presión 3/8 chrome", "product_id": "0393c697-a0c3-4568-956d-fb660a343afc", "quantity": 1 }]
+  },
+  "till": { "gross_subtotal": 1.74, "subtotal": 1.39, "discount": 0.35, "tax_amount": 0.21, "total": 1.60 },
+  "preview": { "gross_subtotal": 1.74, "subtotal": 1.39, "discount": 0.35, "tax_amount": 0.21, "total": 1.60 },
+  "applied_rules_server": ["NOVIEMBRE discount_percent 20 => 0.3478"],
+  "verdict": "MATCH (1) == (2). Stored row (3) and web document (4) still to compare.",
+  "notes": "base_price 1.7391 net, ISV 15% tax-inclusive, displayed shelf price 2.00. Below-cost floor active (deep_discount false); cost 0.40 so the floor is not reached."
+}
