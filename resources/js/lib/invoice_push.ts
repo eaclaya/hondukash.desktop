@@ -1,3 +1,4 @@
+import { CASH, CREDIT, dueDateFor, type PaymentType } from './credit';
 import { settledLineTotal, settledSubtotal } from './money';
 import { canonicalPaymentMethod } from './payments';
 import { localIssueDate } from './issue_date';
@@ -20,17 +21,23 @@ import type { PendingInvoice } from './db';
  *   pays that (`ASS:1545`); a figure sent from here is measured against the
  *   settled one and refused as an over-payment beyond 0.01, which rolls the
  *   whole sale back as `rejected` — not retryable — over a cent of drift.
+ *
+ * A third is the term. `payment_type` says when the customer pays and the
+ * payment method says what they pay with; the server's method list has no
+ * `credit` in it, so the two are sent as what they are and the due date is
+ * derived from the term rather than stored beside it.
  */
 export function pushedInvoicePayload(invoice: PendingInvoice): Record<string, unknown> {
   const issueDate = localIssueDate(invoice.created_at);
+  const paymentType = pushedPaymentType(invoice);
 
   return {
     id: invoice.id,
     client_uuid: invoice.id,
     client_id: invoice.client_id,
-    payment_type: invoice.payment_method?.toLowerCase() === 'credit' ? 'credit' : 'cash',
+    payment_type: paymentType,
     issue_date: issueDate,
-    due_date: issueDate,
+    due_date: dueDateFor(issueDate, paymentType, invoice.credit_days ?? null),
     subtotal: settledSubtotal(invoice.total, invoice.tax_amount),
     tax_amount: invoice.tax_amount,
     discount_amount: invoice.discount_amount,
@@ -82,4 +89,20 @@ function pushedLine(item: PendingInvoice['items'][number]): Record<string, unkno
     manual_discount_value: Number((item as any).manual_discount_value ?? 0),
     total: item.total ?? settledLineTotal(item.price, item.quantity, itemDiscount, item.tax_amount),
   };
+}
+
+/**
+ * The term a queued sale is pushed on.
+ *
+ * A sale carrying `credit` but no usable term cannot be sent as credit: the
+ * push reads the days back out of the dates, so an issue date equal to the due
+ * date is refused `credit_days_invalid` and the refusal is not retryable, which
+ * spends the sale. It goes as the cash sale it was rung as instead — unpaid,
+ * which `/sync/pending-collections` offers to a cashier — and leaves the term
+ * for someone to set on the document. That is the case for a sale queued by a
+ * build older than terms at the counter, where `payment_type` is absent and the
+ * tender was the only thing the old payload had to go on.
+ */
+function pushedPaymentType(invoice: PendingInvoice): PaymentType {
+  return invoice.payment_type === CREDIT && Number(invoice.credit_days ?? 0) > 0 ? CREDIT : CASH;
 }

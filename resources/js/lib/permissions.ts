@@ -11,6 +11,8 @@ export const ADD_PAYMENT = 'invoices:add_payment';
 export const APPLY_DISCOUNT = 'invoices:apply_discount';
 export const APPLY_DEEP_DISCOUNT = 'invoices:apply_deep_discount';
 export const SELL_BELOW_COST = 'invoices:sell_below_cost';
+export const SET_PAYMENT_TYPE = 'invoices:set_payment_type';
+export const SET_CREDIT_DAYS = 'invoices:set_credit_days';
 
 /** The role the server opens every gate for, whatever its permission array says. */
 const SUPERADMIN = 'Superadmin';
@@ -100,3 +102,22 @@ export const mayDeepDiscount = (held: PermissionSet): boolean => held.holds(APPL
  * its own, so whatever the floor lets through here is stored.
  */
 export const maySellBelowCost = (held: PermissionSet): boolean => held.holds(SELL_BELOW_COST);
+
+/**
+ * Whether the user may decide *when* the customer pays.
+ *
+ * The first of the seven checks the push runs on a credit sale
+ * (`ASS::assertPushedCreditIsAllowed`): without this right the whole document
+ * is refused `rejected` — not retryable, with the receipt already printed — so
+ * a terminal that cannot establish the right offers cash terms only.
+ */
+export const mayChoosePaymentType = (held: PermissionSet): boolean => held.holds(SET_PAYMENT_TYPE);
+
+/**
+ * Whether the user may depart from the company's default credit term.
+ *
+ * The right gates the *term*, not credit itself: without it the server holds
+ * the sale to `CreditSettings::defaultTerm()` and refuses any other number of
+ * days, so the terminal offers that one term and nothing else.
+ */
+export const mayChooseCreditDays = (held: PermissionSet): boolean => held.holds(SET_CREDIT_DAYS);

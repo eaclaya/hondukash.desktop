@@ -4,7 +4,8 @@ What the desktop till does today, measured against
 [`docs/checkout-contract.md`](checkout-contract.md) (web repo
 `fix/checkout-parity` on main `9bc836de`, 2026-11-23). Audited 2026-11-24
 against branch `fix/till-web-parity`. Phase 3 (A1, A2, A3, D3, D4, P7, W4)
-closed 2026-11-25; A5 was found while closing A3.
+closed 2026-11-25; A5 was found while closing A3. Phase 4 (C1–C5) closed
+2026-11-25; C6 was found while closing them.
 
 Section numbers in the **Contract** column are the part and section of that
 document (`C §2.2` = Part C, section 2.2).
@@ -44,15 +45,21 @@ Deliberately **not** replicated, and no action needed: price-list
 reconciliation on save (`C §1.4`, web only), and the frontend fallback totals in
 `utils.ts` the contract explicitly says not to port (`F7`).
 
-## 2. Credit: the till cannot sell on terms
+## 2. Credit: selling on terms
 
 | # | Gap | Contract | Today | Severity |
 |---|---|---|---|---|
-| C1 | `payment_type` is derived from the tender. | `D §1.2` | `useSync.ts:719`: `payment_method.toLowerCase() === 'credit' ? 'credit' : 'cash'`. `payment_type` is a term (pay now / pay later); the tender is the payment `method`, and the server's method list (`cash, bank_transfer, check, credit_card, debit_card, other`) has no `credit` in it. Every till sale is therefore `cash`, whatever the customer agreed. | Missing capability |
-| C2 | `due_date` is always the issue date. | `D §2.5` | `useSync.ts:721`. The push counts credit days from `issue_date` to `due_date`; zero days is refused `credit_days_invalid` (`rejected`). Harmless while C1 keeps every sale cash, and the first thing that breaks when credit is added. | **Refused at sync** |
-| C3 | None of the seven credit checks runs locally. | `B §6.2`, `B §10.4`, `D §2.5`, `E §3.7` | The till reads no part of `config.invoices.credit`. The server refuses, in order: no `invoices:set_payment_type`; a typed `client_name`; days missing/unparseable/< 1/not in `terms`; days ≠ `default` without `invoices:set_credit_days`; `credit_allowed` false while `requiresAuthorization`; client without phone or address; `total − availableCredit > 0.01`. Each is `rejected` and not retryable. | **Refused at sync** |
-| C4 | `LocalClient` carries none of the credit standing the feed sends. | `B §9`, `E §3.3` | `/sync/clients` sends `credit_limit`, `credit_allowed`, `parent_id`, `phone`, `address`, `balance`, `is_walk_in`, `is_preselected`. The pull stores rows verbatim (`synced_rows.ts:18`), so the data is already in Dexie — but `LocalClient` (`db.ts:36`) declares none of it and nothing reads it. A contact's rules come from its parent (`parent_id`), which no code resolves. | Missing capability |
-| C5 | No credit limit estimate at the counter. | `B §10.4.6` | Blocking `total > credit_limit − balance` (null, 0 or negative = unlimited) on the billing client is what lets the cashier hear "no" before the customer leaves. The server still re-checks against outstanding invoices at sync. | **Refused at sync** |
+| C1 | `payment_type` was derived from the tender. | `D §1.2` | Fixed: the term is its own choice on the sale (`credit.ts`, `POS.tsx`) and the tender stays the payment method, as the contract separates them. A sale stores `payment_type` and `credit_days`; `invoice_push.ts` sends the term and derives the due date from it. A sale queued by an older build carries no term and is pushed as the cash sale it was rung as. | **Closed** |
+| C2 | `due_date` was always the issue date. | `D §2.5` | Fixed: `dueDateFor()` is the only source of both dates — cash is due on the issue date, credit on issue + days — so the term and the date cannot disagree. Pinned by the round trip through `creditDaysBetween()`, which is the arithmetic `AppSyncService::pushedCreditDays` does to read the term back. | **Closed** |
+| C3 | None of the seven credit checks ran locally. | `B §6.2`, `B §10.4`, `D §2.5`, `E §3.7` | Fixed: `creditSaleRefusal()` runs all seven in the server's own order, so the cashier reads the message a sync would have given; each refusal is named after its `APushedSaleFollowsTheWebsRulesTest` case. Two of them are conditional on `$postsNow` — the authorisation and the limit are left to a later step when the invoice type defers the account posting, read from `account_at_creation` in `config.invoices.types` (one place, `postsToAccountNow()`, for D1 to pass a chosen type to). `CreditSettings::accepts(0)` returning true is mirrored, with the `$days < 1` guard ahead of it doing the refusing. | **Closed** |
+| C4 | `LocalClient` carried none of the credit standing the feed sends. | `B §9`, `E §3.3` | Fixed: `credit_limit`, `credit_allowed`, `parent_id`, `balance`, `address`, `is_walk_in` and `is_preselected` are declared, and `billingClientFor()` resolves a contact's credit through its parent as `Client::getBillingClient()` does, while the phone and address checked stay the contact's own. The feed reads `address` straight off the column with no cast, so it arrives as the stored JSON string and is parsed as either shape. | **Closed** |
+| C5 | No credit limit estimate at the counter. | `B §10.4.6` | Fixed: `availableCreditEstimate()` blocks `total − (credit_limit − balance) > 0.01` on the billing client, with null, zero or negative read as no limit. The screen says the figure is an estimate, because `Client::availableCredit()` recomputes it from unpaid credit invoices at sync and can still refuse. | **Closed** |
+| C6 | A credit receipt does not say when the balance is due. | `D §7.1` | The receipt prints the paid/balance pair for any sale the till took no money for (`receipt.ts:257`), so a credit sale's balance is on the paper, but the due date the customer agreed to is not. The document is correct on the server either way; this is what the customer goes home with. | Divergence |
+
+Financed credits — prima, installments, approval — stay **out of scope**: a
+web-only workflow with no `/api/v1` route (`D §5.1`). A financed sale begins as
+the ordinary `payment_type = credit` invoice this section now builds, and the
+schedule is attached later on the web.
 
 ## 3. Counter sales and the walk-in client
 

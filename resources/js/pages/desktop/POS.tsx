@@ -10,9 +10,15 @@ import { changeFor } from '../../lib/collections';
 import { cents } from '../../lib/money';
 import { canModifyLocally } from '../../lib/sync_retry';
 import {
-  mayCreateInvoice, mayCreateQuote, mayDeepDiscount, mayDiscount, maySellBelowCost, mayTakePayment,
-  readPermissions,
+  mayChooseCreditDays, mayCreateInvoice, mayCreateQuote, mayDeepDiscount, mayDiscount, maySellBelowCost,
+  mayTakePayment, readPermissions,
 } from '../../lib/permissions';
+import {
+  CASH, CREDIT, availableCreditEstimate, billingClientFor, creditRefusalMessage, creditSaleRefusal,
+  dueDateFor, mayOfferCredit, mayTypeAnyCreditDay, offeredCreditDays, postsToAccountNow, readCreditTerms,
+  type PaymentType,
+} from '../../lib/credit';
+import { localIssueDate } from '../../lib/issue_date';
 import { linesOverDiscountThreshold, typedDiscountCeiling } from '../../lib/line_discounts';
 import { awaitsApproval } from '../../lib/client_approval';
 import { nowIso } from '../../lib/clock';
@@ -238,6 +244,10 @@ export default function DesktopPOS() {
     return saleKeyRef.current;
   };
   const [paymentMethod, setPaymentMethod] = useState<string>('');
+  // When the customer pays, which the tender cannot say: the server's payment
+  // methods carry no `credit`, so the term is its own choice on the sale.
+  const [paymentType, setPaymentType] = useState<PaymentType>(CASH);
+  const [creditDays, setCreditDays] = useState<number | null>(null);
   const [checkoutAccountId, setCheckoutAccountId] = useState('');
 
   // The accounts this terminal posts takings to, fixed at login. A register
@@ -1086,12 +1096,22 @@ export default function DesktopPOS() {
       : [],
     [canCollect, paymentConfig, cashAccountId],
   );
+  // The terms the company offers, and whether this seller may sell on them.
+  // Both come from the server: a term the tenant does not offer is refused
+  // `credit_days_invalid` at the push, so an unread config offers cash only.
+  const creditTerms = useMemo(() => readCreditTerms(appConfig), [appConfig]);
+  const creditOffered = mayOfferCredit(creditTerms, heldPermissions);
+  const offeredTerms = offeredCreditDays(creditTerms, heldPermissions);
+  const creditDaysAreOpen = mayTypeAnyCreditDay(creditTerms, heldPermissions);
+  const isCreditSale = paymentType === CREDIT && creditOffered;
   // Whether this sale is one the till collects on. Decided by the right alone,
   // never by whether a usable account happens to be configured: an empty method
   // list is a misconfiguration the checkout must refuse, not a reason to record
   // the sale unpaid and leave the cash outside any register session. Unread
   // permissions read as collecting, so the refusal stands until they arrive.
-  const takingPayment = !permissionsKnown || canCollect;
+  // A credit sale takes no money now whatever the seller may collect: the
+  // balance is owed on the document until its due date.
+  const takingPayment = !isCreditSale && (!permissionsKnown || canCollect);
   const selectedPaymentMethod = availablePaymentMethods.find(method => method.value === paymentMethod);
   const selectedAccountId = paymentMethod === paymentConfig.cash_method ? cashAccountId : checkoutAccountId;
   const isCashSale = Boolean(paymentConfig.cash_method) && paymentMethod === paymentConfig.cash_method;
@@ -1241,15 +1261,68 @@ export default function DesktopPOS() {
 
   const billingClientAwaitsApproval = awaitsApproval(clients.find(client => client.id === selectedClientId));
 
+  // The client being billed and the one whose credit it spends. A contact buys
+  // on its parent's credit (`Client::getBillingClient`), and the parent is read
+  // from Dexie rather than from the search results, which need not contain it.
+  const creditClient = useLiveQuery(
+    async () => selectedClientId ? (await db.clients.get(selectedClientId)) ?? null : null,
+    [selectedClientId],
+    null,
+  );
+  const creditParent = useLiveQuery(
+    async () => creditClient?.parent_id ? (await db.clients.get(creditClient.parent_id)) ?? null : null,
+    [creditClient?.parent_id],
+    null,
+  );
+  const creditBillingClient = billingClientFor(creditClient, creditParent);
+  const creditAvailable = availableCreditEstimate(creditBillingClient);
+  const creditDueDate = dueDateFor(localIssueDate(nowIso()), paymentType, creditDays);
+  // The refusal a sync would answer with, in the server's own order. Read off
+  // the chosen term rather than off `isCreditSale`, so a right withdrawn
+  // mid-shift shows the reason the push would give instead of quietly
+  // re-terming the sale.
+  const creditRefusal = paymentType === CREDIT
+    ? creditSaleRefusal({
+        terms: creditTerms,
+        held: heldPermissions,
+        client: creditClient,
+        billingClient: creditBillingClient,
+        days: creditDays,
+        total: totals.total,
+        postsNow: postsToAccountNow(appConfig),
+      })
+    : null;
+
+  // The term follows what the company offers and what this seller may choose:
+  // credit withdrawn puts the sale back on cash, and a term that is no longer
+  // on offer falls back to the default the server would hold them to.
+  useEffect(() => {
+    if (!mayOfferCredit(creditTerms, heldPermissions)) {
+      setPaymentType(CASH);
+      setCreditDays(null);
+      return;
+    }
+
+    const offered = offeredCreditDays(creditTerms, heldPermissions);
+    const anyDay = mayTypeAnyCreditDay(creditTerms, heldPermissions);
+
+    setCreditDays(current => current !== null && (anyDay || offered.includes(current))
+      ? current
+      : creditTerms.defaultTerm);
+  }, [creditTerms, heldPermissions]);
+
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     return registerTill({
       setCart, setSelectedClientId, setSelectedPriceListId, setPaymentMethod,
       setCheckoutAccountId, setCashTendered, setSellerId, setEditingInvoiceId,
+      setPaymentType, setCreditDays,
       submit: handleCheckoutSubmit,
       discountType,
       state: () => ({ cart, selectedClientId, selectedPriceListId, paymentMethod,
-        checkoutAccountId, cashTendered, editingInvoiceId, isOnline, totals }),
+        checkoutAccountId, cashTendered, editingInvoiceId, isOnline, totals,
+        paymentType, creditDays, creditDueDate, creditOffered, offeredTerms, creditAvailable,
+        creditRefusal }),
     });
   });
 
@@ -1374,6 +1447,7 @@ export default function DesktopPOS() {
   const resetCart = () => {
     setCart([]);
     setCashTendered('');
+    setPaymentType(CASH);
     priceListTouchedRef.current = false;
     saleKeyRef.current = null;
   };
@@ -1408,6 +1482,8 @@ export default function DesktopPOS() {
     })));
     setSelectedClientId(invoice.client_id);
     setPaymentMethod(canonicalPaymentMethod(invoice.payment_method));
+    setPaymentType(invoice.payment_type === CREDIT ? CREDIT : CASH);
+    setCreditDays(invoice.credit_days ?? null);
     setCheckoutAccountId(invoice.payment_account_id || '');
     setEditingInvoiceId(invoice.id);
     setSelectedInvoiceDetails(null);
@@ -1918,6 +1994,10 @@ export default function DesktopPOS() {
       setToast({ message: t('discountThresholdBlocked', { count: overDiscountedLines.length }), type: 'error' });
       return;
     }
+    if (creditRefusal) {
+      setToast({ message: creditRefusalMessage(creditRefusal, t), type: 'error' });
+      return;
+    }
     if (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) {
       setToast({ message: t('paymentSelectionRequired'), type: 'error' });
       return;
@@ -1974,6 +2054,8 @@ export default function DesktopPOS() {
         discount_amount: totals.discountAmount,
         price_list_id: selectedPriceListId || null,
         payment_method: takingPayment ? paymentMethod : '',
+        payment_type: isCreditSale ? CREDIT : CASH,
+        credit_days: isCreditSale ? creditDays : null,
         // No account is what makes the push omit the `payment` object, which is
         // how an unpaid sale reaches `/sync/pending-collections` for a cashier
         // to collect.
@@ -3110,10 +3192,82 @@ export default function DesktopPOS() {
                     <p role="status" className="text-[11px] text-amber-700 dark:text-amber-400">{t('registerNoneCashDisabled')}</p>
                   )}
 
+                  {/* When the customer pays. Offered only where the company has
+                      terms and the seller holds `invoices:set_payment_type`;
+                      everyone else sells on cash terms, as the push would. */}
+                  {creditOffered && (
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('paymentTermLabel')}</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {([CASH, CREDIT] as PaymentType[]).map(term => (
+                        <button
+                          key={term}
+                          onClick={() => setPaymentType(term)}
+                          className={`py-2 px-1 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition cursor-pointer ${paymentType === term
+                            ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950'
+                            : 'bg-white border-zinc-200 text-zinc-500 dark:bg-zinc-900 dark:border-zinc-800'}`}
+                        >
+                          {term === CASH ? <Wallet className="w-3.5 h-3.5" /> : <Clock3 className="w-3.5 h-3.5" />}
+                          {term === CASH ? t('paymentTermCash') : t('paymentTermCredit')}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  )}
+
+                  {isCreditSale && (
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      {t('creditDaysLabel')}
+                    </label>
+                    {creditDaysAreOpen ? (
+                      <input
+                        type="number"
+                        min="1"
+                        max={creditTerms.maxTerm ?? undefined}
+                        step="1"
+                        inputMode="numeric"
+                        value={creditDays ?? ''}
+                        onChange={event => setCreditDays(event.target.value === '' ? null : Number(event.target.value))}
+                        className="w-full rounded-lg border border-zinc-300 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-sm"
+                      />
+                    ) : (
+                      <select
+                        value={creditDays ?? ''}
+                        disabled={offeredTerms.length <= 1}
+                        onChange={event => setCreditDays(event.target.value === '' ? null : Number(event.target.value))}
+                        className="w-full rounded-lg border border-zinc-300 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-xs font-medium disabled:opacity-70"
+                      >
+                        {offeredTerms.map(days => (
+                          <option key={days} value={days}>{t('creditDaysOption', { days })}</option>
+                        ))}
+                      </select>
+                    )}
+                    <span className="text-[11px] font-bold text-zinc-700 dark:text-zinc-300">{t('creditDueDate', { date: creditDueDate })}</span>
+                    {permissionsKnown && !mayChooseCreditDays(heldPermissions) && creditTerms.defaultTerm !== null && (
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{t('creditDaysHeldToDefault', { days: creditTerms.defaultTerm })}</span>
+                    )}
+                    {creditClient && creditBillingClient && creditBillingClient.id !== creditClient.id && (
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400">{t('creditBilledToParent', { client: creditBillingClient.name ?? '' })}</span>
+                    )}
+                    <p role="status" className="rounded-xl border border-sky-300 dark:border-sky-900 bg-sky-50 dark:bg-sky-950/40 px-3 py-2 text-[11px] font-bold text-sky-800 dark:text-sky-300">
+                      {t('creditSaleUnpaidNotice', { date: creditDueDate })}
+                    </p>
+                    {/* The server settles the limit against unpaid invoices at
+                        sync, not against the balance this terminal synced, so
+                        the figure is an estimate and says so. */}
+                    <p role="status" className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {creditAvailable === null
+                        ? t('creditLimitNone')
+                        : t('creditLimitEstimate', { available: creditAvailable.toFixed(2) })}
+                    </p>
+                  </div>
+                  )}
+
                   {/* Payment Mode Selector — only for a user who may take the
                       money and has somewhere to put it. Without either, the
                       sale is recorded unpaid and collected later. */}
-                  {!takingPayment && (
+                  {!takingPayment && !isCreditSale && (
                     <p role="status" className="rounded-xl border border-sky-300 dark:border-sky-900 bg-sky-50 dark:bg-sky-950/40 px-3 py-2 text-[11px] font-bold text-sky-800 dark:text-sky-300">
                       {t('saleUnpaidNoPermission')}
                     </p>
@@ -3143,7 +3297,7 @@ export default function DesktopPOS() {
                   )}
 
 
-                  {selectedPaymentMethod && paymentMethod !== paymentConfig.cash_method && (
+                  {takingPayment && selectedPaymentMethod && paymentMethod !== paymentConfig.cash_method && (
                     <label className="flex flex-col gap-2 text-xs text-zinc-500">
                       {t('checkoutDepositAccount')}
                       <select value={checkoutAccountId} onChange={event => setCheckoutAccountId(event.target.value)} className="w-full rounded-lg border border-zinc-300 bg-white p-2 dark:bg-zinc-900">
@@ -3221,9 +3375,15 @@ export default function DesktopPOS() {
                         <span>{t('discountThresholdBlocked', { count: overDiscountedLines.length })}</span>
                       </div>
                     )}
+                    {creditRefusal && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{creditRefusalMessage(creditRefusal, t)}</span>
+                      </div>
+                    )}
                     <button
                       onClick={handleCheckoutSubmit}
-                      disabled={checkoutBusy || cart.length === 0 || !canSellHere || !selectedClientId || billingClientAwaitsApproval || overstockedLines.length > 0 || overDiscountedLines.length > 0 || catalogIsForAnotherStore || totals.failed || (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) || (takingPayment && isCashSale && changeFor(totals.total, cashTendered) === null)}
+                      disabled={checkoutBusy || cart.length === 0 || !canSellHere || !selectedClientId || billingClientAwaitsApproval || overstockedLines.length > 0 || overDiscountedLines.length > 0 || catalogIsForAnotherStore || totals.failed || creditRefusal !== null || (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) || (takingPayment && isCashSale && changeFor(totals.total, cashTendered) === null)}
                       className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
                     >
                       {checkoutBusy ? (

@@ -57,6 +57,34 @@ describe('the sale this terminal pushes', () => {
       .toMatchObject({ payment_type: 'cash', total: 1250 });
   });
 
+  /**
+   * `payment_type` is when the customer pays and the method is what they pay
+   * with; the server's method list has no `credit` in it. Inferring the term
+   * from the tender made every sale a cash sale however it was agreed.
+   */
+  it('sends the term the sale was agreed on, not the tender it was paid with', () => {
+    expect(pushedInvoicePayload(sale({ payment_type: 'credit', credit_days: 30, payment_account_id: null, payment_method: '' })))
+      .toMatchObject({ payment_type: 'credit', issue_date: '2026-11-24', due_date: '2026-12-24' });
+    expect(pushedInvoicePayload(sale({ payment_type: 'cash', payment_method: 'credit_card' })))
+      .toMatchObject({ payment_type: 'cash', issue_date: '2026-11-24', due_date: '2026-11-24' });
+  });
+
+  /**
+   * The push reads the days back out of the dates, so a credit sale due on its
+   * issue date is refused `credit_days_invalid` — not retryable, with the sale
+   * already rung. A sale queued by a build that had no term goes as the cash
+   * sale it was rung as, which a cashier can still collect.
+   */
+  it('files a credit sale with no usable term as cash, rather than spending it on a refusal', () => {
+    for (const queued of [{}, { credit_days: 0 }, { credit_days: null }]) {
+      expect(pushedInvoicePayload(sale({ payment_type: 'credit', ...queued })))
+        .toMatchObject({ payment_type: 'cash', due_date: '2026-11-24' });
+    }
+
+    expect(pushedInvoicePayload(sale({ payment_method: 'credit' })))
+      .toMatchObject({ payment_type: 'cash', due_date: '2026-11-24' });
+  });
+
   it('translates the payment method identifiers an older build stored', () => {
     expect(pushedInvoicePayload(sale({ payment_method: 'CARD' })).payment)
       .toMatchObject({ method: 'credit_card' });

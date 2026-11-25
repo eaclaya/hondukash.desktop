@@ -57,6 +57,28 @@ export interface LocalClient {
   tags?: string[];
   salesman_id?: string | null;
   salesman_type?: 'user' | 'employee' | null;
+  /**
+   * Where this client stands on credit, as `/sync/clients` sends it.
+   *
+   * The pull has always stored these columns verbatim; nothing declared them,
+   * so nothing could read them and the terminal sold on credit blind. They are
+   * read through `credit.ts`, which resolves the billing client first: a
+   * contact's `credit_allowed`, `credit_limit` and `balance` belong to its
+   * parent (`Client::getBillingClient`), while the phone and the address
+   * checked are the contact's own.
+   *
+   * `address` is selected straight off the column by a query builder that
+   * applies no cast, so it arrives as the stored JSON string rather than as the
+   * object the server's own code sees.
+   */
+  parent_id?: string | null;
+  credit_limit?: number | null;
+  credit_allowed?: boolean | number | null;
+  /** The stored balance column, which is not what the server settles the limit against. */
+  balance?: number | null;
+  address?: unknown;
+  is_walk_in?: boolean | number | null;
+  is_preselected?: boolean | number | null;
 }
 
 export interface LocalCategory {
@@ -176,6 +198,17 @@ export interface PendingInvoice {
     limit_date: string | null;
   } | null;
   payment_method: string;
+  /**
+   * When the customer pays, which is not what they pay with.
+   *
+   * Absent on a sale queued before the terminal could sell on terms; those are
+   * pushed as cash, which is how they were rung. `credit_days` is the term the
+   * due date is derived from at push time, so the date and the term cannot come
+   * apart — a credit sale whose due date equals its issue date is refused
+   * `credit_days_invalid`, and that refusal is not retryable.
+   */
+  payment_type?: 'cash' | 'credit';
+  credit_days?: number | null;
   items: Array<{
     id?: string;
     product_id: string;
