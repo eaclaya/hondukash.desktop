@@ -1841,6 +1841,8 @@ export default function DesktopPOS() {
       heldAt: new Date().toISOString(),
       clientId: selectedClientId,
       clientName: clientsById.get(selectedClientId)?.name ?? null,
+      typedClientName: typedClientName,
+      typedClientTaxId: typedClientTaxId,
       priceListId: selectedPriceListId,
       total: totals.total,
       items: cart.map(item => ({
@@ -1871,6 +1873,8 @@ export default function DesktopPOS() {
       discountValue: item.discountValue ?? undefined,
     })));
     setSelectedClientId(held.clientId);
+    setTypedClientName(typeof held.typedClientName === 'string' ? held.typedClientName : '');
+    setTypedClientTaxId(typeof held.typedClientTaxId === 'string' ? held.typedClientTaxId : '');
     setSelectedPriceListId(held.priceListId || '');
     await db.syncState.put({ key: 'heldCarts', value: heldCarts.filter((h: any) => h.id !== heldId) });
 
@@ -2989,7 +2993,7 @@ export default function DesktopPOS() {
                                     className="flex-1 px-3 py-2 flex flex-col gap-0.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-900 transition cursor-pointer"
                                   >
                                     <span className="text-[11px] font-bold text-zinc-800 dark:text-zinc-200 truncate">
-                                      {held.clientName || t('receiptWalkInCustomer')}
+                                      {held.typedClientName || held.clientName || t('receiptWalkInCustomer')}
                                     </span>
                                     <span className="text-[9px] font-mono text-zinc-500 dark:text-zinc-400">
                                       {held.items.length} · {Number(held.total ?? 0).toFixed(2)} · {new Date(held.heldAt).toLocaleTimeString()}
