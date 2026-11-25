@@ -21,7 +21,7 @@ import {
   mayTypeAnyCreditDay, offeredCreditDays, postsToAccountNow, readCreditTerms, reservedCredit,
   spendableCredit, type PaymentType, type QueuedCreditSale,
 } from '../../lib/credit';
-import { localIssueDate } from '../../lib/issue_date';
+import { businessDate, clockIsBehindBusinessDay, readTenantCalendar } from '../../lib/issue_date';
 import { linesOverDiscountThreshold, typedDiscountCeiling } from '../../lib/line_discounts';
 import { awaitsApproval } from '../../lib/client_approval';
 import {
@@ -1189,6 +1189,12 @@ export default function DesktopPOS() {
 
   const activePriceLists = useMemo(() => priceLists.filter(isActivePriceList), [priceLists]);
 
+  // The tenant's own calendar. The business day a sale is filed on is the
+  // shop's, not the terminal's: the push stores `issue_date` as sent, so a
+  // machine in another zone — or one whose clock is set back — files sales into
+  // a period the shop has closed.
+  const tenantCalendar = useMemo(() => readTenantCalendar(appConfig), [appConfig]);
+  const clockIsBehind = clockIsBehindBusinessDay(tenantCalendar);
   const paymentConfig = useMemo(() => readPaymentConfiguration(appConfig?.payments), [appConfig]);
   const boundPaymentAccounts = validPaymentBindings(paymentConfig, paymentAccounts);
   const registerMode = cashManagementEnabled(appConfig);
@@ -1431,7 +1437,7 @@ export default function DesktopPOS() {
   // rung, which an edit keeps — not today, or an edit made the next morning
   // quotes the customer a date the server will not store.
   const creditDueDate = dueDateFor(
-    localIssueDate(editingInvoiceId && editedDocument ? editedDocument.created_at : nowIso()),
+    businessDate(editingInvoiceId && editedDocument ? editedDocument.created_at : nowIso(), tenantCalendar),
     paymentType,
     creditDays,
   );
@@ -3702,6 +3708,12 @@ export default function DesktopPOS() {
                       <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
                         <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
                         <span>{t('catalogForAnotherStore')}</span>
+                      </div>
+                    )}
+                    {clockIsBehind && tenantCalendar.today && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('clockBehindBusinessDay', { date: tenantCalendar.today })}</span>
                       </div>
                     )}
                     {totals.failed && (

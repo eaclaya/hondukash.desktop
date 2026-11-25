@@ -2,7 +2,7 @@ import { CASH, CREDIT, dueDateFor, type PaymentType } from './credit';
 import { typedClientFields } from './counter_sale';
 import { settledLineTotal, settledSubtotal } from './money';
 import { canonicalPaymentMethod } from './payments';
-import { localIssueDate } from './issue_date';
+import { businessDate, type TenantCalendar } from './issue_date';
 import type { PendingInvoice } from './db';
 
 /**
@@ -34,9 +34,14 @@ import type { PendingInvoice } from './db';
  * (`ASS:1417-1423`) and is the only place the name survives, which is what the
  * document then prints. Sending one without the other either loses the name or
  * lets a typed-name credit sale past the rule that forbids it.
+ *
+ * A fifth is the issue date, which is the tenant's business day and not the
+ * terminal's: the server would default it to `TenantTime::today()` and stores
+ * whatever is sent instead, so the calendar has to be passed in rather than
+ * read from a clock here.
  */
-export function pushedInvoicePayload(invoice: PendingInvoice): Record<string, unknown> {
-  const issueDate = localIssueDate(invoice.created_at);
+export function pushedInvoicePayload(invoice: PendingInvoice, calendar: TenantCalendar): Record<string, unknown> {
+  const issueDate = businessDate(invoice.created_at, calendar);
   const paymentType = pushedPaymentType(invoice);
   const typed = typedClientFields(invoice.client_name, invoice.client_tax_id);
 

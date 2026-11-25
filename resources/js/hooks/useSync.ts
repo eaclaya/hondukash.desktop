@@ -2,6 +2,7 @@ import { prepareDocumentClients, isLocalClient, pushClientEdits } from '../lib/c
 import { awaitsApproval } from '../lib/client_approval';
 import { settledLineTotal, settledSubtotal } from '../lib/money';
 import { pushedInvoicePayload } from '../lib/invoice_push';
+import { businessDate, readTenantCalendar } from '../lib/issue_date';
 import { catalogBelongsToAnotherStore, STORE_SCOPED_SYNC_KEYS, storeQuantity } from '../lib/store_catalog';
 import { canonicalPaymentMethod } from '../lib/payments';
 import { useState } from 'react';
@@ -725,7 +726,9 @@ export function useSync() {
 
     const storeId = unsynced[0].store_id;
 
-    const createdInvoices = unsynced.map(invoice => pushedInvoicePayload(invoice));
+    const calendar = readTenantCalendar((await db.syncState.get('config'))?.value);
+
+    const createdInvoices = unsynced.map(invoice => pushedInvoicePayload(invoice, calendar));
 
     try {
       const payload = {
@@ -847,6 +850,8 @@ export function useSync() {
         }
       });
 
+      const calendar = readTenantCalendar((await db.syncState.get('config'))?.value);
+
       const created = unsynced.map(quote => {
         return {
           id: quote.id,
@@ -854,8 +859,8 @@ export function useSync() {
           client_id: quote.client_id,
           client_server_id: quote.client_id,
           status: quote.status || 'draft',
-          issue_date: quote.created_at.split('T')[0],
-          expiry_date: quote.valid_until.split('T')[0],
+          issue_date: businessDate(quote.created_at, calendar),
+          expiry_date: businessDate(quote.valid_until, calendar),
           subtotal: settledSubtotal(quote.total, quote.tax_amount),
           tax_amount: quote.tax_amount,
           discount_amount: quote.discount_amount,

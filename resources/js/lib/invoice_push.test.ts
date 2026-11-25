@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { pushedInvoicePayload } from './invoice_push';
+import { UNKNOWN_CALENDAR, localIssueDate, type TenantCalendar } from './issue_date';
 import type { PendingInvoice } from './db';
 
 const sale = (overrides: Partial<PendingInvoice> = {}): PendingInvoice => ({
@@ -17,6 +18,11 @@ const sale = (overrides: Partial<PendingInvoice> = {}): PendingInvoice => ({
   ...overrides,
 });
 
+const TEGUCIGALPA: TenantCalendar = { timezone: 'America/Tegucigalpa', today: '2026-11-24' };
+
+const pushed = (invoice: PendingInvoice, calendar: TenantCalendar = TEGUCIGALPA): Record<string, unknown> =>
+  pushedInvoicePayload(invoice, calendar);
+
 describe('the sale this terminal pushes', () => {
   /**
    * The server settles its own total and pays that; a figure from here is
@@ -24,14 +30,14 @@ describe('the sale this terminal pushes', () => {
    * back the whole sale as `rejected` — not retryable — over a cent of drift.
    */
   it('names no payment amount, leaving the server to pay the total it settled', () => {
-    const payment = pushedInvoicePayload(sale()).payment as Record<string, unknown>;
+    const payment = pushed(sale()).payment as Record<string, unknown>;
 
     expect(payment).toEqual({ method: 'cash', account_id: 'account-uuid' });
     expect('amount' in payment).toBe(false);
   });
 
   it('carries the cash handed over, so the server knows the change given', () => {
-    expect(pushedInvoicePayload(sale({ cash_tendered: 1300 })).payment)
+    expect(pushed(sale({ cash_tendered: 1300 })).payment)
       .toEqual({ method: 'cash', account_id: 'account-uuid', cash_tendered: 1300 });
   });
 
@@ -43,7 +49,7 @@ describe('the sale this terminal pushes', () => {
    * and not a zero.
    */
   it('omits the payment entirely when the till took no money', () => {
-    const payload = pushedInvoicePayload(sale({ payment_account_id: null, payment_method: '', cash_tendered: null }));
+    const payload = pushed(sale({ payment_account_id: null, payment_method: '', cash_tendered: null }));
 
     expect('payment' in payload).toBe(false);
   });
@@ -53,7 +59,7 @@ describe('the sale this terminal pushes', () => {
    * credit, so an unpaid sale has to be filed as a cash term to be collectable.
    */
   it('files an unpaid sale on cash terms, which is what pending collections lists', () => {
-    expect(pushedInvoicePayload(sale({ payment_account_id: null, payment_method: '' })))
+    expect(pushed(sale({ payment_account_id: null, payment_method: '' })))
       .toMatchObject({ payment_type: 'cash', total: 1250 });
   });
 
@@ -63,9 +69,9 @@ describe('the sale this terminal pushes', () => {
    * from the tender made every sale a cash sale however it was agreed.
    */
   it('sends the term the sale was agreed on, not the tender it was paid with', () => {
-    expect(pushedInvoicePayload(sale({ payment_type: 'credit', credit_days: 30, payment_account_id: null, payment_method: '' })))
+    expect(pushed(sale({ payment_type: 'credit', credit_days: 30, payment_account_id: null, payment_method: '' })))
       .toMatchObject({ payment_type: 'credit', issue_date: '2026-11-24', due_date: '2026-12-24' });
-    expect(pushedInvoicePayload(sale({ payment_type: 'cash', payment_method: 'credit_card' })))
+    expect(pushed(sale({ payment_type: 'cash', payment_method: 'credit_card' })))
       .toMatchObject({ payment_type: 'cash', issue_date: '2026-11-24', due_date: '2026-11-24' });
   });
 
@@ -77,33 +83,33 @@ describe('the sale this terminal pushes', () => {
    */
   it('files a credit sale with no usable term as cash, rather than spending it on a refusal', () => {
     for (const queued of [{}, { credit_days: 0 }, { credit_days: null }]) {
-      expect(pushedInvoicePayload(sale({ payment_type: 'credit', ...queued })))
+      expect(pushed(sale({ payment_type: 'credit', ...queued })))
         .toMatchObject({ payment_type: 'cash', due_date: '2026-11-24' });
     }
 
-    expect(pushedInvoicePayload(sale({ payment_method: 'credit' })))
+    expect(pushed(sale({ payment_method: 'credit' })))
       .toMatchObject({ payment_type: 'cash', due_date: '2026-11-24' });
   });
 
   it('translates the payment method identifiers an older build stored', () => {
-    expect(pushedInvoicePayload(sale({ payment_method: 'CARD' })).payment)
+    expect(pushed(sale({ payment_method: 'CARD' })).payment)
       .toMatchObject({ method: 'credit_card' });
   });
 
   it('settles the subtotal from the total and the tax, as the server does', () => {
-    expect(pushedInvoicePayload(sale())).toMatchObject({ subtotal: 1086.96, tax_amount: 163.04 });
+    expect(pushed(sale())).toMatchObject({ subtotal: 1086.96, tax_amount: 163.04 });
   });
 
   it('claims the register the sale was rung on, and omits the claim when there was none', () => {
-    expect(pushedInvoicePayload(sale({ cash_session_id: 'session-uuid' })))
+    expect(pushed(sale({ cash_session_id: 'session-uuid' })))
       .toMatchObject({ cash_session_id: 'session-uuid' });
-    expect('cash_session_id' in pushedInvoicePayload(sale())).toBe(false);
+    expect('cash_session_id' in pushed(sale())).toBe(false);
   });
 
   it('names the seller only when the sale carries one', () => {
-    expect(pushedInvoicePayload(sale({ salesman_id: 'seller-uuid', salesman_type: 'user' })))
+    expect(pushed(sale({ salesman_id: 'seller-uuid', salesman_type: 'user' })))
       .toMatchObject({ salesman_id: 'seller-uuid', salesman_type: 'user' });
-    expect('salesman_id' in pushedInvoicePayload(sale())).toBe(false);
+    expect('salesman_id' in pushed(sale())).toBe(false);
   });
 
   /**
@@ -112,10 +118,10 @@ describe('the sale this terminal pushes', () => {
    * discount read as typed (`ASS:2365-2381`) — so the fields go on every line.
    */
   it('declares on every line which part of the discount the cashier typed', () => {
-    const bare = pushedInvoicePayload(sale()).items as Array<Record<string, unknown>>;
+    const bare = pushed(sale()).items as Array<Record<string, unknown>>;
     expect(bare[0]).toMatchObject({ manual_discount_type: 'none', manual_discount_value: 0, applied_rules: [] });
 
-    const typedLine = pushedInvoicePayload(sale({
+    const typedLine = pushed(sale({
       items: [{
         product_id: 'product-uuid', quantity: 2, price: 100, tax_amount: 0, discount_amount: 20,
         manual_discount_value: 10, manual_discount_type: 'percentage',
@@ -132,7 +138,7 @@ describe('the sale this terminal pushes', () => {
   });
 
   it('sends the rate identity and not only its percentage', () => {
-    const items = pushedInvoicePayload(sale({
+    const items = pushed(sale({
       items: [{ product_id: 'product-uuid', quantity: 1, price: 100, tax_amount: 15, tax_rate: 15, tax_rate_id: 'rate-uuid' } as any],
     })).items as Array<Record<string, unknown>>;
 
@@ -140,7 +146,7 @@ describe('the sale this terminal pushes', () => {
   });
 
   it('settles a line total the terminal never stored', () => {
-    const items = pushedInvoicePayload(sale({
+    const items = pushed(sale({
       items: [{ product_id: 'product-uuid', quantity: 2, price: 50, tax_amount: 15, discount_amount: 10 } as any],
     })).items as Array<Record<string, unknown>>;
 
@@ -153,14 +159,14 @@ describe('the sale this terminal pushes', () => {
    * loses the name or lets a typed-name credit sale past the rule.
    */
   it('sends a typed counter-sale name at the top level and in meta', () => {
-    const payload = pushedInvoicePayload(sale({ client_name: 'Maria Lopez', client_tax_id: '0801-1990-1' }));
+    const payload = pushed(sale({ client_name: 'Maria Lopez', client_tax_id: '0801-1990-1' }));
 
     expect(payload.client_name).toBe('Maria Lopez');
     expect(payload.meta).toEqual({ client_name: 'Maria Lopez', client_tax_id: '0801-1990-1' });
   });
 
   it('sends the name without a tax id when none was typed', () => {
-    const payload = pushedInvoicePayload(sale({ client_name: 'Maria Lopez' }));
+    const payload = pushed(sale({ client_name: 'Maria Lopez' }));
 
     expect(payload.client_name).toBe('Maria Lopez');
     expect(payload.meta).toEqual({ client_name: 'Maria Lopez' });
@@ -172,14 +178,14 @@ describe('the sale this terminal pushes', () => {
    * is not filled, but there is no reason to make the server decide that.
    */
   it('names no typed client on a sale billed to a real record', () => {
-    const payload = pushedInvoicePayload(sale());
+    const payload = pushed(sale());
 
     expect('client_name' in payload).toBe(false);
     expect('meta' in payload).toBe(false);
   });
 
   it('keeps a tax id typed with no name off the document entirely', () => {
-    const payload = pushedInvoicePayload(sale({ client_tax_id: '0801-1990-1' }));
+    const payload = pushed(sale({ client_tax_id: '0801-1990-1' }));
 
     expect('client_name' in payload).toBe(false);
     expect('client_tax_id' in payload).toBe(false);
@@ -193,7 +199,7 @@ describe('the sale this terminal pushes', () => {
    * be rather than as a sale the server spends.
    */
   it('pushes a typed-name sale as cash even when the row says credit', () => {
-    const payload = pushedInvoicePayload(sale({
+    const payload = pushed(sale({
       client_name: 'Maria Lopez',
       payment_type: 'credit',
       credit_days: 30,
@@ -201,5 +207,25 @@ describe('the sale this terminal pushes', () => {
 
     expect(payload.payment_type).toBe('cash');
     expect(payload.due_date).toBe(payload.issue_date);
+  });
+});
+
+describe('the day a pushed sale is filed on', () => {
+  const evening = sale({ created_at: '2026-11-26T02:30:00.000Z', payment_type: 'credit', credit_days: 30 });
+
+  /**
+   * 02:30 UTC is 20:30 the previous day in Tegucigalpa. The server would have
+   * defaulted the date to `TenantTime::today()`; it stores what it is sent, so
+   * a sale rung in the evening is filed on the tenant's day and the term is
+   * counted from that day.
+   */
+  it('files an evening sale on the tenant business day, and dates the term from it', () => {
+    expect(pushed(evening, { timezone: 'America/Tegucigalpa', today: '2026-11-25' }))
+      .toMatchObject({ issue_date: '2026-11-25', due_date: '2026-12-25' });
+  });
+
+  it('falls back to the terminal clock when the tenant calendar is unknown', () => {
+    expect(pushed(evening, UNKNOWN_CALENDAR).issue_date)
+      .toBe(localIssueDate('2026-11-26T02:30:00.000Z'));
   });
 });
