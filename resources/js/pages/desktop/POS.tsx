@@ -1550,7 +1550,7 @@ export default function DesktopPOS() {
   // pull, so without these a second sale is measured as though the first had
   // never happened — and the server, which settles each push against the
   // balance as it stands then, answers the difference as `rejected`.
-  const queuedCreditSales = useLiveQuery<QueuedCreditSale[]>(async () => {
+  const queuedCreditSales = useLiveQuery(async (): Promise<QueuedCreditSale[]> => {
     const queued = (await db.pendingInvoices.where('is_synced').equals(0).toArray())
       .filter(invoice => invoice.payment_type === CREDIT);
     if (queued.length === 0) return [];
@@ -1572,7 +1572,7 @@ export default function DesktopPOS() {
         total: invoice.total,
       };
     });
-  }, [], []);
+  }, [], [] as QueuedCreditSale[]);
   const creditReserved = reservedCredit(creditBillingClient?.id, queuedCreditSales ?? [], editingInvoiceId);
   const creditAvailable = spendableCredit(creditBillingClient, creditReserved);
   // The date the push will derive the due date from is the date the sale was
