@@ -15,13 +15,21 @@
  * search, while a client created at the terminal did both until the next pull
  * replaced it.
  */
-export function normalizeSyncedClient<T extends Record<string, unknown>>(row: T): T {
+/**
+ * A pulled row after the rename: no `tax_id`, and an RTN under the local name
+ * whether the API sent one or not.
+ */
+export type NormalizedClientRow<T> = Omit<T, 'tax_id' | 'identification_number'> & {
+  identification_number: string | null;
+};
+
+export function normalizeSyncedClient<T extends Record<string, unknown>>(row: T): NormalizedClientRow<T> {
   const { tax_id: taxId, ...rest } = row as Record<string, unknown>;
 
   return {
     ...rest,
-    identification_number: rest.identification_number ?? taxId ?? null,
-  } as unknown as T;
+    identification_number: (rest.identification_number ?? taxId ?? null) as string | null,
+  } as NormalizedClientRow<T>;
 }
 
 /**

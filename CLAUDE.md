@@ -79,11 +79,16 @@ exists in one locale only will render as the raw key for the other.
 
 ## Code Quality (Required Before Every Commit)
 
-1. **Types**: `npx tsc --noEmit`
+1. **Types**: `npx tsc --noEmit -p tsconfig.app.json`
 2. **Lint**: `npm run lint`
 3. **Tests**: `npm test`
 
 Fix anything these report before committing.
+
+The `-p` is not optional. `tsconfig.json` is a solution file — `"files": []`
+and two project references — so bare `npx tsc --noEmit` resolves no input and
+exits 0 without reading a line. It passed for every commit on
+`fix/till-web-parity` while a real error sat in `POS.tsx`.
 
 ## API-owned data
 
