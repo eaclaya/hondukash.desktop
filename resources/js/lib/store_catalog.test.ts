@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { catalogBelongsToAnotherStore, storeQuantity } from './store_catalog';
+import { catalogBelongsToAnotherStore, storeQuantity, storeReserved } from './store_catalog';
 
 describe('stock in the store the catalogue was pulled for', () => {
   it('reads the store row', () => {
@@ -17,5 +17,17 @@ describe('store change', () => {
     expect(catalogBelongsToAnotherStore('aeropuerto', 'ruth-webb')).toBe(true);
     expect(catalogBelongsToAnotherStore(undefined, 'ruth-webb')).toBe(true);
     expect(catalogBelongsToAnotherStore('ruth-webb', 'ruth-webb')).toBe(false);
+  });
+});
+
+describe('units another document is holding', () => {
+  it('reads the reservation the store row carries', () => {
+    expect(storeReserved({ stock: { reserved_quantity: '4.00' } })).toBe(4);
+  });
+
+  it('holds nothing when the product has no stock row here, or the server sent no reservation', () => {
+    expect(storeReserved({ stock: null })).toBe(0);
+    expect(storeReserved({ stock: {} })).toBe(0);
+    expect(storeReserved({})).toBe(0);
   });
 });

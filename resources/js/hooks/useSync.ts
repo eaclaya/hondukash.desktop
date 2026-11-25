@@ -3,7 +3,7 @@ import { awaitsApproval } from '../lib/client_approval';
 import { settledLineTotal, settledSubtotal } from '../lib/money';
 import { pushedInvoicePayload } from '../lib/invoice_push';
 import { businessDate, readTenantCalendar } from '../lib/issue_date';
-import { catalogBelongsToAnotherStore, STORE_SCOPED_SYNC_KEYS, storeQuantity } from '../lib/store_catalog';
+import { catalogBelongsToAnotherStore, STORE_SCOPED_SYNC_KEYS, storeQuantity, storeReserved } from '../lib/store_catalog';
 import { canonicalPaymentMethod } from '../lib/payments';
 import { useState } from 'react';
 import api from '../lib/axios';
@@ -312,6 +312,7 @@ export function useSync() {
                 ...productFields,
                 stores,
                 quantity: storeQuantity(row),
+                reserved_quantity: storeReserved(row),
               };
               return { ...merged, search_tokens: searchTokens(merged) };
             });
@@ -354,6 +355,7 @@ export function useSync() {
               if (rawStockQuantity !== undefined && rawStockQuantity !== null && Number.isFinite(stockQuantity)) {
                 updates.quantity = stockQuantity;
               }
+              updates.reserved_quantity = storeReserved({ stock: ps });
               await db.products.update(ps.product_id, updates);
             }
           }

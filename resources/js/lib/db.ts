@@ -16,6 +16,12 @@ export interface LocalProduct {
   tax_rate_id: string | null;
   is_active: number;
   quantity?: number;
+  /**
+   * `product_store.reserved_quantity`: units of this product in the pulled
+   * store that another document is already holding. The web sells
+   * `quantity − reserved_quantity`; read through `stock.ts`, never on its own.
+   */
+  reserved_quantity?: number;
   updated_at: string;
   /** Maintained by {@link searchTokens}; never sent by the server. */
   search_tokens?: string[];

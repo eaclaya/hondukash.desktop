@@ -15,6 +15,18 @@ export function storeQuantity(row: { stock?: { quantity?: unknown } | null }): n
 }
 
 /**
+ * Units of a catalogue row another document is holding in the store it was pulled for.
+ *
+ * Sent as `stock.reserved_quantity` by the catalogue feed and as
+ * `reserved_quantity` by the product-store feed. A row with no stock in this
+ * store holds nothing, reserved or otherwise.
+ */
+export function storeReserved(row: { stock?: { reserved_quantity?: unknown } | null }): number {
+  const reserved = Number(row.stock?.reserved_quantity ?? 0);
+  return Number.isFinite(reserved) && reserved > 0 ? reserved : 0;
+}
+
+/**
  * Whether the local catalogue was pulled for a different store, or for an unknown one, and so
  * cannot be refreshed incrementally.
  */

@@ -22,6 +22,7 @@ import {
   spendableCredit, type PaymentType, type QueuedCreditSale,
 } from '../../lib/credit';
 import { businessDate, clockIsBehindBusinessDay, readTenantCalendar } from '../../lib/issue_date';
+import { lineStock, productReserved, refusingShortfalls, reservedShortfalls, stockShortfalls, type StockLevel, type StockLine } from '../../lib/stock';
 import { linesOverDiscountThreshold, typedDiscountCeiling } from '../../lib/line_discounts';
 import { awaitsApproval } from '../../lib/client_approval';
 import {
@@ -88,6 +89,25 @@ interface CartItem {
    */
   typedPrice?: number;
 }
+
+/**
+ * The cart as the stock arithmetic reads it, optionally against product rows
+ * read fresh from Dexie rather than the ones the cart is holding.
+ *
+ * One function for the live figure on screen and the one the charge re-reads,
+ * so the two cannot measure a cart differently.
+ */
+const stockLinesFor = (cart: CartItem[], fresh?: Array<LocalProduct | undefined>): StockLine[] =>
+  cart.map((item, index) => {
+    const product = fresh?.[index] ?? item.product;
+
+    return {
+      product_id: product.id,
+      name: product.name,
+      quantity: item.quantity,
+      is_service: Number(product.is_service) === 1,
+    };
+  });
 
 const isActivePriceList = (pl: LocalPriceList): boolean =>
   pl.is_active === undefined || Boolean(Number(pl.is_active));
@@ -470,44 +490,53 @@ export default function DesktopPOS() {
   const quotesList = useLiveQuery(() => recentQuotes(100)) || [];
 
   /**
-   * Stock still sellable for the lines in the cart, counted as checkout counts it.
+   * What the store can part with, for the products in the cart.
    *
-   * Mirrors the guard in handleCheckoutSubmit — the product's own quantity less
-   * whatever unsynced sales already claim — but read live, so a line can say it
-   * is over stock while the cart is being built instead of only when the
-   * customer has already been quoted a total and handed over cash.
+   * Three figures, read live so a line can say it is short while the cart is
+   * being built rather than only once the customer has been quoted a total:
+   * the store's own quantity, the units another document has reserved
+   * (`stock.ts`), and what this terminal has rung and not yet pushed.
    */
   const cartStock = useLiveQuery(async () => {
     const ids = cart.filter(item => Number(item.product.is_service) !== 1).map(item => item.product.id);
-    if (ids.length === 0) return new Map<string, number>();
+    if (ids.length === 0) return new Map<string, StockLevel>();
 
     const [stocked, unsynced] = await Promise.all([
       db.products.bulkGet(ids),
       db.pendingInvoices.where('is_synced').equals(0).toArray(),
     ]);
 
-    const reserved = new Map<string, number>();
+    const committed = new Map<string, number>();
     unsynced.filter(invoice => invoice.id !== editingInvoiceId).forEach(invoice => {
-      invoice.items.forEach(item => reserved.set(item.product_id, (reserved.get(item.product_id) || 0) + item.quantity));
+      invoice.items.forEach(item => committed.set(item.product_id, (committed.get(item.product_id) || 0) + item.quantity));
     });
 
-    const available = new Map<string, number>();
+    const levels = new Map<string, StockLevel>();
     ids.forEach((id, index) => {
-      const stock = Number(stocked[index]?.quantity || 0);
-      available.set(id, Math.max(0, stock - (reserved.get(id) || 0)));
+      levels.set(id, {
+        onHand: Number(stocked[index]?.quantity || 0),
+        reserved: productReserved(stocked[index]),
+        committed: committed.get(id) || 0,
+      });
     });
-    return available;
-  }, [cart.map(item => `${item.product.id}:${item.quantity}`).join(','), editingInvoiceId], new Map<string, number>());
+    return levels;
+  }, [cart.map(item => `${item.product.id}:${item.quantity}`).join(','), editingInvoiceId], new Map<string, StockLevel>());
 
   const lineAvailableStock = (item: CartItem): number | null => {
     if (Number(item.product.is_service) === 1) return null;
-    return cartStock.has(item.product.id) ? cartStock.get(item.product.id) ?? 0 : null;
+    const level = cartStock.get(item.product.id);
+    return level ? lineStock(level).sellable : null;
   };
 
-  const overstockedLines = cart.filter(item => {
-    const available = lineAvailableStock(item);
-    return available !== null && item.quantity > available;
-  });
+  // The lines the store cannot cover, split by what makes them short. A line
+  // past the store's own quantity is refused — that is the figure the push
+  // checks too. A line short only because another document has the units
+  // reserved is asked about at the charge: the reservation is as old as the
+  // last sync and is released on the server without this terminal hearing, so
+  // refusing on it would refuse sales there is no reason to refuse.
+  const cartShortfalls = stockShortfalls(stockLinesFor(cart), cartStock);
+  const overstockedLines = refusingShortfalls(cartShortfalls);
+  const reservedLines = reservedShortfalls(cartShortfalls);
 
   useEffect(() => {
     if (cartRestoredRef.current) return;
@@ -1516,11 +1545,15 @@ export default function DesktopPOS() {
    * drawer. The stock figure here is only as fresh as the last sync, so this
    * asks rather than refuses — a service has no stock at all, and a shop that
    * knows better should not be blocked by a stale number.
+   *
+   * What counts as none is what the store can part with: its quantity less the
+   * units another document is holding, which is what the web sells.
    */
   const addToCart = (product: LocalProduct) => {
     const alreadyInCart = cart.some(item => item.product.id === product.id);
     const tracksStock = !product.is_service;
-    if (tracksStock && !alreadyInCart && Number(product.quantity ?? 0) <= 0) {
+    const sellable = lineStock({ onHand: Number(product.quantity ?? 0), reserved: productReserved(product), committed: 0 }).sellable;
+    if (tracksStock && !alreadyInCart && sellable <= 0) {
       if (!window.confirm(t('outOfStockConfirm', { name: product.name }))) return;
     }
 
@@ -2273,25 +2306,32 @@ export default function DesktopPOS() {
     try {
       const localProducts = await db.products.bulkGet(cart.map(item => item.product.id));
       const unsyncedInvoices = await db.pendingInvoices.where('is_synced').equals(0).toArray();
-      const reservedByProduct = new Map<string, number>();
+      const committedByProduct = new Map<string, number>();
       unsyncedInvoices.filter(invoice => invoice.id !== editingInvoiceId).forEach(invoice => {
         invoice.items.forEach(item => {
-          reservedByProduct.set(item.product_id, (reservedByProduct.get(item.product_id) || 0) + item.quantity);
+          committedByProduct.set(item.product_id, (committedByProduct.get(item.product_id) || 0) + item.quantity);
         });
       });
 
-      const stockErrors = cart.flatMap((cartItem, index) => {
+      const freshLevels = new Map<string, StockLevel>();
+      cart.forEach((cartItem, index) => {
         const product = localProducts[index] || cartItem.product;
-        if (Number(product.is_service) === 1) return [];
-        const stock = Number(product.quantity || 0);
-        const reserved = reservedByProduct.get(product.id) || 0;
-        const available = Math.max(0, stock - reserved);
-        return cartItem.quantity > available
-          ? [t('stockValidationItem', { name: product.name, available, requested: cartItem.quantity })]
-          : [];
+        freshLevels.set(product.id, {
+          onHand: Number(product.quantity || 0),
+          reserved: productReserved(product),
+          committed: committedByProduct.get(product.id) || 0,
+        });
       });
 
-      if (stockErrors.length > 0) {
+      const shortfalls = stockShortfalls(stockLinesFor(cart, localProducts), freshLevels);
+      const refused = refusingShortfalls(shortfalls);
+
+      if (refused.length > 0) {
+        const stockErrors = refused.map(short => t('stockValidationItem', {
+          name: short.name,
+          available: short.available,
+          requested: short.requested,
+        }));
         const visibleErrors = stockErrors.slice(0, 3).join(' • ');
         const remaining = stockErrors.length - 3;
         setToast({
@@ -2299,6 +2339,18 @@ export default function DesktopPOS() {
           type: 'error'
         });
         return;
+      }
+
+      // Units the store holds and another document has reserved. The web
+      // refuses these and the push takes them; the figure here is as old as the
+      // last sync and a reservation is released without this terminal hearing,
+      // so the cashier is asked rather than refused — as a sale against a zero
+      // stock figure already is.
+      const held = reservedShortfalls(shortfalls);
+
+      if (held.length > 0) {
+        const names = held.map(short => short.name).slice(0, 3).join(', ');
+        if (!window.confirm(t('stockReservedConfirm', { items: names, count: held.length }))) return;
       }
 
       const existingInvoice = editingInvoiceId ? await db.pendingInvoices.get(editingInvoiceId) : undefined;
@@ -3726,6 +3778,12 @@ export default function DesktopPOS() {
                       <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
                         <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
                         <span>{t('stockCartBlocked', { count: overstockedLines.length })}</span>
+                      </div>
+                    )}
+                    {reservedLines.length > 0 && (
+                      <div role="status" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('stockReservedWarning', { count: reservedLines.length })}</span>
                       </div>
                     )}
                     {cart.length > 0 && !selectedClientId && (
