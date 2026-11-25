@@ -100,6 +100,16 @@ export interface LocalAccountingSettings {
   current_store_id: string | null;
   can_deep_discount: boolean;
   can_sell_below_cost: boolean;
+  /**
+   * The instant a rule's window is judged against. Absent means now, which is
+   * every sale this terminal rings.
+   *
+   * It exists for the parity fixture, which carries the instant the server
+   * priced each scenario at: a rule's window is a date, so expectations frozen
+   * on one day describe a different cart on the next, and a replay reading its
+   * own clock went red the morning after it was generated.
+   */
+  evaluated_at?: string | null;
 }
 
 function dataGet(obj: any, path: string): any {
@@ -605,10 +615,22 @@ export class OfflinePricingCalculator {
 
   private isRuleValid(rule: CachedPricingRule): boolean {
     if (!rule.is_active) return false;
-    const now = new Date();
+    const now = this.pricedAt();
     if (rule.valid_from && new Date(rule.valid_from) > now) return false;
     if (rule.valid_to && new Date(rule.valid_to) < now) return false;
     return true;
+  }
+
+  /**
+   * The instant this cart is priced at: `evaluated_at` where one was given, else now.
+   *
+   * An unreadable one is the clock, never 1970 — that would expire every rule
+   * the tenant has.
+   */
+  private pricedAt(): Date {
+    const given = this.settings.evaluated_at ? new Date(this.settings.evaluated_at) : null;
+
+    return given && !Number.isNaN(given.getTime()) ? given : new Date();
   }
 
   private evaluateConditionGroup(conditions: PricingConditionGroup | null, context: any): boolean {
