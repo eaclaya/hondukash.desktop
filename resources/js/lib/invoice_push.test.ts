@@ -146,4 +146,60 @@ describe('the sale this terminal pushes', () => {
 
     expect(items[0].total).toBe(105);
   });
+  /**
+   * The top level is the only field the credit rule reads (`ASS:1584`) and is
+   * never stored; `meta` is merged as it arrives and is the only place the name
+   * survives, which is what the document prints. One without the other either
+   * loses the name or lets a typed-name credit sale past the rule.
+   */
+  it('sends a typed counter-sale name at the top level and in meta', () => {
+    const payload = pushedInvoicePayload(sale({ client_name: 'Maria Lopez', client_tax_id: '0801-1990-1' }));
+
+    expect(payload.client_name).toBe('Maria Lopez');
+    expect(payload.meta).toEqual({ client_name: 'Maria Lopez', client_tax_id: '0801-1990-1' });
+  });
+
+  it('sends the name without a tax id when none was typed', () => {
+    const payload = pushedInvoicePayload(sale({ client_name: 'Maria Lopez' }));
+
+    expect(payload.client_name).toBe('Maria Lopez');
+    expect(payload.meta).toEqual({ client_name: 'Maria Lopez' });
+  });
+
+  /**
+   * An ordinary sale must not carry an empty `meta` or a blank `client_name`:
+   * `filled($data['client_name'])` is what forbids credit, and a blank string
+   * is not filled, but there is no reason to make the server decide that.
+   */
+  it('names no typed client on a sale billed to a real record', () => {
+    const payload = pushedInvoicePayload(sale());
+
+    expect('client_name' in payload).toBe(false);
+    expect('meta' in payload).toBe(false);
+  });
+
+  it('keeps a tax id typed with no name off the document entirely', () => {
+    const payload = pushedInvoicePayload(sale({ client_tax_id: '0801-1990-1' }));
+
+    expect('client_name' in payload).toBe(false);
+    expect('client_tax_id' in payload).toBe(false);
+    expect('meta' in payload).toBe(false);
+  });
+
+  /**
+   * `validation.typed_client_cannot_use_credit` is answered `rejected`, which is
+   * not retryable and arrives after the receipt has printed. The counter refuses
+   * the same sale, so a row carrying both is pushed as the cash sale it has to
+   * be rather than as a sale the server spends.
+   */
+  it('pushes a typed-name sale as cash even when the row says credit', () => {
+    const payload = pushedInvoicePayload(sale({
+      client_name: 'Maria Lopez',
+      payment_type: 'credit',
+      credit_days: 30,
+    }));
+
+    expect(payload.payment_type).toBe('cash');
+    expect(payload.due_date).toBe(payload.issue_date);
+  });
 });

@@ -21,6 +21,10 @@ import {
 import { localIssueDate } from '../../lib/issue_date';
 import { linesOverDiscountThreshold, typedDiscountCeiling } from '../../lib/line_discounts';
 import { awaitsApproval } from '../../lib/client_approval';
+import {
+  anchorClientOf, documentClientName, documentClientTaxId, preselectedClientOf,
+  typedClientFields, TYPED_NAME_MAX, TYPED_TAX_ID_MAX,
+} from '../../lib/counter_sale';
 import { nowIso } from '../../lib/clock';
 import { registerTill, registerTrigger } from '../../lib/qa_bridge';
 import { catalogBelongsToAnotherStore } from '../../lib/store_catalog';
@@ -35,6 +39,7 @@ import {
   ShoppingBag, Package, Users, FileText, Eye, ShieldCheck,
   User, ShoppingCart, Edit, Sun, Moon, ChevronDown, CloudCog, AlertCircle, Clock3, ArrowLeft, MoreVertical, Wallet, Lock, Loader2
 } from 'lucide-react';
+import { clientAddress } from '../../lib/client_sync';
 import { db, overridesForStore, recentInvoices, recentQuotes, searchClients, searchProducts, type LocalProduct, type LocalClient, type LocalPriceList, type PendingInvoice, type LocalQuote } from '../../lib/db';
 import { useSync } from '../../hooks/useSync';
 import { t, getLanguage, setLanguage } from '../../lib/i18n';
@@ -212,6 +217,15 @@ export default function DesktopPOS() {
   // to clients[0] — whichever client Dexie happened to hold first — and every
   // walk-in was billed to that account, at that account's price list.
   const [selectedClientId, setSelectedClientId] = useState('');
+  // The name and RTN of a counter sale, typed in place of picking a record. The
+  // sale is still billed to the anchor client; these belong to the document.
+  const [typedClientName, setTypedClientName] = useState('');
+  const [typedClientTaxId, setTypedClientTaxId] = useState('');
+  // Whether a fresh sale has already been given the tenant's preselected
+  // client. A sale keeps its client through resetCart, so preselection must not
+  // be able to run a second time and put a repeat customer's cart back on the
+  // counter account; cleared by clearCart, which is where a new sale starts.
+  const preselectAppliedRef = useRef(false);
 
 
   const [billingSearchQuery, setBillingSearchQuery] = useState('');
@@ -368,6 +382,8 @@ export default function DesktopPOS() {
   const [clientPhone, setClientPhone] = useState('');
   const [clientEmail, setClientEmail] = useState('');
   const [clientIdent, setClientIdent] = useState('');
+  const [clientStreet, setClientStreet] = useState('');
+  const [clientCity, setClientCity] = useState('');
 
   // UI Toast State
   const [toast, setToast] = useState<{ message: string, type: 'success' | 'error' } | null>(null);
@@ -389,6 +405,7 @@ export default function DesktopPOS() {
    * stored before it has been read back.
    */
   const cartRestoredRef = useRef(false);
+  const [cartRestored, setCartRestored] = useState(false);
   const [invoiceSearchQuery, setInvoiceSearchQuery] = useState('');
   const [invoicePendingDelete, setInvoicePendingDelete] = useState<PendingInvoice | null>(null);
   const [selectedQuoteDetails, setSelectedQuoteDetails] = useState<LocalQuote | null>(null);
@@ -413,6 +430,13 @@ export default function DesktopPOS() {
   const taxRates = useLiveQuery(() => db['tax-rates'].toArray()) || [];
   const clients = useLiveQuery(() => db.clients.toArray()) || [];
   const clientsById = useMemo(() => new Map(clients.map(c => [c.id, c])), [clients]);
+  // The two clients the feed already flags. The anchor is who a counter sale is
+  // billed to; without one the typed-name option is not offered at all, exactly
+  // as the web withholds it when the tenant has no such client.
+  const anchorClient = anchorClientOf(clients);
+  const preselectedClientId = preselectedClientOf(clients)?.id ?? null;
+  const isCounterSale = anchorClient !== null && selectedClientId === anchorClient.id;
+  const typedClient = isCounterSale ? typedClientFields(typedClientName, typedClientTaxId) : {};
   const heldCarts = useLiveQuery(async () => (await db.syncState.get('heldCarts'))?.value ?? [], [], []) as any[];
   const filteredBillingClients = useLiveQuery(async () => {
     const list = await searchClients(billingSearchQuery, 50);
@@ -492,15 +516,51 @@ export default function DesktopPOS() {
 
         setCart(lines);
         if (typeof stored.clientId === 'string') setSelectedClientId(stored.clientId);
+        if (typeof stored.clientName === 'string') setTypedClientName(stored.clientName);
+        if (typeof stored.clientTaxId === 'string') setTypedClientTaxId(stored.clientTaxId);
         if (typeof stored.priceListId === 'string') setSelectedPriceListId(stored.priceListId);
         if (stored.priceListTouched) priceListTouchedRef.current = true;
         if (typeof stored.editingInvoiceId === 'string') setEditingInvoiceId(stored.editingInvoiceId);
         if (typeof stored.saleKey === 'string') saleKeyRef.current = stored.saleKey;
       } finally {
         cartRestoredRef.current = true;
+        setCartRestored(true);
       }
     })();
   }, [currentUser?.id]);
+
+  /**
+   * Start a fresh sale on the client the tenant preselects, as the web create
+   * page does (`TenantClientService::getPreselectedClient()`).
+   *
+   * Once per sale, and never over a client already in place. A previous attempt
+   * at defaulting the client re-applied it after every submit, so each
+   * consecutive sale to the same repeat customer was silently re-priced and
+   * re-recorded against the counter account; resetCart deliberately keeps the
+   * client for that reason, and this keeps out of its way. A restored cart
+   * brings its own client, so this waits for the restore to finish rather than
+   * racing it.
+   */
+  useEffect(() => {
+    if (!cartRestored || preselectAppliedRef.current) return;
+    if (selectedClientId !== '' || !preselectedClientId) return;
+
+    preselectAppliedRef.current = true;
+    setSelectedClientId(preselectedClientId);
+  }, [cartRestored, preselectedClientId, selectedClientId]);
+
+  /**
+   * A typed name belongs to a counter sale and to nothing else.
+   *
+   * Picking a real client is how the web clears a name typed earlier
+   * (`DocumentClient::apply()` drops both keys when the name is blank), so the
+   * fields are emptied rather than left to reappear on the next counter sale.
+   */
+  useEffect(() => {
+    if (isCounterSale) return;
+    setTypedClientName('');
+    setTypedClientTaxId('');
+  }, [isCounterSale]);
 
   useEffect(() => {
     if (!cartRestoredRef.current) return;
@@ -516,13 +576,15 @@ export default function DesktopPOS() {
         userId: cartOwnerId,
         cart,
         clientId: selectedClientId,
+        clientName: typedClientName,
+        clientTaxId: typedClientTaxId,
         priceListId: selectedPriceListId,
         priceListTouched: priceListTouchedRef.current,
         editingInvoiceId,
         saleKey: saleKeyRef.current,
       },
     });
-  }, [cart, selectedClientId, selectedPriceListId, editingInvoiceId, currentUser?.id]);
+  }, [cart, selectedClientId, typedClientName, typedClientTaxId, selectedPriceListId, editingInvoiceId, currentUser?.id]);
 
   /**
    * Keep the chosen client pointing at a record that still exists.
@@ -1045,6 +1107,14 @@ export default function DesktopPOS() {
     return client ? client.name : t('receiptWalkInCustomer');
   };
 
+  /**
+   * What a stored document is listed under: the name typed on it, else the
+   * client it is billed to (`DocumentClient::displayName()`). A counter sale
+   * listed under the anchor account reads as a dozen sales to one customer.
+   */
+  const documentName = (document: { client_id: string; client_name?: string | null }) =>
+    documentClientName(document, getClientName(document.client_id)) ?? t('receiptWalkInCustomer');
+
   // Discount configuration is tenant-wide (which unit a line's discount value
   // means), matching the web app — /api/v1/config already sends all of this,
   // POS.tsx previously only read 2 of the 6 fields and hardcoded a
@@ -1337,6 +1407,7 @@ export default function DesktopPOS() {
         held: heldPermissions,
         client: creditClient,
         billingClient: creditBillingClient,
+        clientName: typedClient.client_name ?? null,
         days: creditDays,
         total: totals.total,
         reserved: creditReserved,
@@ -1347,6 +1418,12 @@ export default function DesktopPOS() {
   // The term follows what the company offers and what this seller may choose:
   // credit withdrawn puts the sale back on cash, and a term that is no longer
   // on offer falls back to the default the server would hold them to.
+  //
+  // The chosen type is watched as well as the rights, because a sale may be put
+  // back on credit after this has run — opening a queued credit sale does
+  // exactly that. Left on credit it was stored as cash anyway, while the
+  // refusal that reads off the chosen type kept the charge button dead: the
+  // alert said the sale would be saved as cash and nothing could save it.
   useEffect(() => {
     if (!permissionsKnown) return;
 
@@ -1362,7 +1439,7 @@ export default function DesktopPOS() {
     setCreditDays(current => current !== null && (anyDay || offered.includes(current))
       ? current
       : creditTerms.defaultTerm);
-  }, [creditTerms, heldPermissions, permissionsKnown]);
+  }, [creditTerms, heldPermissions, permissionsKnown, paymentType]);
 
   useEffect(() => {
     if (!import.meta.env.DEV) return;
@@ -1497,10 +1574,17 @@ export default function DesktopPOS() {
   // to the walk-in customer here, so every consecutive sale to the same
   // repeat customer silently re-priced (and re-recorded) against "Walk-in
   // Customer" unless the cashier remembered to re-pick them every time.
+  //
+  // A typed name is the other way round: the counter account stays chosen,
+  // because the next customer at the counter is one too, but the name belongs
+  // to the document that just printed. Left standing it bills the next walk-in
+  // under the last one's name.
   const resetCart = () => {
     setCart([]);
     setCashTendered('');
     setPaymentType(CASH);
+    setTypedClientName('');
+    setTypedClientTaxId('');
     setEditedDocument(null);
     priceListTouchedRef.current = false;
     saleKeyRef.current = null;
@@ -1512,6 +1596,9 @@ export default function DesktopPOS() {
     setCheckoutAccountId('');
     resetCart();
     setSelectedClientId('');
+    setTypedClientName('');
+    setTypedClientTaxId('');
+    preselectAppliedRef.current = false;
     setEditingInvoiceId(null);
   };
 
@@ -1535,6 +1622,8 @@ export default function DesktopPOS() {
       discountValue: item.manual_discount_value ?? undefined,
     })));
     setSelectedClientId(invoice.client_id);
+    setTypedClientName(invoice.client_name ?? '');
+    setTypedClientTaxId(invoice.client_tax_id ?? '');
     setPaymentMethod(canonicalPaymentMethod(invoice.payment_method));
     setPaymentType(invoice.payment_type === CREDIT ? CREDIT : CASH);
     setCreditDays(invoice.credit_days ?? null);
@@ -1603,8 +1692,8 @@ export default function DesktopPOS() {
       reference: invoice.invoice_number || invoice.id,
       issuedAt: new Date(invoice.created_at),
       locale: getLanguage() === 'es' ? 'es-HN' : 'en-US',
-      clientName: client?.name,
-      clientTaxId: client?.identification_number,
+      clientName: documentClientName(invoice, client?.name) ?? undefined,
+      clientTaxId: documentClientTaxId(invoice, client?.identification_number) ?? undefined,
       lines: invoice.items.map(it => ({
         name: it.name || it.sku || it.product_id,
         sku: it.sku || null,
@@ -1843,6 +1932,7 @@ export default function DesktopPOS() {
         phone: clientPhone || null,
         email: clientEmail || null,
         identification_number: clientIdent || null,
+        address: clientAddress(clientStreet, clientCity),
         price_list_id: null,
         updated_at: new Date().toISOString()
       };
@@ -1854,6 +1944,8 @@ export default function DesktopPOS() {
       setClientPhone('');
       setClientEmail('');
       setClientIdent('');
+      setClientStreet('');
+      setClientCity('');
       setShowNewClientModal(false);
 
       setToast({ message: `Client "${newClient.name}" registered successfully.`, type: 'success' });
@@ -2005,8 +2097,8 @@ export default function DesktopPOS() {
       locale: getLanguage() === 'es' ? 'es-HN' : 'en-US',
       cashierName: currentUser?.name || t('receiptActiveRegister'),
       sellerName: selectedSeller?.name ?? null,
-      clientName: client.name,
-      clientTaxId: client.identification_number,
+      clientName: documentClientName(typedClient, client.name),
+      clientTaxId: documentClientTaxId(typedClient, client.identification_number),
       lines: totals.items.map((line: any) => ({
         name: nameByProductId.get(line.product_id) || line.sku || '',
         sku: skuByProductId.get(line.product_id) || line.sku || null,
@@ -2114,6 +2206,8 @@ export default function DesktopPOS() {
         payment_method: takingPayment ? paymentMethod : '',
         payment_type: isCreditSale ? CREDIT : CASH,
         credit_days: isCreditSale ? creditDays : null,
+        client_name: typedClient.client_name ?? null,
+        client_tax_id: typedClient.client_tax_id ?? null,
         // No account is what makes the push omit the `payment` object, which is
         // how an unpaid sale reaches `/sync/pending-collections` for a cashier
         // to collect.
@@ -2938,7 +3032,9 @@ export default function DesktopPOS() {
                               className="w-full flex items-center justify-between bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg py-2 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none cursor-pointer transition text-left"
                             >
                               <span className="truncate">
-                                {currentClient.name} {currentClient.identification_number ? `(${currentClient.identification_number})` : ''}
+                                {isCounterSale
+                                  ? `${t('counterSaleOption')}${typedClient.client_name ? `: ${typedClient.client_name}` : ''}`
+                                  : `${currentClient.name}${currentClient.identification_number ? ` (${currentClient.identification_number})` : ''}`}
                               </span>
                               <ChevronDown className="w-4 h-4 text-zinc-400 flex-shrink-0" />
                             </button>
@@ -2970,12 +3066,38 @@ export default function DesktopPOS() {
 
                                 {/* Client List */}
                                 <div className="max-h-60 overflow-y-auto scrollbar">
+                                  {anchorClient && billingSearchQuery.trim() === '' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedClientId(anchorClient.id);
+                                        setIsBillingDropdownOpen(false);
+                                      }}
+                                      className={`w-full flex items-center justify-between text-left py-2 px-3 hover:bg-zinc-50 dark:hover:bg-zinc-900/60 cursor-pointer transition border-b border-zinc-100/50 dark:border-zinc-900/30 ${
+                                        isCounterSale ? 'bg-zinc-50/80 dark:bg-zinc-900/40' : ''
+                                      }`}
+                                    >
+                                      <div className="flex-1 min-w-0 pr-2">
+                                        <div className="font-bold text-xs text-zinc-800 dark:text-zinc-200 truncate">
+                                          {t('counterSaleOption')}
+                                        </div>
+                                        <div className="text-[9px] text-zinc-550 dark:text-zinc-500 font-semibold mt-0.5 font-sans truncate">
+                                          {t('counterSaleOptionHint', { client: anchorClient.name ?? '' })}
+                                        </div>
+                                      </div>
+                                      {isCounterSale && (
+                                        <Check className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0" />
+                                      )}
+                                    </button>
+                                  )}
                                   {filteredBillingClients.length === 0 ? (
                                     <div className="py-4 px-3 text-center text-xs text-zinc-550 dark:text-zinc-500">
                                       {t('noMatchingClients') || 'No se encontraron clientes'}
                                     </div>
                                   ) : (
-                                    filteredBillingClients.map((c) => (
+                                    filteredBillingClients
+                                      .filter(c => !(anchorClient && billingSearchQuery.trim() === '' && c.id === anchorClient.id))
+                                      .map((c) => (
                                       <button
                                         type="button"
                                         key={c.id}
@@ -3021,6 +3143,34 @@ export default function DesktopPOS() {
                     >
                       <UserPlus className="w-4 h-4" />
                     </button>
+                  {isCounterSale && (
+                    <div className="col-span-3 grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-2">
+                      <div className="min-w-0 flex flex-col gap-1">
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('typedClientNameLabel')}</label>
+                        <input
+                          type="text"
+                          maxLength={TYPED_NAME_MAX}
+                          value={typedClientName}
+                          onChange={(e) => setTypedClientName(e.target.value)}
+                          placeholder={t('typedClientNamePlaceholder')}
+                          className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg py-2 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
+                        />
+                      </div>
+                      <div className="min-w-0 flex flex-col gap-1">
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('taxIdLabel')}</label>
+                        <input
+                          type="text"
+                          maxLength={TYPED_TAX_ID_MAX}
+                          value={typedClientTaxId}
+                          onChange={(e) => setTypedClientTaxId(e.target.value)}
+                          className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-lg py-2 px-3 text-zinc-800 dark:text-zinc-200 text-xs font-semibold focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition"
+                        />
+                      </div>
+                      <p className="col-span-2 text-[10px] text-zinc-550 dark:text-zinc-500 leading-snug">
+                        {t('counterSaleBilledTo', { client: anchorClient?.name ?? '' })}
+                      </p>
+                    </div>
+                  )}
                   {invoicePriceListLayerEnabled && activePriceLists.length > 0 && (
                     <div className="min-w-0 flex flex-col gap-1 col-start-2 row-start-1">
                       <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('priceListLabel') || 'Lista de Precios'}</label>
@@ -3912,7 +4062,7 @@ export default function DesktopPOS() {
                             </button>
                           </td>
                           <td className="py-3.5 px-4 font-bold text-zinc-850 dark:text-zinc-200">
-                            {getClientName(inv.client_id)}
+                            {documentName(inv)}
                           </td>
                           <td className="py-3.5 px-4 text-center font-bold">
                             <span className="text-[10px] uppercase font-bold text-zinc-750 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded border border-zinc-205 dark:border-zinc-750">
@@ -4323,6 +4473,32 @@ export default function DesktopPOS() {
                     placeholder="john@doe.com"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('addressStreetLabel')}</label>
+                  <input
+                    type="text"
+                    value={clientStreet}
+                    onChange={(e) => setClientStreet(e.target.value)}
+                    className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                    placeholder={t('addressStreetPlaceholder')}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('addressCityLabel')}</label>
+                  <input
+                    type="text"
+                    value={clientCity}
+                    onChange={(e) => setClientCity(e.target.value)}
+                    className="w-full bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-900 rounded-xl py-2.5 px-3 text-zinc-800 dark:text-zinc-200 text-xs focus:border-zinc-950 dark:focus:border-zinc-100 outline-none"
+                    placeholder={t('addressCityPlaceholder')}
+                  />
+                </div>
+                <p className="col-span-2 text-[10px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                  {t('clientCreditContactHint')}
+                </p>
               </div>
 
               <button
@@ -4949,7 +5125,7 @@ export default function DesktopPOS() {
                 <div className="bg-zinc-50/50 dark:bg-zinc-950/40 p-4 rounded-2xl border border-zinc-200 dark:border-zinc-800/60 text-xs">
                   <h3 className="font-bold text-zinc-500 dark:text-zinc-400 uppercase text-[9px] mb-2 tracking-wider">{t('billedToLabel')}</h3>
                   <div className="flex flex-col gap-1">
-                    <p className="font-bold text-zinc-800 dark:text-zinc-200">{getClientName(selectedInvoiceDetails.client_id)}</p>
+                    <p className="font-bold text-zinc-800 dark:text-zinc-200">{documentName(selectedInvoiceDetails)}</p>
                     <p className="text-zinc-500 dark:text-zinc-400 dark:text-zinc-400">ID: {selectedInvoiceDetails.client_id}</p>
                   </div>
                 </div>

@@ -1,4 +1,5 @@
 import { CASH, CREDIT, dueDateFor, type PaymentType } from './credit';
+import { typedClientFields } from './counter_sale';
 import { settledLineTotal, settledSubtotal } from './money';
 import { canonicalPaymentMethod } from './payments';
 import { localIssueDate } from './issue_date';
@@ -26,15 +27,25 @@ import type { PendingInvoice } from './db';
  * payment method says what they pay with; the server's method list has no
  * `credit` in it, so the two are sent as what they are and the due date is
  * derived from the term rather than stored beside it.
+ *
+ * A fourth is the typed name of a counter sale, which has to be sent **twice**.
+ * The top-level `client_name` is the only field the server's credit rule reads
+ * (`ASS:1584`) and it is not stored; `meta` is merged as it arrives
+ * (`ASS:1417-1423`) and is the only place the name survives, which is what the
+ * document then prints. Sending one without the other either loses the name or
+ * lets a typed-name credit sale past the rule that forbids it.
  */
 export function pushedInvoicePayload(invoice: PendingInvoice): Record<string, unknown> {
   const issueDate = localIssueDate(invoice.created_at);
   const paymentType = pushedPaymentType(invoice);
+  const typed = typedClientFields(invoice.client_name, invoice.client_tax_id);
 
   return {
     id: invoice.id,
     client_uuid: invoice.id,
     client_id: invoice.client_id,
+    ...typed,
+    ...(typed.client_name ? { meta: typed } : {}),
     payment_type: paymentType,
     issue_date: issueDate,
     due_date: dueDateFor(issueDate, paymentType, invoice.credit_days ?? null),
@@ -94,6 +105,11 @@ function pushedLine(item: PendingInvoice['items'][number]): Record<string, unkno
 /**
  * The term a queued sale is pushed on.
  *
+ * A typed name cannot be sent as credit either: `client_name` filled is refused
+ * `validation.typed_client_cannot_use_credit`, and the counter refuses the same
+ * sale before it is rung, so a row that still carries both is a sale the push
+ * would spend rather than one the push would take.
+ *
  * A sale carrying `credit` but no usable term cannot be sent as credit: the
  * push reads the days back out of the dates, so an issue date equal to the due
  * date is refused `credit_days_invalid` and the refusal is not retryable, which
@@ -104,5 +120,7 @@ function pushedLine(item: PendingInvoice['items'][number]): Record<string, unkno
  * tender was the only thing the old payload had to go on.
  */
 function pushedPaymentType(invoice: PendingInvoice): PaymentType {
+  if (typedClientFields(invoice.client_name, invoice.client_tax_id).client_name) return CASH;
+
   return invoice.payment_type === CREDIT && Number(invoice.credit_days ?? 0) > 0 ? CREDIT : CASH;
 }

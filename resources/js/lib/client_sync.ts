@@ -6,6 +6,47 @@ import { approvalStatusesFrom, awaitsApproval } from './client_approval';
 import { nowIso } from './clock';
 import { t } from './i18n';
 
+/**
+ * The address a client carries, in the shape the column's `array` cast expects.
+ *
+ * Only the two keys the credit rule reads: `CreditSettings::missingContactFields`
+ * wants a phone **and** either `address.street` or `address.city`, so a client
+ * created at the counter without one can never buy on terms — which is the
+ * thing such a client most often wants to do next. A blank pair is null rather
+ * than an empty object, because `{}` satisfies nothing and reads as an address.
+ */
+export function clientAddress(street: unknown, city: unknown): { street?: string; city?: string } | null {
+  const trimmed = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+  const address = {
+    ...(trimmed(street) !== '' ? { street: trimmed(street) } : {}),
+    ...(trimmed(city) !== '' ? { city: trimmed(city) } : {}),
+  };
+
+  return Object.keys(address).length > 0 ? address : null;
+}
+
+/**
+ * An address in the shape the push may send, or null.
+ *
+ * The client feed selects the column raw, so a pulled address arrives as the
+ * stored JSON *string*. The column is `array`-cast on the server, so sending
+ * that string back would store a JSON-encoded string where an object belongs,
+ * and the client would then satisfy no credit check and print no address.
+ */
+function pushedAddress(value: unknown): Record<string, unknown> | null {
+  if (typeof value === 'string') {
+    if (value.trim() === '') return null;
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+    } catch {
+      return null;
+    }
+  }
+
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
 const inFlight = new Map<string, Promise<string>>();
 const mappingKey = (id: string) => `clientMapping:${id}`;
 export const isLocalClient = (id: string): boolean => id.startsWith('c-local-');
@@ -27,7 +68,8 @@ async function syncClient(id: string, storeId: string): Promise<string> {
   const response = await api.post('/api/v1/sync/clients', {
     store_id: storeId,
     changes: { created: [{ id, client_uuid: id, name: client.name, email: client.email,
-      phone: client.phone, tax_id: client.identification_number }] },
+      phone: client.phone, tax_id: client.identification_number,
+      address: pushedAddress(client.address) }] },
   });
   const serverId = response.data?.id_mappings?.[id];
   if (typeof serverId !== 'string' || !serverId || isLocalClient(serverId)) {
@@ -129,6 +171,11 @@ export async function prepareDocumentClients<T extends { id: string; client_id: 
  * type, tax_id, email, phone and address, and keeps its own copy when the
  * server's `updated_at` is newer. It drops nulls, so clearing a field here does
  * not clear it there.
+ *
+ * The address goes with the rest. Nothing on this terminal can edit one yet
+ * (gap W3 covers quick-create only), so today this carries the address a
+ * locally created client was given through to any later edit of the same row
+ * rather than dropping it.
  */
 export async function pushClientEdits(storeId: string): Promise<{ sent: number; refused: number }> {
   const dirty = (await db.clients.toArray()).filter(
@@ -145,6 +192,7 @@ export async function pushClientEdits(storeId: string): Promise<{ sent: number; 
         email: client.email,
         phone: client.phone,
         tax_id: client.identification_number,
+        address: pushedAddress(client.address),
         updated_at: client.updated_at,
       })),
     },

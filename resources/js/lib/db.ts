@@ -209,6 +209,19 @@ export interface PendingInvoice {
    */
   payment_type?: 'cash' | 'credit';
   credit_days?: number | null;
+  /**
+   * The name and RTN typed onto a counter sale, instead of a client record.
+   *
+   * The sale is still billed to `client_id` — the anchor client — and these
+   * belong to the document: the push sends them both at the top level, where
+   * the credit rule reads the name, and inside `meta`, which is the only place
+   * either survives and therefore what the paper shows. Read through
+   * `counter_sale.ts`, which also decides what a receipt prints: a typed name
+   * owns the tax id, so a counter sale with no RTN typed prints none rather
+   * than the anchor account's.
+   */
+  client_name?: string | null;
+  client_tax_id?: string | null;
   items: Array<{
     id?: string;
     product_id: string;

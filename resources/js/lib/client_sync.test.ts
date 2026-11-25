@@ -20,7 +20,7 @@ vi.mock('./db', () => {
 });
 import api from './axios';
 import { canModifyLocally, isDueForRetry } from './sync_retry';
-import { prepareDocumentClients, resolveClientId } from './client_sync';
+import { clientAddress, prepareDocumentClients, resolveClientId } from './client_sync';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -166,5 +166,65 @@ describe('offline client dependencies', () => {
     await expect(resolveClientId('c-local-missing', 'store')).rejects.toThrow();
     expect(api.post).not.toHaveBeenCalled();
     expect(await resolveClientId('c-1', 'store')).toBe('c-1');
+  });
+});
+
+describe('the address a counter-created client carries', () => {
+  /**
+   * `CreditSettings::missingContactFields` wants a phone and either
+   * `address.street` or `address.city`, so a client created at the counter
+   * without one can never buy on terms.
+   */
+  it('keeps only the keys that are filled, and is nothing when both are blank', () => {
+    expect(clientAddress(' Col. Palmira ', ' Tegucigalpa ')).toEqual({ street: 'Col. Palmira', city: 'Tegucigalpa' });
+    expect(clientAddress('Col. Palmira', '')).toEqual({ street: 'Col. Palmira' });
+    expect(clientAddress('', 'Tegucigalpa')).toEqual({ city: 'Tegucigalpa' });
+    expect(clientAddress('  ', null)).toBeNull();
+  });
+
+  it('sends the address with the client, so the server can sell to it on credit', async () => {
+    state.clients.set('c-local-two', {
+      id: 'c-local-two',
+      name: 'Maria Lopez',
+      phone: '9999-9999',
+      address: { street: 'Col. Palmira', city: 'Tegucigalpa' },
+    });
+    vi.mocked(api.post).mockResolvedValue({ data: { id_mappings: { 'c-local-two': 'server-two' } } });
+
+    await resolveClientId('c-local-two', 'store');
+
+    expect((vi.mocked(api.post).mock.calls[0][1] as any).changes.created[0]).toMatchObject({
+      phone: '9999-9999',
+      address: { street: 'Col. Palmira', city: 'Tegucigalpa' },
+    });
+  });
+
+  /**
+   * The feed selects `address` straight off the column with no cast, so a
+   * pulled address is the stored JSON *string*. The column is `array`-cast on
+   * the server, so sending the string back would store a JSON-encoded string
+   * where an object belongs — and the client would then satisfy no credit check.
+   */
+  it('parses an address pulled from the feed before sending it back', async () => {
+    state.clients.set('c-local-three', {
+      id: 'c-local-three',
+      name: 'Maria Lopez',
+      address: '{"street":"Col. Palmira","city":"Tegucigalpa"}',
+    });
+    vi.mocked(api.post).mockResolvedValue({ data: { id_mappings: { 'c-local-three': 'server-three' } } });
+
+    await resolveClientId('c-local-three', 'store');
+
+    expect((vi.mocked(api.post).mock.calls[0][1] as any).changes.created[0].address)
+      .toEqual({ street: 'Col. Palmira', city: 'Tegucigalpa' });
+  });
+
+  it('sends no address rather than a broken one', async () => {
+    state.clients.set('c-local-four', { id: 'c-local-four', name: 'Maria Lopez', address: 'not json' });
+    vi.mocked(api.post).mockResolvedValue({ data: { id_mappings: { 'c-local-four': 'server-four' } } });
+
+    await resolveClientId('c-local-four', 'store');
+
+    expect((vi.mocked(api.post).mock.calls[0][1] as any).changes.created[0].address).toBeNull();
   });
 });
