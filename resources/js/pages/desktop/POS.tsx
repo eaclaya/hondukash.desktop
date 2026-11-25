@@ -22,6 +22,7 @@ import {
   spendableCredit, type PaymentType, type QueuedCreditSale,
 } from '../../lib/credit';
 import { businessDate, clockIsBehindBusinessDay, readTenantCalendar } from '../../lib/issue_date';
+import { documentTags, offeredDocumentTags } from '../../lib/document_tags';
 import { lineStock, productReserved, refusingShortfalls, reservedShortfalls, stockShortfalls, type StockLevel, type StockLine } from '../../lib/stock';
 import { linesOverDiscountThreshold, typedDiscountCeiling } from '../../lib/line_discounts';
 import { awaitsApproval } from '../../lib/client_approval';
@@ -452,6 +453,13 @@ export default function DesktopPOS() {
   const [selectedQuoteDetails, setSelectedQuoteDetails] = useState<LocalQuote | null>(null);
   const [editingQuote, setEditingQuote] = useState<LocalQuote | null>(null);
 
+  /**
+   * The tags this document carries. They price it — a pricing rule may be
+   * conditioned on `invoice.tags` — so they are part of the sale and not a
+   * label on it, and they travel through every restore of the cart.
+   */
+  const [saleTags, setSaleTags] = useState<string[]>([]);
+
   // Quote States
   const [quoteNotes, setQuoteNotes] = useState('');
 
@@ -571,6 +579,7 @@ export default function DesktopPOS() {
         if (typeof stored.clientTaxId === 'string') setTypedClientTaxId(stored.clientTaxId);
         if (typeof stored.priceListId === 'string') setSelectedPriceListId(stored.priceListId);
         if (stored.priceListTouched) priceListTouchedRef.current = true;
+        setSaleTags(documentTags(stored.tags));
         if (typeof stored.editingInvoiceId === 'string') setEditingInvoiceId(stored.editingInvoiceId);
         if (typeof stored.saleKey === 'string') saleKeyRef.current = stored.saleKey;
       } finally {
@@ -631,11 +640,12 @@ export default function DesktopPOS() {
         clientTaxId: typedClientTaxId,
         priceListId: selectedPriceListId,
         priceListTouched: priceListTouchedRef.current,
+        tags: saleTags,
         editingInvoiceId,
         saleKey: saleKeyRef.current,
       },
     });
-  }, [cart, selectedClientId, typedClientName, typedClientTaxId, selectedPriceListId, editingInvoiceId, currentUser?.id]);
+  }, [cart, selectedClientId, typedClientName, typedClientTaxId, selectedPriceListId, saleTags, editingInvoiceId, currentUser?.id]);
 
   /**
    * Keep the chosen client pointing at a record that still exists.
@@ -1344,6 +1354,13 @@ export default function DesktopPOS() {
     }
   }, [availablePaymentMethods, paymentMethod]);
 
+  // The document tags any rule on this terminal keys on. None, and the till
+  // shows no tag field at all: a tag that no rule answers to prices nothing.
+  const offeredTags = useMemo(() => offeredDocumentTags(mappedRules), [mappedRules]);
+
+  const toggleSaleTag = (tag: string) =>
+    setSaleTags(prev => (prev.includes(tag) ? prev.filter(entry => entry !== tag) : [...prev, tag]));
+
   const showLinePriceList = linePriceListLayerEnabled && activePriceLists.length > 0;
 
   const calculateTotals = () => {
@@ -1364,7 +1381,7 @@ export default function DesktopPOS() {
     const payload = {
       client_id: selectedClientId || null,
       price_list_id: selectedPriceListId || null,
-      tags: [],
+      tags: saleTags,
       items: cart.map((item, idx) => ({
         index: idx,
         product_id: item.product.id,
@@ -1716,6 +1733,7 @@ export default function DesktopPOS() {
     setPaymentType(CASH);
     setTypedClientName('');
     setTypedClientTaxId('');
+    setSaleTags([]);
     setEditedDocument(null);
     priceListTouchedRef.current = false;
     saleKeyRef.current = null;
@@ -1756,6 +1774,7 @@ export default function DesktopPOS() {
     setSelectedClientId(invoice.client_id);
     setTypedClientName(invoice.client_name ?? '');
     setTypedClientTaxId(invoice.client_tax_id ?? '');
+    setSaleTags(documentTags(invoice.tags));
     setPaymentMethod(canonicalPaymentMethod(invoice.payment_method));
     setPaymentType(invoice.payment_type === CREDIT ? CREDIT : CASH);
     setCreditDays(invoice.credit_days ?? null);
@@ -1887,6 +1906,7 @@ export default function DesktopPOS() {
     })));
     setSelectedClientId(quote.client_id);
     setSelectedPriceListId(quote.price_list_id ?? '');
+    setSaleTags(documentTags(quote.tags));
     setSelectedQuoteDetails(null);
     setActiveTab('checkout');
 
@@ -1976,6 +1996,7 @@ export default function DesktopPOS() {
       clientName: clientsById.get(selectedClientId)?.name ?? null,
       typedClientName: typedClientName,
       typedClientTaxId: typedClientTaxId,
+      tags: saleTags,
       priceListId: selectedPriceListId,
       total: totals.total,
       items: cart.map(item => ({
@@ -2010,6 +2031,7 @@ export default function DesktopPOS() {
     setSelectedClientId(held.clientId);
     setTypedClientName(typeof held.typedClientName === 'string' ? held.typedClientName : '');
     setTypedClientTaxId(typeof held.typedClientTaxId === 'string' ? held.typedClientTaxId : '');
+    setSaleTags(documentTags(held.tags));
     setSelectedPriceListId(held.priceListId || '');
     await db.syncState.put({ key: 'heldCarts', value: heldCarts.filter((h: any) => h.id !== heldId) });
 
@@ -2373,6 +2395,7 @@ export default function DesktopPOS() {
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
         price_list_id: selectedPriceListId || null,
+        tags: documentTags(saleTags),
         payment_method: takingPayment ? paymentMethod : '',
         payment_type: isCreditSale ? CREDIT : CASH,
         credit_days: isCreditSale ? creditDays : null,
@@ -2518,6 +2541,7 @@ export default function DesktopPOS() {
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,
         price_list_id: selectedPriceListId || null,
+        tags: documentTags(saleTags),
         items: totals.items.map((tItem: any) => ({
           product_id: tItem.product_id,
           quantity: tItem.quantity,
@@ -3612,6 +3636,33 @@ export default function DesktopPOS() {
                         {sellerSettings.sellers.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
                       </select>
                     </label>
+                  )}
+
+                  {/* The document's tags. Offered only where a pricing rule on
+                      this terminal keys on one, because a tag no rule answers
+                      to prices nothing and the push stores it unread. */}
+                  {offeredTags.length > 0 && (
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{t('documentTagsLabel')}</label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {offeredTags.map(tag => (
+                          <button
+                            key={tag}
+                            type="button"
+                            aria-pressed={saleTags.includes(tag)}
+                            onClick={() => toggleSaleTag(tag)}
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                              saleTags.includes(tag)
+                                ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-white dark:text-zinc-950 dark:border-white'
+                                : 'bg-white text-zinc-600 border-zinc-300 hover:border-zinc-400 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800'
+                            }`}
+                          >
+                            {tag}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="text-[10px] font-medium normal-case tracking-normal text-zinc-500 dark:text-zinc-400">{t('documentTagsHint')}</span>
+                    </div>
                   )}
 
                   {registerMode && !cashRegister && (

@@ -1,5 +1,6 @@
 import { CASH, CREDIT, dueDateFor, type PaymentType } from './credit';
 import { typedClientFields } from './counter_sale';
+import { documentTags } from './document_tags';
 import { settledLineTotal, settledSubtotal } from './money';
 import { canonicalPaymentMethod } from './payments';
 import { businessDate, type TenantCalendar } from './issue_date';
@@ -58,6 +59,7 @@ export function pushedInvoicePayload(invoice: PendingInvoice, calendar: TenantCa
     tax_amount: invoice.tax_amount,
     discount_amount: invoice.discount_amount,
     price_list_id: invoice.price_list_id ?? null,
+    tags: documentTags(invoice.tags),
     total: invoice.total,
     occurred_at: invoice.created_at,
     ...(invoice.cash_session_id ? { cash_session_id: invoice.cash_session_id } : {}),

@@ -229,3 +229,18 @@ describe('the day a pushed sale is filed on', () => {
       .toBe(localIssueDate('2026-11-26T02:30:00.000Z'));
   });
 });
+
+describe('the tags a pushed document carries', () => {
+  /**
+   * A pricing rule can be conditioned on `invoice.tags`, so the tags are part
+   * of why the figures are what they are; the push stores them
+   * (`ASS:1416`) and the document has to arrive carrying them.
+   */
+  it('sends the tags the sale was priced with', () => {
+    expect(pushed(sale({ tags: [' promo ', 'promo', 'mayoreo'] })).tags).toEqual(['promo', 'mayoreo']);
+  });
+
+  it('sends an empty list for an untagged sale, which is what the server defaults to', () => {
+    expect(pushed(sale()).tags).toEqual([]);
+  });
+});

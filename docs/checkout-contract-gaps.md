@@ -7,7 +7,8 @@ against branch `fix/till-web-parity`. Phase 3 (A1, A2, A3, D3, D4, P7, W4)
 closed 2026-11-25; A5 was found while closing A3. Phase 4 (C1–C5) closed
 2026-11-25; C6 was found while closing them. Phase 5 (W1–W3) closed 2026-11-25;
 W5 was found while closing W2. Phase 6 (P6, A7) closed 2026-11-25; P10, P11
-and A6 were found while closing it.
+and A6 were found while closing it. Phase 7 (D1, D2, D5, D7, S1, A4) closed
+2026-11-25.
 
 Section numbers in the **Contract** column are the part and section of that
 document (`C §2.2` = Part C, section 2.2).
@@ -110,7 +111,7 @@ as the server has it), seller forcing when `can_change_salesman` is false
 | D4 | `payment.amount` was sent explicitly. | `D §6.1` | Fixed: the field is gone, so the server pays the total it settled (`ASS:1545`). The payload now has one home, `invoice_push.ts`, where the omission is pinned by a test instead of waiting to be re-added as an oversight. | **Closed** |
 | D5 | `require_open_register` is read and never enforced. | `D §4.3` | Fixed: `saleNeedsAnOpenRegister()` holds a sale whose **payment type** is cash when the tenant asks for a register and this terminal is selling into none, which is what `ensureCashSessionIfRequired` asks of a web save — `assertCashHasARegister` accepts any open register in the store, own or shared, so the shared register the fallback offers satisfies it too. A sale on credit is exempt on both sides: nothing is collected, so no register answers for it. The setting is read from the configuration rather than from the `/api/v1/register` payload that carries the same flag, because the configuration is pulled for the store being sold in and kept, so the answer survives a terminal that is offline when the sale is rung. The charge button, the submit and the cart banner read the one condition. Pinned by "needs one when the setting is on and this terminal holds none" and "never asks it of a sale on credit". | **Closed** |
 | D6 | No store credit tender, and no partial payment. | `D §3.2`, `D §3.5` | The push forwards `store_credit_amount`; the till never sends it, and requires the tender to cover the total. | Missing capability |
-| D7 | Invoice `tags` and `notes` are never sent. | `C §2.1` context fields | The preview payload always sends `tags: []` (`POS.tsx:1184`). Pricing rules can key on `invoice.tags`, so a tag-gated rule cannot fire at the till. | Divergence |
+| D7 | Invoice `tags` and `notes` are never sent. | `C §2.1` context fields | Fixed for `tags`: a sale carries its own, the preview is given them and both pushes send them (`ASS:1416` for a sale, `:1775` for a quote, each `$data['tags'] ?? []`). The tags **on offer** are read from the tenant's own pricing rules — every value a rule keys on through `invoice.tags` or `invoice.tag` with an affirmative operator (`offeredDocumentTags`) — because the API owns them and a tag no rule answers to prices nothing; a terminal whose rules key on none shows no tag field at all. A rule phrased negatively is not offered: it fires on an untagged document already, so a chosen tag could only switch it off. The tags survive all four cart restores and the held cart, as a typed price does, or a reopened sale would re-price without them. `notes` are still not sent — nothing on the till writes one. | **Closed** |
 
 ## 7. Out of scope — nothing to build
 

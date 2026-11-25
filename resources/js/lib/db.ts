@@ -228,6 +228,13 @@ export interface PendingInvoice {
    */
   client_name?: string | null;
   client_tax_id?: string | null;
+  /**
+   * The document's own tags, which a pricing rule may key on
+   * (`ConditionEvaluator` reads `invoice.tags`), so they belong to the priced
+   * figures and have to survive every restore of the cart. Read through
+   * `document_tags.ts`.
+   */
+  tags?: string[] | null;
   items: Array<{
     id?: string;
     product_id: string;
@@ -299,6 +306,8 @@ export interface LocalQuote {
   tax_amount: number;
   discount_amount: number;
   price_list_id?: string | null;
+  /** The document's own tags, which price it: see {@link PendingInvoice.tags}. */
+  tags?: string[] | null;
   items: Array<{
     id?: string;
     product_id: string;

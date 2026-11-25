@@ -2,6 +2,7 @@ import { prepareDocumentClients, isLocalClient, pushClientEdits } from '../lib/c
 import { awaitsApproval } from '../lib/client_approval';
 import { settledLineTotal, settledSubtotal } from '../lib/money';
 import { pushedInvoicePayload } from '../lib/invoice_push';
+import { documentTags } from '../lib/document_tags';
 import { businessDate, readTenantCalendar } from '../lib/issue_date';
 import { catalogBelongsToAnotherStore, STORE_SCOPED_SYNC_KEYS, storeQuantity, storeReserved } from '../lib/store_catalog';
 import { canonicalPaymentMethod } from '../lib/payments';
@@ -867,6 +868,7 @@ export function useSync() {
           tax_amount: quote.tax_amount,
           discount_amount: quote.discount_amount,
           price_list_id: quote.price_list_id ?? null,
+          tags: documentTags(quote.tags),
           total: quote.total,
           notes: quote.notes || null,
           items: quote.items.map(item => ({
