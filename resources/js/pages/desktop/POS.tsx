@@ -13,7 +13,9 @@ import {
   mayChooseCreditDays, mayCreateInvoice, mayCreateQuote, mayDeepDiscount, mayDiscount, maySellBelowCost,
   mayTakePayment, mayTypePrice, readPermissions,
 } from '../../lib/permissions';
-import { committedTypedPrice, linesUnderCostFloor, typedPriceShown } from '../../lib/typed_price';
+import {
+  committedTypedPrice, linesPinnedWithoutRight, linesUnderCostFloor, typedPriceShown,
+} from '../../lib/typed_price';
 import {
   CASH, CREDIT, billingClientFor, creditRefusalMessage, creditSaleRefusal, dueDateFor, mayOfferCredit,
   mayTypeAnyCreditDay, offeredCreditDays, postsToAccountNow, readCreditTerms, reservedCredit,
@@ -1374,6 +1376,10 @@ export default function DesktopPOS() {
   // `invoices:sell_below_cost` is its own right on the server and the push checks no floor at
   // all, so a typed price under cost is refused here or nowhere.
   const underCostLines = linesUnderCostFloor(totals.items ?? [], canSellBelowCost);
+  // Lines already carrying a hand-typed price, on a terminal where nobody may type one. The
+  // right keeps the field off the screen; it cannot unpin a line a restore brought back, and
+  // the push keeps whatever `unit_price` it is sent, so the sale is refused here or nowhere.
+  const pinnedLines = linesPinnedWithoutRight(totals.items ?? [], priceEditingOffered);
 
   const billingClientAwaitsApproval = awaitsApproval(clients.find(client => client.id === selectedClientId));
 
@@ -2237,6 +2243,10 @@ export default function DesktopPOS() {
       setToast({ message: t('typedPriceBelowCostBlocked', { count: underCostLines.length }), type: 'error' });
       return;
     }
+    if (pinnedLines.length > 0) {
+      setToast({ message: t('typedPriceNotPermittedBlocked', { count: pinnedLines.length }), type: 'error' });
+      return;
+    }
     if (creditRefusal) {
       setToast({ message: creditRefusalMessage(creditRefusal, t), type: 'error' });
       return;
@@ -2421,6 +2431,10 @@ export default function DesktopPOS() {
     }
     if (underCostLines.length > 0) {
       setToast({ message: t('typedPriceBelowCostBlocked', { count: underCostLines.length }), type: 'error' });
+      return;
+    }
+    if (pinnedLines.length > 0) {
+      setToast({ message: t('typedPriceNotPermittedBlocked', { count: pinnedLines.length }), type: 'error' });
       return;
     }
 
@@ -3027,7 +3041,7 @@ export default function DesktopPOS() {
                           <button
                             type="button"
                             role="menuitem"
-                            disabled={cart.length === 0 || !canQuoteHere || underCostLines.length > 0}
+                            disabled={cart.length === 0 || !canQuoteHere || underCostLines.length > 0 || pinnedLines.length > 0}
                             title={canQuoteHere ? undefined : t('quoteCreateNotPermitted')}
                             onClick={() => { setCartMenuOpen(false); handleCreateQuote(); }}
                             className="w-full px-3 py-2.5 flex items-center gap-2 text-xs font-bold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer text-left"
@@ -3732,6 +3746,12 @@ export default function DesktopPOS() {
                         <span>{t('typedPriceBelowCostBlocked', { count: underCostLines.length })}</span>
                       </div>
                     )}
+                    {pinnedLines.length > 0 && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('typedPriceNotPermittedBlocked', { count: pinnedLines.length })}</span>
+                      </div>
+                    )}
                     {creditRefusal && (
                       <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
                         <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
@@ -3740,7 +3760,7 @@ export default function DesktopPOS() {
                     )}
                     <button
                       onClick={handleCheckoutSubmit}
-                      disabled={checkoutBusy || cart.length === 0 || !canSellHere || !selectedClientId || billingClientAwaitsApproval || overstockedLines.length > 0 || overDiscountedLines.length > 0 || underCostLines.length > 0 || catalogIsForAnotherStore || totals.failed || creditRefusal !== null || (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) || (takingPayment && isCashSale && changeFor(totals.total, cashTendered) === null)}
+                      disabled={checkoutBusy || cart.length === 0 || !canSellHere || !selectedClientId || billingClientAwaitsApproval || overstockedLines.length > 0 || overDiscountedLines.length > 0 || underCostLines.length > 0 || pinnedLines.length > 0 || catalogIsForAnotherStore || totals.failed || creditRefusal !== null || (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) || (takingPayment && isCashSale && changeFor(totals.total, cashTendered) === null)}
                       className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
                     >
                       {checkoutBusy ? (

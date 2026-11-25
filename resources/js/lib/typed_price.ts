@@ -81,3 +81,21 @@ export interface PricedLine {
  */
 export const linesUnderCostFloor = <T extends PricedLine>(lines: readonly T[], maySellBelowCost: boolean): T[] =>
   maySellBelowCost ? [] : lines.filter(line => line.price_overridden === true && line.below_cost === true);
+
+/**
+ * The pinned lines this terminal must refuse: a price somebody typed, on a sale nobody here may
+ * price by hand.
+ *
+ * `mayTypePrice` keeps the field off the screen, which stops a price being typed and does
+ * nothing about one already on the line. A pinned line is restored as pinned from all four
+ * places a cart comes back from — the active cart, a sale reopened for editing, a quote taken up
+ * and a held cart resumed — and the calculator keeps its price against every rule and price
+ * list, so a cashier who may not price by hand can ring a price they cannot see, let alone
+ * change, and `/sync/invoices` stores whatever `unit_price` it is sent.
+ *
+ * The sale is refused rather than re-priced. Releasing the line to the engine would change the
+ * figure the customer was quoted a moment ago, under a cashier who was given no say in it;
+ * stopping is the answer that keeps both the price and the rule.
+ */
+export const linesPinnedWithoutRight = <T extends PricedLine>(lines: readonly T[], mayTypePrice: boolean): T[] =>
+  mayTypePrice ? [] : lines.filter(line => line.price_overridden === true);

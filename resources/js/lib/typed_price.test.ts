@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { committedTypedPrice, linesUnderCostFloor, netFromTypedPrice, typedPriceShown } from './typed_price';
+import {
+  committedTypedPrice, linesPinnedWithoutRight, linesUnderCostFloor, netFromTypedPrice, typedPriceShown,
+} from './typed_price';
 
 const percentage = { type: 'percentage' as const, value: 15 };
 const fixed = { type: 'fixed_amount' as const, value: 15 };
@@ -95,5 +97,33 @@ describe('the floor a typed price may not cross', () => {
    */
   it('leaves an engine price that already sits under cost alone', () => {
     expect(linesUnderCostFloor([lines[2]], false)).toEqual([]);
+  });
+});
+
+describe('a typed price on a terminal where nobody may type one', () => {
+  const lines = [
+    { product_id: 'typed', price_overridden: true, below_cost: false },
+    { product_id: 'typed-under', price_overridden: true, below_cost: true },
+    { product_id: 'engine', price_overridden: false, below_cost: false },
+  ];
+
+  /**
+   * `mayTypePrice` keeps the field off the screen, which stops a price being typed and does
+   * nothing about one a restore brought back pinned. Held carts live under one global key, so
+   * the supervisor's negotiated line is resumed by whoever is on the till next; the push keeps
+   * the `unit_price` it is sent, with no floor and no `price_overridden` column of its own.
+   */
+  it('refuses the lines somebody else priced by hand', () => {
+    expect(linesPinnedWithoutRight(lines, false).map(line => line.product_id))
+      .toEqual(['typed', 'typed-under']);
+  });
+
+  it('refuses nothing to a cashier who may price by hand', () => {
+    expect(linesPinnedWithoutRight(lines, true)).toEqual([]);
+  });
+
+  /** The engine's own price is nobody's doing and has never needed the right. */
+  it('leaves the engine priced lines alone', () => {
+    expect(linesPinnedWithoutRight([lines[2]], false)).toEqual([]);
   });
 });
