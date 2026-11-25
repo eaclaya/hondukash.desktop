@@ -249,6 +249,19 @@ export interface PendingInvoice {
      * again; this is the only part that belongs to the person.
      */
     manual_discount_value?: number | null;
+    /**
+     * The price the cashier typed on this line, as they typed it: gross under
+     * tax-inclusive pricing, net otherwise.
+     *
+     * `price` above is the net the push stores, derived from this. Both are
+     * kept because a document re-opened for editing has to be priced the way
+     * it was rung: without the typed figure the line falls back to the
+     * engine's price, which is how a negotiated price would quietly become a
+     * different one — and the push keeps whatever it is sent. A line with no
+     * typed price is absent here, which is what `price_overridden` means on
+     * the web's own lines.
+     */
+    typed_price?: number | null;
   }>;
   created_at: string;
   is_synced: number; // 0 = False, 1 = True
@@ -307,6 +320,19 @@ export interface LocalQuote {
      * again; this is the only part that belongs to the person.
      */
     manual_discount_value?: number | null;
+    /**
+     * The price the cashier typed on this line, as they typed it: gross under
+     * tax-inclusive pricing, net otherwise.
+     *
+     * `price` above is the net the push stores, derived from this. Both are
+     * kept because a document re-opened for editing has to be priced the way
+     * it was rung: without the typed figure the line falls back to the
+     * engine's price, which is how a negotiated price would quietly become a
+     * different one — and the push keeps whatever it is sent. A line with no
+     * typed price is absent here, which is what `price_overridden` means on
+     * the web's own lines.
+     */
+    typed_price?: number | null;
   }>;
   created_at: string;
   updated_at: string;

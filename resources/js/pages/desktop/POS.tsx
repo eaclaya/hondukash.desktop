@@ -11,8 +11,9 @@ import { cents } from '../../lib/money';
 import { canModifyLocally } from '../../lib/sync_retry';
 import {
   mayChooseCreditDays, mayCreateInvoice, mayCreateQuote, mayDeepDiscount, mayDiscount, maySellBelowCost,
-  mayTakePayment, readPermissions,
+  mayTakePayment, mayTypePrice, readPermissions,
 } from '../../lib/permissions';
+import { committedTypedPrice, linesUnderCostFloor, typedPriceShown } from '../../lib/typed_price';
 import {
   CASH, CREDIT, billingClientFor, creditRefusalMessage, creditSaleRefusal, dueDateFor, mayOfferCredit,
   mayTypeAnyCreditDay, offeredCreditDays, postsToAccountNow, readCreditTerms, reservedCredit,
@@ -77,6 +78,13 @@ interface CartItem {
   quantity: number;
   discountValue?: number;
   priceListId?: string | null;
+  /**
+   * The price the cashier typed on this line, in the convention the screen shows prices in:
+   * gross under tax-inclusive pricing, net otherwise. Present means the line is pinned — no
+   * pricing rule, price list or quantity change may price it again — and the stored net is
+   * derived from it by the calculator, never kept beside it, so the two cannot disagree.
+   */
+  typedPrice?: number;
 }
 
 const isActivePriceList = (pl: LocalPriceList): boolean =>
@@ -250,6 +258,9 @@ export default function DesktopPOS() {
   const checkoutInFlightRef = useRef(false);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({});
+  // What is in a line's price field while it is being typed, so the cart is only re-priced once
+  // the cashier is done: a half-typed "1" out of "15.50" would otherwise price the line at 1.
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
 
   const nextSaleKey = () => {
     if (!saleKeyRef.current) {
@@ -286,6 +297,14 @@ export default function DesktopPOS() {
   const canCollect = mayTakePayment(heldPermissions);
   const canSellHere = mayCreateInvoice(heldPermissions);
   const canQuoteHere = mayCreateQuote(heldPermissions);
+  const canSellBelowCost = maySellBelowCost(heldPermissions);
+  // Which store the stored configuration — and so the permission array in it — was pulled for.
+  const configStoreId = useLiveQuery(async () => (await db.syncState.get('config_store_id'))?.value ?? null, [], undefined);
+  // Whether this cashier may type a line price, for the store this terminal is selling in.
+  const priceEditingOffered = mayTypePrice(heldPermissions, {
+    permissionsStoreId: configStoreId,
+    activeStoreId: activeStore?.id ?? null,
+  });
   const [selectedPriceListId, setSelectedPriceListId] = useState<string>('');
   const priceLists = useLiveQuery(() => db.priceLists.toArray()) || [];
   const priceListProducts = useLiveQuery(
@@ -511,6 +530,7 @@ export default function DesktopPOS() {
             quantity: Number(line.quantity),
             discountValue: typeof line.discountValue === 'number' ? line.discountValue : undefined,
             priceListId: typeof line.priceListId === 'string' ? line.priceListId : null,
+            typedPrice: typeof line.typedPrice === 'number' ? line.typedPrice : undefined,
           }));
         if (lines.length === 0) return;
 
@@ -917,17 +937,21 @@ export default function DesktopPOS() {
     [pricingRules],
   );
 
+  // Whether the prices this terminal shows carry their tax, which is the tenant's own setting
+  // and never inferred: it decides what a typed price means and how a line's tax is computed.
+  const taxInclusivePricing: boolean = appConfig?.accounting?.tax_inclusive_pricing ?? false;
+
   const calculatorSettings = useMemo(() => {
     const invoicesSettings = appConfig?.module_settings?.invoices || appConfig?.invoices || {};
     return {
-      tax_inclusive_pricing: appConfig?.accounting?.tax_inclusive_pricing ?? false,
+      tax_inclusive_pricing: taxInclusivePricing,
       discount_enabled: invoicesSettings.discount_enabled ?? true,
       discount_applies_to: invoicesSettings.discount_applies_to ?? 'listing_price',
       current_store_id: activeStore?.id || null,
       can_deep_discount: mayDeepDiscount(heldPermissions),
-      can_sell_below_cost: maySellBelowCost(heldPermissions),
+      can_sell_below_cost: canSellBelowCost,
     };
-  }, [appConfig, activeStore, heldPermissions]);
+  }, [appConfig, activeStore, heldPermissions, canSellBelowCost, taxInclusivePricing]);
 
   const getPricingCalculatorForProducts = (productsList: LocalProduct[]) => {
     const productsMap = new Map();
@@ -1011,8 +1035,7 @@ export default function DesktopPOS() {
     const resolved = calc.resolveProductPrice(cachedProd, cachedClient, cachedInvoicePriceList, cachedInvoicePriceList === null);
 
     let price = resolved.unit_price;
-    const isTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
-    if (isTaxInclusive) {
+    if (taxInclusivePricing) {
       const rate = getTaxRate(product.tax_rate_id);
       price = price * (1 + rate / 100);
     }
@@ -1036,17 +1059,27 @@ export default function DesktopPOS() {
       return { unitPrice: fallback, lineTotal: fallback * item.quantity };
     }
 
-    const isTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
-    const rate = isTaxInclusive ? getTaxRate(item.product.tax_rate_id) : 0;
-    const unitPrice = Number(computed.unit_price ?? 0) * (1 + rate / 100);
+    const unitPrice = typedPriceShown(
+      Number(computed.unit_price ?? 0),
+      { type: computed.tax_rate_type ?? null, value: computed.tax_rate_value ?? null },
+      taxInclusivePricing,
+    );
 
     return { unitPrice, lineTotal: Number(computed.total ?? 0) };
   };
 
+  /**
+   * The figure the line's price field holds: what the cashier typed, else the engine's price in
+   * the convention they would type it in. The typed figure is shown back as typed rather than
+   * grossed up again from the stored net, which rounds up and would read a hundredth of a cent
+   * above the price the customer was quoted.
+   */
+  const linePriceField = (item: CartItem): number =>
+    item.typedPrice ?? cartLineFigures(item).unitPrice;
+
   const getProductGeneralDisplayPrice = (product: LocalProduct) => {
     let price = product.base_price;
-    const isTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
-    if (isTaxInclusive) {
+    if (taxInclusivePricing) {
       const rate = getTaxRate(product.tax_rate_id);
       price = price * (1 + rate / 100);
     }
@@ -1057,8 +1090,7 @@ export default function DesktopPOS() {
     const listPrices: Array<{ id: string; name: string; price: number; basePrice: number }> = [];
 
     const defaultRate = getTaxRate(product.tax_rate_id);
-    const defaultTaxInclusive = appConfig?.accounting?.tax_inclusive_pricing ?? false;
-    const defaultPrice = product.base_price * (defaultTaxInclusive ? (1 + defaultRate / 100) : 1);
+    const defaultPrice = product.base_price * (taxInclusivePricing ? (1 + defaultRate / 100) : 1);
     listPrices.push({ id: 'base', name: t('basePriceLabel') || 'Precio Venta', price: defaultPrice, basePrice: product.base_price });
 
     const calc = getPricingCalculatorForProducts([product]);
@@ -1081,7 +1113,7 @@ export default function DesktopPOS() {
 
       const resolved = calc.resolveProductPrice(cachedProd, null, cachedPL, true);
       const price = resolved.unit_price;
-      const displayPrice = price * (defaultTaxInclusive ? (1 + defaultRate / 100) : 1);
+      const displayPrice = price * (taxInclusivePricing ? (1 + defaultRate / 100) : 1);
       listPrices.push({ id: pl.id, name: pl.name, price: displayPrice, basePrice: price });
     });
 
@@ -1303,7 +1335,9 @@ export default function DesktopPOS() {
         quantity: item.quantity,
         manual_discount_type: manualDiscountTypeFor(item.discountValue),
         manual_discount_value: item.discountValue ?? 0,
-        price_list_id: item.priceListId ?? null
+        price_list_id: item.priceListId ?? null,
+        price_overridden: item.typedPrice !== undefined,
+        unit_price_with_tax: item.typedPrice ?? null
       }))
     };
 
@@ -1335,6 +1369,11 @@ export default function DesktopPOS() {
     discountApprovalThreshold,
     canApplyDeepDiscount,
   );
+
+  // Lines the cashier priced under what the goods cost, without the right that waives the floor.
+  // `invoices:sell_below_cost` is its own right on the server and the push checks no floor at
+  // all, so a typed price under cost is refused here or nowhere.
+  const underCostLines = linesUnderCostFloor(totals.items ?? [], canSellBelowCost);
 
   const billingClientAwaitsApproval = awaitsApproval(clients.find(client => client.id === selectedClientId));
 
@@ -1569,6 +1608,48 @@ export default function DesktopPOS() {
     ));
   };
 
+  /**
+   * Put the cashier's own price on a line, or give the line back to the engine.
+   *
+   * The figure is kept as typed — the convention the screen reads in — and converted to the
+   * stored net by the calculator, which is also where the line stops being re-priced. Keeping
+   * the net here as well would mean two figures for one price, and the one the push stores is
+   * the one nobody checked. Which figures count as typed at all is `committedTypedPrice`.
+   */
+  const setLineTypedPrice = (productId: string, typed: number | null) => {
+    if (!priceEditingOffered) return;
+    setCart(prev => prev.map(item => {
+      if (item.product.id !== productId) return item;
+      if (typed === null) {
+        const { typedPrice: _dropped, ...released } = item;
+        return released;
+      }
+      return { ...item, typedPrice: Math.max(typed, 0) };
+    }));
+  };
+
+  const setPriceDraft = (productId: string, raw: string) =>
+    setPriceDrafts(prev => ({ ...prev, [productId]: raw }));
+
+  const clearPriceDraft = (productId: string) => {
+    setPriceDrafts(prev => {
+      if (!(productId in prev)) return prev;
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+  };
+
+  const commitPriceDraft = (productId: string) => {
+    const draft = priceDrafts[productId];
+    clearPriceDraft(productId);
+    const item = cart.find(line => line.product.id === productId);
+    if (draft === undefined || !item) return;
+
+    const committed = committedTypedPrice(draft, linePriceField(item));
+    if (committed !== null) setLineTypedPrice(productId, committed);
+  };
+
   // Cart-only reset, used after a sale/quote completes — does NOT touch the
   // selected client. The previous version always reset selectedClientId back
   // to the walk-in customer here, so every consecutive sale to the same
@@ -1620,6 +1701,7 @@ export default function DesktopPOS() {
       quantity: item.quantity,
       priceListId: item.price_list_id ?? undefined,
       discountValue: item.manual_discount_value ?? undefined,
+      typedPrice: item.typed_price ?? undefined,
     })));
     setSelectedClientId(invoice.client_id);
     setTypedClientName(invoice.client_name ?? '');
@@ -1751,6 +1833,7 @@ export default function DesktopPOS() {
       quantity: item.quantity,
       priceListId: item.price_list_id ?? undefined,
       discountValue: item.manual_discount_value ?? undefined,
+      typedPrice: item.typed_price ?? undefined,
     })));
     setSelectedClientId(quote.client_id);
     setSelectedPriceListId(quote.price_list_id ?? '');
@@ -1850,6 +1933,7 @@ export default function DesktopPOS() {
         quantity: item.quantity,
         priceListId: item.priceListId ?? null,
         discountValue: item.discountValue ?? null,
+        typedPrice: item.typedPrice ?? null,
       })),
     };
     await db.syncState.put({ key: 'heldCarts', value: [...heldCarts, held] });
@@ -1871,6 +1955,7 @@ export default function DesktopPOS() {
       quantity: item.quantity,
       priceListId: item.priceListId ?? undefined,
       discountValue: item.discountValue ?? undefined,
+      typedPrice: typeof item.typedPrice === 'number' ? item.typedPrice : undefined,
     })));
     setSelectedClientId(held.clientId);
     setTypedClientName(typeof held.typedClientName === 'string' ? held.typedClientName : '');
@@ -2148,6 +2233,10 @@ export default function DesktopPOS() {
       setToast({ message: t('discountThresholdBlocked', { count: overDiscountedLines.length }), type: 'error' });
       return;
     }
+    if (underCostLines.length > 0) {
+      setToast({ message: t('typedPriceBelowCostBlocked', { count: underCostLines.length }), type: 'error' });
+      return;
+    }
     if (creditRefusal) {
       setToast({ message: creditRefusalMessage(creditRefusal, t), type: 'error' });
       return;
@@ -2237,7 +2326,8 @@ export default function DesktopPOS() {
           base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null,
           applied_rules: tItem.applied_rules ?? [],
           manual_discount_type: manualDiscountTypeFor(cart.find(c => c.product.id === tItem.product_id)?.discountValue),
-          manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
+          manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null,
+          typed_price: cart.find(c => c.product.id === tItem.product_id)?.typedPrice ?? null
         })),
         created_at: existingInvoice?.created_at || nowIso(),
         is_synced: 0,
@@ -2329,6 +2419,10 @@ export default function DesktopPOS() {
       setToast({ message: t('discountThresholdBlocked', { count: overDiscountedLines.length }), type: 'error' });
       return;
     }
+    if (underCostLines.length > 0) {
+      setToast({ message: t('typedPriceBelowCostBlocked', { count: underCostLines.length }), type: 'error' });
+      return;
+    }
 
     try {
       const quoteId = 'q-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
@@ -2359,7 +2453,8 @@ export default function DesktopPOS() {
           base_price: cart.find(c => c.product.id === tItem.product_id)?.product.base_price ?? null,
           applied_rules: tItem.applied_rules ?? [],
           manual_discount_type: manualDiscountTypeFor(cart.find(c => c.product.id === tItem.product_id)?.discountValue),
-          manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null
+          manual_discount_value: cart.find(c => c.product.id === tItem.product_id)?.discountValue ?? null,
+          typed_price: cart.find(c => c.product.id === tItem.product_id)?.typedPrice ?? null
         })),
         created_at: nowIso(),
         updated_at: nowIso(),
@@ -2932,7 +3027,7 @@ export default function DesktopPOS() {
                           <button
                             type="button"
                             role="menuitem"
-                            disabled={cart.length === 0 || !canQuoteHere}
+                            disabled={cart.length === 0 || !canQuoteHere || underCostLines.length > 0}
                             title={canQuoteHere ? undefined : t('quoteCreateNotPermitted')}
                             onClick={() => { setCartMenuOpen(false); handleCreateQuote(); }}
                             className="w-full px-3 py-2.5 flex items-center gap-2 text-xs font-bold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer text-left"
@@ -3289,8 +3384,46 @@ export default function DesktopPOS() {
                         </div>
                       </div>
 
-                      {(showLinePriceList || discountUiEnabled) && (
+                      {(showLinePriceList || discountUiEnabled || priceEditingOffered) && (
                         <div className="flex items-end gap-2 pt-0.5">
+                          {priceEditingOffered && (
+                            <label className="flex-1 min-w-0 flex flex-col gap-1">
+                              <span className="flex items-baseline justify-between gap-2 text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
+                                {t('typedPriceLabel')}
+                                {item.typedPrice !== undefined && (
+                                  <button
+                                    type="button"
+                                    onClick={() => { clearPriceDraft(item.product.id); setLineTypedPrice(item.product.id, null); }}
+                                    title={t('typedPriceRestore')}
+                                    aria-label={t('typedPriceRestore')}
+                                    className="flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                                  >
+                                    {t('typedPriceManual')}
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
+                              </span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={priceDrafts[item.product.id] ?? linePriceField(item).toFixed(2)}
+                                onChange={event => setPriceDraft(item.product.id, event.target.value)}
+                                onFocus={event => event.target.select()}
+                                onBlur={() => commitPriceDraft(item.product.id)}
+                                onKeyDown={event => {
+                                  if (event.key === 'Enter') {
+                                    event.preventDefault();
+                                    commitPriceDraft(item.product.id);
+                                  }
+                                  if (event.key === 'Escape') clearPriceDraft(item.product.id);
+                                }}
+                                aria-label={t('typedPriceLabel')}
+                                title={t('typedPriceLabel')}
+                                className={`w-full min-w-0 px-2 py-1 bg-zinc-50 dark:bg-zinc-950 border rounded-md text-[11px] font-bold text-right text-zinc-700 dark:text-zinc-350 focus:border-zinc-950 dark:focus:border-zinc-100 outline-none transition ${item.typedPrice !== undefined ? 'border-blue-400 dark:border-blue-800' : 'border-zinc-200 dark:border-zinc-900'}`}
+                              />
+                            </label>
+                          )}
+
                           {showLinePriceList && (
                             <label className="flex-1 min-w-0 flex flex-col gap-1">
                               <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">
@@ -3593,6 +3726,12 @@ export default function DesktopPOS() {
                         <span>{t('discountThresholdBlocked', { count: overDiscountedLines.length })}</span>
                       </div>
                     )}
+                    {underCostLines.length > 0 && (
+                      <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
+                        <span>{t('typedPriceBelowCostBlocked', { count: underCostLines.length })}</span>
+                      </div>
+                    )}
                     {creditRefusal && (
                       <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400">
                         <AlertCircle className="w-4 h-4 shrink-0 mt-px" />
@@ -3601,7 +3740,7 @@ export default function DesktopPOS() {
                     )}
                     <button
                       onClick={handleCheckoutSubmit}
-                      disabled={checkoutBusy || cart.length === 0 || !canSellHere || !selectedClientId || billingClientAwaitsApproval || overstockedLines.length > 0 || overDiscountedLines.length > 0 || catalogIsForAnotherStore || totals.failed || creditRefusal !== null || (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) || (takingPayment && isCashSale && changeFor(totals.total, cashTendered) === null)}
+                      disabled={checkoutBusy || cart.length === 0 || !canSellHere || !selectedClientId || billingClientAwaitsApproval || overstockedLines.length > 0 || overDiscountedLines.length > 0 || underCostLines.length > 0 || catalogIsForAnotherStore || totals.failed || creditRefusal !== null || (takingPayment && (!selectedPaymentMethod || !validCheckoutAccount)) || (takingPayment && isCashSale && changeFor(totals.total, cashTendered) === null)}
                       className="w-full bg-zinc-950 text-white hover:bg-zinc-900 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-100 disabled:opacity-40 font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer shadow-sm"
                     >
                       {checkoutBusy ? (

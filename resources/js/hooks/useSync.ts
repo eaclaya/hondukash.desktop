@@ -495,6 +495,16 @@ export function useSync() {
     return latestTimestamp;
   };
 
+  /**
+   * Refresh everything this terminal sells from, for one store.
+   *
+   * `/api/v1/config` is asked for that store by name, because every right is held per store and
+   * a request naming none resolves the permission array within the user's *first* active store
+   * instead (`ActsWithinAStore::actWithinDefaultStore`). `config_store_id` records which store
+   * the stored copy speaks for, so a right granted in one store cannot gate a sale rung in
+   * another — the terminal has no other way to tell, and for the typed price and the cost floor
+   * the push applies no check of its own.
+   */
   const pullAllData = async (storeId: string) => {
     if (syncInFlight) {
       console.warn('[Sync] pullAllData already running, skipping overlapping call.');
@@ -515,8 +525,9 @@ export function useSync() {
         }
       });
 
-      const configResponse = await api.get('/api/v1/config');
+      const configResponse = await api.get('/api/v1/config', { params: { store_id: storeId } });
       await db.syncState.put({ key: 'config', value: configResponse.data });
+      await db.syncState.put({ key: 'config_store_id', value: storeId });
 
       try {
         const edits = await pushClientEdits(storeId);

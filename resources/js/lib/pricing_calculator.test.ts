@@ -903,3 +903,129 @@ describe('a sale price adjustment lowers the price', () => {
     expect(result.items[0].unit_price).toBe(170);
   });
 });
+
+describe('a price the cashier typed', () => {
+  /**
+   * `TIS:432-439` converts the typed gross with `TypedPrices::netFromTyped` and stores that net.
+   * The push keeps it as sent, so the figure here is the one in the tenant database: 580.00
+   * typed on a 15% line is 504.3479, four decimals, rounded up.
+   */
+  it('is stored as the net behind the gross, to four decimals', () => {
+    const calc = build({ settings: { tax_inclusive_pricing: true } });
+
+    const result = calc.preview({ items: [line({ price_overridden: true, unit_price_with_tax: 580 })] });
+
+    expect(result.items[0].unit_price).toBe(504.3479);
+    expect(result.items[0].price_overridden).toBe(true);
+    expect(result.items[0].unit_price_with_tax).toBe(580);
+    expect(result.totals.total).toBe(580);
+  });
+
+  it('is stored as typed when the prices on screen exclude tax', () => {
+    const calc = build();
+
+    const result = calc.preview({ items: [line({ price_overridden: true, unit_price_with_tax: 80 })] });
+
+    expect(result.items[0].unit_price).toBe(80);
+    expect(result.totals.total).toBe(92);
+  });
+
+  /**
+   * `TIS:475` hands a typed line an empty rule collection. A sale negotiated at the counter that
+   * a rule then discounts again is money nobody agreed to, and the push applies no rule of its
+   * own, so the line has to arrive already settled.
+   */
+  it('is not discounted again by a pricing rule', () => {
+    const calc = build({ rules: [rule({ value: 10 })] });
+
+    const typed = calc.preview({ items: [line({ price_overridden: true, unit_price_with_tax: 80 })] });
+
+    expect(typed.items[0].unit_price).toBe(80);
+    expect(typed.items[0].discount_amount).toBe(0);
+    expect(typed.items[0].applied_rules).toHaveLength(0);
+    expect(calc.preview({ items: [line()] }).items[0].discount_amount).toBe(10);
+  });
+
+  /** `TIS:437` drops the pre-resolved price, so no price list — line, document, client or default — replaces it. */
+  it('is not replaced by a price list, the line’s own or the document’s', () => {
+    const list: CachedPriceList = {
+      id: 'pl-wholesale',
+      name: 'Wholesale',
+      is_active: true,
+      is_default: true,
+      overrides: [{ product_id: 'p1', store_id: null, price: 60 }],
+    };
+    const calc = build({ priceLists: [list] });
+
+    const document = calc.preview({
+      price_list_id: list.id,
+      items: [line({ price_overridden: true, unit_price_with_tax: 80 })],
+    });
+    const perLine = calc.preview({
+      items: [line({ price_overridden: true, unit_price_with_tax: 80, price_list_id: list.id })],
+    });
+    const detail = calc.preview({
+      items: [line({ price_overridden: true, unit_price_with_tax: 80, price_list_id: ITEM_PRICE_LIST_NONE })],
+    });
+
+    expect(document.items[0].unit_price).toBe(80);
+    expect(perLine.items[0].unit_price).toBe(80);
+    expect(detail.items[0].unit_price).toBe(80);
+    expect(calc.preview({ items: [line()] }).items[0].unit_price).toBe(60);
+  });
+
+  it('holds its price when the quantity changes, and multiplies by it', () => {
+    const calc = build();
+
+    const result = calc.preview({ items: [line({ quantity: 7, price_overridden: true, unit_price_with_tax: 80 })] });
+
+    expect(result.items[0].unit_price).toBe(80);
+    expect(result.items[0].total).toBe(644);
+  });
+
+  /**
+   * The cap and the warning are two different things (`TIS:2406-2430`): the permission waives
+   * the cap, not the fact, so `below_cost` is reported for a typed price under cost whoever
+   * typed it. The device refuses the line on that flag — see `linesUnderCostFloor`.
+   */
+  it('is reported below cost when it undercuts what the goods cost this store', () => {
+    const calc = build({
+      products: [product({ base_cost: 46 })],
+      settings: { tax_inclusive_pricing: true, can_sell_below_cost: false },
+    });
+
+    const under = calc.preview({ items: [line({ price_overridden: true, unit_price_with_tax: 39 })] });
+    const over = calc.preview({ items: [line({ price_overridden: true, unit_price_with_tax: 50 })] });
+
+    expect(under.items[0].cost_price).toBe(40);
+    expect(under.items[0].below_cost).toBe(true);
+    expect(over.items[0].below_cost).toBe(false);
+  });
+
+  it('is reported below cost to a holder of the cost right too, who is simply not stopped', () => {
+    const calc = build({
+      products: [product({ base_cost: 46 })],
+      settings: { tax_inclusive_pricing: true, can_sell_below_cost: true },
+    });
+
+    expect(calc.preview({ items: [line({ price_overridden: true, unit_price_with_tax: 39 })] }).items[0].below_cost).toBe(true);
+  });
+
+  it('carries a line that was never typed as the engine priced it, with no mark on it', () => {
+    const result = build().preview({ items: [line()] });
+
+    expect(result.items[0].price_overridden).toBe(false);
+    expect(result.items[0].unit_price_with_tax).toBeNull();
+  });
+
+  /** A fixed-amount rate is an amount per unit, which no percentage can express (`LinePrice::netFromRate`). */
+  it('takes a fixed-amount tax off a typed gross rather than a proportion of it', () => {
+    const calc = build({
+      products: [product({ tax_rate_id: FIXED_5.id })],
+      taxRates: [FIXED_5],
+      settings: { tax_inclusive_pricing: true },
+    });
+
+    expect(calc.preview({ items: [line({ price_overridden: true, unit_price_with_tax: 85 })] }).items[0].unit_price).toBe(80);
+  });
+});

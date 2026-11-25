@@ -13,6 +13,7 @@ export const APPLY_DEEP_DISCOUNT = 'invoices:apply_deep_discount';
 export const SELL_BELOW_COST = 'invoices:sell_below_cost';
 export const SET_PAYMENT_TYPE = 'invoices:set_payment_type';
 export const SET_CREDIT_DAYS = 'invoices:set_credit_days';
+export const EDIT_PRICE = 'invoices:edit_price';
 
 /** The role the server opens every gate for, whatever its permission array says. */
 const SUPERADMIN = 'Superadmin';
@@ -112,6 +113,46 @@ export const maySellBelowCost = (held: PermissionSet): boolean => held.holds(SEL
  * a terminal that cannot establish the right offers cash terms only.
  */
 export const mayChoosePaymentType = (held: PermissionSet): boolean => held.holds(SET_PAYMENT_TYPE);
+
+/**
+ * Which store a set of rights was resolved for, and which store the terminal is selling in.
+ *
+ * Every right is held per store — Spatie's team id is the store id, and `/api/v1/config`
+ * resolves the permission array within the store the request names
+ * (`ActsWithinAStore::actWithinDefaultStore`). A request that names none resolves within the
+ * user's first active store instead, which is also the store the login snapshot was computed
+ * for, so neither source speaks for the store a cashier has since switched to.
+ */
+export interface StoreScope {
+  /** The store `/api/v1/config` was asked for when the stored copy was pulled. */
+  permissionsStoreId: string | null | undefined;
+  /** The store this terminal is selling in. */
+  activeStoreId: string | null | undefined;
+}
+
+/**
+ * Whether the rights on hand were resolved for the store the terminal is selling in.
+ *
+ * Unknown is not the same as granted: a terminal whose configuration predates store-scoped
+ * pulls, or that has switched store and not yet re-synced, cannot say which store its rights
+ * came from, and a right carried in from another store is exactly what this refuses.
+ */
+export const rightsBelongToStore = ({ permissionsStoreId, activeStoreId }: StoreScope): boolean =>
+  typeof permissionsStoreId === 'string'
+  && permissionsStoreId !== ''
+  && permissionsStoreId === activeStoreId;
+
+/**
+ * Whether the user may type a line's own sale price, here, in this store.
+ *
+ * The push stores `unit_price` exactly as it is sent and has no `price_overridden` field
+ * (`TypedPrices::validate` runs on the web's own save path and nowhere near `/sync/invoices`),
+ * so this is the only place the rule exists: a gate that is wrong lets anyone sell at any
+ * price, and the figure is kept. It is therefore held to the store the rights were read for
+ * rather than to the rights alone.
+ */
+export const mayTypePrice = (held: PermissionSet, scope: StoreScope): boolean =>
+  rightsBelongToStore(scope) && held.holds(EDIT_PRICE);
 
 /**
  * Whether the user may depart from the company's default credit term.

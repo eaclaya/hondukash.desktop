@@ -1,4 +1,5 @@
 import { cents, percentageTax, precise } from './money';
+import { netFromTypedPrice, typedPriceShown, type LineTaxRate } from './typed_price';
 
 // TypeScript Reference Implementation of the Offline Pricing Calculator
 // This code aligns 1-to-1 with the Laravel backend calculation logic.
@@ -144,6 +145,16 @@ export class OfflinePricingCalculator {
     this.settings = settings;
   }
 
+  /**
+   * Price a cart exactly as `TenantInvoiceService::preview()` would.
+   *
+   * A line carrying `price_overridden` is pinned here and nowhere else, which is the point: it
+   * keeps the price it was given, no pricing rule is offered it, and no price list — the line's,
+   * the document's, the client's or the default — replaces it. Guarding each of those callers
+   * instead would leave the next one to be written unguarded, and the push stores whatever price
+   * it is handed. The typed figure arrives as `unit_price_with_tax`, in the convention the screen
+   * shows it in; see `netFromTypedPrice`.
+   */
   public preview(payload: any): any {
     const rawItems = Array.isArray(payload.items) ? payload.items : [];
     const items = this.normalisePreviewItems(rawItems);
@@ -193,7 +204,20 @@ export class OfflinePricingCalculator {
 
       let preResolved: { unit_price: number; price_list_price: number | null; has_list_price: boolean };
 
-      if (itemPriceListId === ITEM_PRICE_LIST_NONE && product) {
+      const priceTyped = item.price_overridden === true;
+      const typedPrice = priceTyped && item.unit_price_with_tax !== null ? item.unit_price_with_tax : null;
+
+      if (typedPrice !== null) {
+        item.unit_price = netFromTypedPrice(
+          typedPrice,
+          this.resolveItemTaxRate(item, product),
+          this.settings.tax_inclusive_pricing,
+        );
+      }
+
+      if (priceTyped) {
+        preResolved = { unit_price: Math.max(item.unit_price, 0), price_list_price: null, has_list_price: false };
+      } else if (itemPriceListId === ITEM_PRICE_LIST_NONE && product) {
         preResolved = {
           unit_price: this.storeOrBasePrice(product),
           price_list_price: null,
@@ -218,7 +242,7 @@ export class OfflinePricingCalculator {
       const lineResult = this.applyPricingRulesToItem(
         item,
         product,
-        activeRules,
+        priceTyped ? [] : activeRules,
         invoiceContext,
         skuQuantityTotals,
         preResolved
@@ -264,6 +288,16 @@ export class OfflinePricingCalculator {
         tax_rate_value: lineResult.tax_rate_value,
         cost_price: lineResult.cost_price,
         below_cost: lineResult.below_cost,
+        price_overridden: priceTyped,
+        unit_price_with_tax: priceTyped
+          ? (typedPrice !== null
+              ? typedPrice
+              : typedPriceShown(
+                  lineResult.unit_price,
+                  this.resolveItemTaxRate(item, product),
+                  this.settings.tax_inclusive_pricing,
+                ))
+          : null,
       });
     }
 
@@ -820,6 +854,23 @@ export class OfflinePricingCalculator {
     return percentageTax(lineSubtotal, rateValue, this.settings.tax_inclusive_pricing);
   }
 
+  /**
+   * The rate a typed price is converted through: the line's own where it carries one, else the
+   * product's. Port of the resolution in TypedPrices::netFromTyped(), which reads the rate's
+   * calculation type as well as its number — a fixed-amount rate is added per unit rather than
+   * taken as a proportion, so the two cannot be collapsed into a percentage.
+   */
+  private resolveItemTaxRate(item: any, product: CachedProduct | null): LineTaxRate {
+    const itemType = this.normaliseTaxRateType(item.tax_rate_type);
+    if (itemType && item.tax_rate_value !== null && item.tax_rate_value !== undefined) {
+      return { type: itemType, value: item.tax_rate_value };
+    }
+
+    const taxRate = product?.tax_rate_id ? this.taxRates.get(product.tax_rate_id) : undefined;
+
+    return taxRate ? { type: taxRate.calculation_type, value: taxRate.tax_rate } : { type: null, value: null };
+  }
+
   private resolveItemTaxRateValue(item: any, product: CachedProduct | null): number {
     if (item.tax_rate_type === 'percentage' && item.tax_rate_value !== null) {
       return item.tax_rate_value;
@@ -869,6 +920,10 @@ export class OfflinePricingCalculator {
         manual_discount_type: ['none', 'percentage', 'fixed'].includes(item.manual_discount_type) ? item.manual_discount_type : 'none',
         manual_discount_value: this.parseNum(item.manual_discount_value, 0),
         price_list_id: item.price_list_id || null,
+        price_overridden: item.price_overridden === true,
+        unit_price_with_tax: item.unit_price_with_tax !== undefined
+          ? this.parseNum(item.unit_price_with_tax, null)
+          : null,
       };
     });
   }

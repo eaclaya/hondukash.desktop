@@ -112,6 +112,14 @@ export default function DesktopLogin() {
     };
   }, []);
 
+  /**
+   * The step between signing in and selling: which store, and which drawer its takings go to.
+   *
+   * The configuration is pulled for the store the login named, which is the store the user's
+   * rights were resolved within, and `config_store_id` says so. A cashier who then picks a
+   * different store is selling with rights read for another one, and the terminal withholds
+   * what those rights gate (`rightsBelongToStore`) until the first sync for the store they chose.
+   */
   const enterTerminalSetup = async (stores: any[], primaryStore: any) => {
     setAvailableStores(stores || []);
     setSelectedStoreId(primaryStore?.id || (stores?.length === 1 ? stores[0].id : ''));
@@ -123,8 +131,12 @@ export default function DesktopLogin() {
     let loadError: string | null = null;
     setSignedInUser((await db.syncState.get('user'))?.value ?? null);
     try {
-      const response = await api.get('/api/v1/config');
+      const response = await api.get('/api/v1/config', {
+        params: primaryStore?.id ? { store_id: primaryStore.id } : undefined,
+      });
       await db.syncState.put({ key: 'config', value: response.data });
+      if (primaryStore?.id) await db.syncState.put({ key: 'config_store_id', value: primaryStore.id });
+      else await db.syncState.delete('config_store_id');
       fullConfig = response.data;
       rawPayments = response.data?.payments;
       config = readPaymentConfiguration(rawPayments);

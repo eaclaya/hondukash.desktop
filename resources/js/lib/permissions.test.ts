@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   mayCreateInvoice, mayCreateQuote, mayDeepDiscount, mayDiscount, maySellBelowCost, mayTakePayment,
-  readPermissions,
+  mayTypePrice, readPermissions, rightsBelongToStore,
 } from './permissions';
 
 const config = (permissions: string[], role = 'Vendedor') => ({ user: { role, permissions } });
@@ -103,5 +103,57 @@ describe('the rights this terminal credits the user with', () => {
     const held = readPermissions({ user: { role: 'Vendedor', permissions: 'invoices:create' } }, null);
 
     expect(mayCreateInvoice(held)).toBe(false);
+  });
+});
+
+describe('who may type a line price', () => {
+  const here = { permissionsStoreId: 'store-a', activeStoreId: 'store-a' };
+
+  it('offers it to the holder of the right in the store the rights were read for', () => {
+    const held = readPermissions(config(['invoices:edit_price']), null);
+
+    expect(mayTypePrice(held, here)).toBe(true);
+  });
+
+  it('offers it to nobody else, whatever else they hold', () => {
+    const held = readPermissions(config(['invoices:create', 'invoices:apply_deep_discount', 'invoices:sell_below_cost']), null);
+
+    expect(mayTypePrice(held, here)).toBe(false);
+  });
+
+  /**
+   * Rights are held per store — Spatie's team id is the store id — so a cashier who switched
+   * store is holding an array computed somewhere else. The push stores `unit_price` as sent and
+   * has no `price_overridden` field, so a right carried in from another store is the whole gate.
+   */
+  it('withholds it when the rights were read for a different store', () => {
+    const held = readPermissions(config(['invoices:edit_price']), null);
+
+    expect(mayTypePrice(held, { permissionsStoreId: 'store-a', activeStoreId: 'store-b' })).toBe(false);
+  });
+
+  /**
+   * A terminal whose configuration predates store-scoped pulls, or that has not synced since
+   * the cashier chose a store, cannot say which store its rights came from. Unknown is not
+   * granted: the field stays away until a sync for this store says otherwise.
+   */
+  it('withholds it when nothing says which store the rights came from', () => {
+    const held = readPermissions(config(['invoices:edit_price']), null);
+
+    expect(mayTypePrice(held, { permissionsStoreId: null, activeStoreId: 'store-a' })).toBe(false);
+    expect(mayTypePrice(held, { permissionsStoreId: undefined, activeStoreId: 'store-a' })).toBe(false);
+    expect(mayTypePrice(held, { permissionsStoreId: 'store-a', activeStoreId: null })).toBe(false);
+    expect(mayTypePrice(held, { permissionsStoreId: '', activeStoreId: '' })).toBe(false);
+  });
+
+  it('offers it to a Superadmin, whose role opens every gate the array never lists', () => {
+    const held = readPermissions(config([], 'Superadmin'), null);
+
+    expect(mayTypePrice(held, here)).toBe(true);
+  });
+
+  it('says plainly whether the rights on hand belong to the store being sold in', () => {
+    expect(rightsBelongToStore(here)).toBe(true);
+    expect(rightsBelongToStore({ permissionsStoreId: 'store-a', activeStoreId: 'store-b' })).toBe(false);
   });
 });
