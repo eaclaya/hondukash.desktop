@@ -176,7 +176,7 @@ export function terminalReadiness(input: ReadinessInput): TerminalReadiness {
     narrowing.push(finding('cannotDiscount', 'narrowing', APPLY_DISCOUNT));
   }
 
-  if (!rightsBelongToStore(scope)) {
+  if (known && !rightsBelongToStore(scope)) {
     narrowing.push(finding('rightsFromAnotherStore', 'narrowing'));
   } else if (known && !mayTypePrice(held, scope)) {
     narrowing.push(finding('cannotTypePrice', 'narrowing', EDIT_PRICE));

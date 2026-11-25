@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   mayApproveClient, mayCreateInvoice, mayCreateQuote, mayDeepDiscount, mayDiscount, maySellBelowCost,
-  mayTakePayment, mayTypePrice, readPermissions, rightsBelongToStore,
+  mayTakePayment, mayTypePrice, mayTypeQuotePrice, readPermissions, rightsBelongToStore,
 } from './permissions';
 
 const config = (permissions: string[], role = 'Vendedor') => ({ user: { role, permissions } });
@@ -97,6 +97,31 @@ describe('the rights this terminal credits the user with', () => {
 
     expect(mayCreateQuote(held)).toBe(true);
     expect(mayCreateInvoice(held)).toBe(false);
+  });
+
+  /**
+   * `TypedPrices::INVOICES` is `invoices:edit_price` and `TypedPrices::QUOTES` is
+   * `quotes:edit_price`; the web asks each of its own document and `/sync/quotes` asks for
+   * neither, so holding the sale right must not let a quote carry a typed price.
+   */
+  it('reads the price right for a quote apart from the one for a sale', () => {
+    const scope = { permissionsStoreId: 'store-1', activeStoreId: 'store-1' };
+    const seller = readPermissions(config(['invoices:edit_price']), null);
+    const quoter = readPermissions(config(['quotes:edit_price']), null);
+
+    expect(mayTypePrice(seller, scope)).toBe(true);
+    expect(mayTypeQuotePrice(seller, scope)).toBe(false);
+    expect(mayTypePrice(quoter, scope)).toBe(false);
+    expect(mayTypeQuotePrice(quoter, scope)).toBe(true);
+  });
+
+  /** Both are store-scoped: rights read for another store settle neither. */
+  it('withholds both price rights when the rights came from another store', () => {
+    const scope = { permissionsStoreId: 'store-1', activeStoreId: 'store-2' };
+    const held = readPermissions(config(['invoices:edit_price', 'quotes:edit_price']), null);
+
+    expect(mayTypePrice(held, scope)).toBe(false);
+    expect(mayTypeQuotePrice(held, scope)).toBe(false);
   });
 
   it('ignores a permissions field that is not a list of names', () => {

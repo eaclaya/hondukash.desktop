@@ -11,7 +11,7 @@ import { cents } from '../../lib/money';
 import { canModifyLocally } from '../../lib/sync_retry';
 import {
   mayChooseCreditDays, mayCreateInvoice, mayCreateQuote, mayDeepDiscount, mayDiscount, maySellBelowCost,
-  mayTakePayment, mayTypePrice, readPermissions,
+  mayTakePayment, mayTypePrice, mayTypeQuotePrice, readPermissions,
 } from '../../lib/permissions';
 import {
   committedTypedPrice, linesPinnedWithoutRight, linesUnderCostFloor, typedPriceShown,
@@ -336,7 +336,12 @@ export default function DesktopPOS() {
     activeStoreId: activeStore?.id ?? null,
   }), [configStoreId, activeStore?.id]);
   // Whether this cashier may type a line price, for the store this terminal is selling in.
-  const priceEditingOffered = mayTypePrice(heldPermissions, permissionScope);
+  // The sale and the quote are separate rights on the server (`TypedPrices::INVOICES` and
+  // `::QUOTES`) and this cart becomes either document, so the field is offered to a holder of
+  // either and a pinned line is refused per document, where the document is known.
+  const mayTypeSalePrice = mayTypePrice(heldPermissions, permissionScope);
+  const mayTypeQuotedPrice = mayTypeQuotePrice(heldPermissions, permissionScope);
+  const priceEditingOffered = mayTypeSalePrice || mayTypeQuotedPrice;
   /**
    * The sale type this document is. Null is the system invoice type, which is
    * what every sale this terminal rang used to be.
@@ -1522,7 +1527,10 @@ export default function DesktopPOS() {
   // Lines already carrying a hand-typed price, on a terminal where nobody may type one. The
   // right keeps the field off the screen; it cannot unpin a line a restore brought back, and
   // the push keeps whatever `unit_price` it is sent, so the sale is refused here or nowhere.
-  const pinnedLines = linesPinnedWithoutRight(totals.items ?? [], priceEditingOffered);
+  const pinnedLines = linesPinnedWithoutRight(totals.items ?? [], mayTypeSalePrice);
+  // The same lines judged by the quote right, because `/sync/quotes` stores the price it is
+  // sent and asks for neither — so a typed line on a quote is refused here or nowhere.
+  const quotePinnedLines = linesPinnedWithoutRight(totals.items ?? [], mayTypeQuotedPrice);
 
   // A cash sale the tenant will not have without an open register
   // (`invoices.require_open_register`). The push runs as "replaying", where the
@@ -2619,8 +2627,8 @@ export default function DesktopPOS() {
       setToast({ message: t('typedPriceBelowCostBlocked', { count: underCostLines.length }), type: 'error' });
       return;
     }
-    if (pinnedLines.length > 0) {
-      setToast({ message: t('typedPriceNotPermittedBlocked', { count: pinnedLines.length }), type: 'error' });
+    if (quotePinnedLines.length > 0) {
+      setToast({ message: t('typedPriceQuoteNotPermittedBlocked', { count: quotePinnedLines.length }), type: 'error' });
       return;
     }
 
@@ -3246,7 +3254,7 @@ export default function DesktopPOS() {
                           <button
                             type="button"
                             role="menuitem"
-                            disabled={cart.length === 0 || !canQuoteHere || underCostLines.length > 0 || pinnedLines.length > 0}
+                            disabled={cart.length === 0 || !canQuoteHere || underCostLines.length > 0 || quotePinnedLines.length > 0}
                             title={canQuoteHere ? undefined : t('quoteCreateNotPermitted')}
                             onClick={() => { setCartMenuOpen(false); handleCreateQuote(); }}
                             className="w-full px-3 py-2.5 flex items-center gap-2 text-xs font-bold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer text-left"

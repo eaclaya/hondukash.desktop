@@ -14,6 +14,7 @@ export const SELL_BELOW_COST = 'invoices:sell_below_cost';
 export const SET_PAYMENT_TYPE = 'invoices:set_payment_type';
 export const SET_CREDIT_DAYS = 'invoices:set_credit_days';
 export const EDIT_PRICE = 'invoices:edit_price';
+export const QUOTE_EDIT_PRICE = 'quotes:edit_price';
 export const APPROVE_CLIENT = 'clients:approve';
 
 /** The role the server opens every gate for, whatever its permission array says. */
@@ -154,6 +155,18 @@ export const rightsBelongToStore = ({ permissionsStoreId, activeStoreId }: Store
  */
 export const mayTypePrice = (held: PermissionSet, scope: StoreScope): boolean =>
   rightsBelongToStore(scope) && held.holds(EDIT_PRICE);
+
+/**
+ * Whether the user may type a line's price on a **quote**, which is a different right.
+ *
+ * `TypedPrices::INVOICES` is `invoices:edit_price` and `TypedPrices::QUOTES` is
+ * `quotes:edit_price`; the web asks each of its own document. This terminal's cart becomes
+ * either one, so holding the sale right says nothing about the quote — and `/sync/quotes`
+ * stores `unit_price` as sent and asks for neither, so the counter is the only place the
+ * quote right can hold. Store-scoped for the same reason the sale right is.
+ */
+export const mayTypeQuotePrice = (held: PermissionSet, scope: StoreScope): boolean =>
+  rightsBelongToStore(scope) && held.holds(QUOTE_EDIT_PRICE);
 
 /**
  * Whether a client this user registers is billable straight away.
